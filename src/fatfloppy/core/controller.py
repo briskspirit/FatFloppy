@@ -48,7 +48,8 @@ class DiskController:
     def close_disk(self) -> None:
         """
         Closes the currently open disk, flushing any pending changes and
-        resetting the controller state.
+        resetting the controller state only after success. Failures retain the
+        open disk and pending data for retry and raise OSError.
         """
         if (
             self.disk
@@ -61,12 +62,14 @@ class DiskController:
                 self.flush()
             except Exception as e:
                 self.logger.error(f"Error flushing driver during close: {e}")
+                raise OSError(f"Could not close disk: {e}") from e
 
         if self.driver and hasattr(self.driver, "close"):
             try:
                 self.driver.close()
             except Exception as e:
                 self.logger.error(f"Error closing driver: {e}")
+                raise OSError(f"Could not close disk driver: {e}") from e
 
         self.disk = None
         self.filesystem = None

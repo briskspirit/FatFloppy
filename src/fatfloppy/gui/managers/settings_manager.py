@@ -167,6 +167,8 @@ class SettingsManager(QObject):
         if restart_reply == QMessageBox.StandardButton.Yes:
             if not self.parent.editor_manager.confirm_pending_changes():
                 return False
+            if not self.parent.reset_ui(confirm_changes=False):
+                return False
 
             QApplication.quit()
             subprocess.Popen([sys.executable] + sys.argv)

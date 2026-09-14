@@ -450,6 +450,15 @@ class FileBrowserApp(QMainWindow):
             event.ignore()
             return
 
+        if self.controller:
+            try:
+                self.controller.close_disk()
+            except OSError as exc:
+                self.logger.exception("Could not save pending disk changes on close.")
+                QMessageBox.critical(self, "Close Error", str(exc))
+                event.ignore()
+                return
+
         self.settings_manager.save_window_state()
         event.accept()
 

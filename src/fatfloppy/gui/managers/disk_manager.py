@@ -98,6 +98,10 @@ class DiskManager(QObject):
             # live controller would make format_disk_media() in-place reformat
             # the currently open disk (or physical floppy) instead of creating
             # a new file. The live controller is only swapped in on success.
+            # Flush first: the requested path may replace the currently open
+            # image, whose old buffer must not overwrite the new image on close.
+            if self.parent.controller:
+                self.parent.controller.flush()
             controller = DiskController()
             format_name = profile.name
 
@@ -177,6 +181,10 @@ class DiskManager(QObject):
         self.logger.info(f"Auto-detecting driver for '{Path(file_path).name}'.")
 
         try:
+            # The candidate may refer to this same file (including aliases).
+            # It must read any pending writes, never a stale on-disk snapshot.
+            if self.parent.controller:
+                self.parent.controller.flush()
             controller = DiskController()
             self.status_message.emit(f"Opening disk: {Path(file_path).name}...")
 
@@ -244,6 +252,8 @@ class DiskManager(QObject):
                 if progress_callback:
                     progress_callback(0, 100, "Initializing device...")
 
+                if self.parent.controller:
+                    self.parent.controller.flush()
                 controller = DiskController()
 
                 if progress_callback:

@@ -56,11 +56,16 @@ def test_close_disk_with_flush_error(controller_with_disk) -> None:
     controller = controller_with_disk
 
     controller.driver.dirty = True
-    with patch.object(controller.driver, "flush", side_effect=OSError("Flush failed")):
+    driver = controller.driver
+    with (
+        patch.object(driver, "flush", side_effect=OSError("Flush failed")),
+        pytest.raises(OSError, match="Could not close"),
+    ):
         controller.close_disk()
 
-    assert controller.disk is None
-    assert controller.driver is None
+    assert controller.disk is not None
+    assert controller.driver is driver
+    assert driver.dirty
 
 
 def test_create_custom_profile_missing_filesystem_type(controller) -> None:
