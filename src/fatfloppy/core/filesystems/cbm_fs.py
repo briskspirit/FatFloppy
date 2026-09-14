@@ -464,6 +464,7 @@ class CBMFilesystem(Filesystem):
         root entry. Only the 1581 supports partitions.
         """
         self._initialize()
+        self._collect_block_owners(strict=True)
         if self.layout.variant != "1581":
             raise NotImplementedError("Partitions are only supported on D81")
         name = path.removeprefix("/")
@@ -562,7 +563,7 @@ class CBMFilesystem(Filesystem):
 
         The whole block list is validated BEFORE any mutation: a corrupt
         chain (cycle, off-disk link, block on a track without a BAM entry, or
-        a block already free, e.g. cross-linked) raises ValueError and leaves
+        a block already free or shared with another owner) raises ValueError and leaves
         both the BAM and the directory entry intact so the situation stays
         visible.
 
@@ -575,6 +576,7 @@ class CBMFilesystem(Filesystem):
 
     def _delete_impl(self, path: str, force: bool) -> None:
         self._initialize()
+        self._collect_block_owners(strict=True)
         part, inner = self._resolve(path)
         if part is not None:
             return self._sub_fs(part)._delete_impl("/" + inner, force)
@@ -660,6 +662,74 @@ class CBMFilesystem(Filesystem):
             self._bam.flush()
             self.disk.flush()
 
+    def _collect_block_owners(self, strict: bool = False) -> dict[tuple[int, int], str]:
+        """Inventory each allocation domain without losing duplicate ownership.
+
+        The parent owns a partition's entire range; its interior has separate
+        ownership governed by its own BAM. Interior claims must stay inside
+        that range. Entry locations identify owners even when names collide.
+        Read-only checks retain the historical broken-DEL warning; mutations
+        require a complete inventory, since an unknown chain may own any block.
+        """
+        self._initialize()
+        owners: dict[tuple[int, int], str] = {}
+
+        def claim(blocks, owner):
+            for t, s in blocks:
+                if self._check_tracks is not None and t not in self._check_tracks:
+                    raise ValueError(
+                        f"Owner {owner} claims block {t}/{s} outside its partition"
+                    )
+                if (t, s) in owners:
+                    raise ValueError(
+                        f"Cross-linked block {t}/{s}: {owners[(t, s)]} and {owner}"
+                    )
+                owners[(t, s)] = owner
+                if (
+                    strict
+                    and t in self._bam.mapped_tracks()
+                    and self._bam.is_free(t, s)
+                ):
+                    raise ValueError(f"Owned block {t}/{s} is already free in the BAM")
+
+        claim([self._bam.header_ts()], "header/BAM")
+        if self.layout.variant == "1571":
+            claim(((53, s) for s in range(self.layout.spt(53))), "side-2 system")
+        if self.layout.variant == "1581":
+            ht = self._bam.header_ts()[0]
+            claim([(ht, 1), (ht, 2)], "BAM")
+        # Materialize once: every entry must come from the directory we checked.
+        directory = list(self._iter_dir_sectors())
+        claim(((t, s) for t, s, _data in directory), "directory")
+        for t, s, data in directory:
+            for k in range(8):
+                entry = data[32 * k : 32 * (k + 1)]
+                tb = entry[2]
+                if tb == 0:
+                    continue
+                ftype = tb & 0x0F
+                owner = f"entry {t}/{s}:{k} ({petscii_to_unicode(entry[5:0x15])!r})"
+                if ftype == 0:
+                    if tb & 0x80 and entry[3] != 0:
+                        try:
+                            blocks = self._follow_chain(entry[3], entry[4])
+                        except ValueError as exc:
+                            if strict:
+                                raise
+                            self.logger.warning(f"check(): broken DEL chain: {exc}")
+                            continue
+                        claim(blocks, owner)
+                    continue
+                if ftype == 5:
+                    claim(self._partition_ts_list(entry), owner)
+                    if self._is_subdirectory(entry):
+                        self._sub_fs(entry)._collect_block_owners(strict=strict)
+                else:
+                    claim(self._follow_chain(entry[3], entry[4]), owner)
+                    if ftype == 4 and entry[0x15] != 0:
+                        claim(self._iter_side_sectors(entry[0x15], entry[0x16]), owner)
+        return owners
+
     def check(self) -> bool:
         """VALIDATE-style consistency check.
 
@@ -675,44 +745,19 @@ class CBMFilesystem(Filesystem):
         - FAILURE: a live block marked free in the BAM (data-loss risk: the
           allocator could overwrite it), BAM free counts inconsistent with the
           bitmaps, an unwalkable directory/live-file structure, or a REL
-          side-sector structure that contradicts the entry or data chain.
+          side-sector structure that contradicts the entry or data chain,
+          shared ownership, or an owner outside its partition boundary.
         - WARNING only: allocated-but-unowned (orphaned) blocks. A real DOS
           VALIDATE frees those silently; vintage disks legitimately carry them
           (e.g. 1571_demo has two orphaned all-zero blocks).
         """
         self._initialize()
-        expected = {self._bam.header_ts()}
-        if self.layout.variant == "1571":
-            # 1571 DOS reserves the whole of track 53 at format time (53/0 is
-            # the side-2 BAM, the rest stays allocated): all of it is system.
-            expected |= {(53, s) for s in range(self.layout.spt(53))}
-        if self.layout.variant == "1581":
-            # BAM sectors 1 and 2 on the header track: 40 on the root disk,
-            # the partition's start track on a sub-directory filesystem.
-            ht = self._bam.header_ts()[0]
-            expected |= {(ht, 1), (ht, 2)}
         ok = True
         try:
-            for t, s, _d in self._iter_dir_sectors():
-                expected.add((t, s))
+            expected = set(self._collect_block_owners())
             for _t, _s, _k, entry in self._iter_entries():
-                tb = entry[2]
-                if tb == 0x00:
-                    continue  # scratched slot
-                ftype = tb & 0x0F
-                if ftype == 0:
-                    # Closed DEL entries can own a chain (directory-art and
-                    # stash tricks); real VALIDATE traces them. A broken DEL
-                    # chain is not a data-loss risk: warn and move on, its
-                    # blocks surface as orphans at worst.
-                    if tb & 0x80 and entry[3] != 0:
-                        try:
-                            expected.update(self._follow_chain(entry[3], entry[4]))
-                        except ValueError as exc:
-                            self.logger.warning(f"check(): broken DEL chain: {exc}")
-                    continue
-                if ftype == 5:  # CBM partition: contiguous raw blocks
-                    expected.update(self._partition_ts_list(entry))
+                ftype = entry[2] & 0x0F
+                if ftype == 5:
                     if self._is_subdirectory(entry) and not self._sub_fs(entry).check():
                         self.logger.warning(
                             "check(): sub-directory partition "
@@ -720,20 +765,15 @@ class CBMFilesystem(Filesystem):
                             "its own check"
                         )
                         ok = False
-                    continue
-                expected.update(self._follow_chain(entry[3], entry[4]))
-                if ftype == 4:
+                elif ftype == 4:
                     if entry[0x15] == 0:
-                        # No side-sector pointer: readable as a chain but not
-                        # usable as a REL by real DOS. Warn only.
+                        # Readable as a chain, but not usable as a REL by DOS.
                         self.logger.warning(
                             "check(): REL entry "
                             f"{petscii_to_unicode(entry[5:0x15])!r} has no "
                             "side-sector pointer"
                         )
-                        continue
-                    expected.update(self._iter_side_sectors(entry[0x15], entry[0x16]))
-                    if not self._verify_rel_side_sectors(entry):
+                    elif not self._verify_rel_side_sectors(entry):
                         ok = False
         except (OSError, ValueError) as exc:
             self.logger.warning(f"check(): unwalkable structure: {exc}")
@@ -1740,6 +1780,7 @@ class CBMFilesystem(Filesystem):
         refuses to overwrite a CBM type with a file).
         """
         self._initialize()
+        self._collect_block_owners(strict=True)
         part, inner = self._resolve(path)
         if part is not None:
             return self._sub_fs(part).write_file("/" + inner, data)
