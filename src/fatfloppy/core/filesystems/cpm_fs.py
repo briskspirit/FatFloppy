@@ -391,6 +391,7 @@ class CPMFilesystem(Filesystem):
         # A cached listing may contain only a recoverable directory prefix.
         # Mutations always require a fresh, complete directory scan.
         self._cached_directory = self._read_directory_entries(require_complete=True)
+        self._validate_mutation_allocation(self._cached_directory)
 
         indices_to_delete = []
         for i, entry in enumerate(self._cached_directory):
@@ -1402,7 +1403,9 @@ class CPMFilesystem(Filesystem):
         # guarantees a failed overwrite never destroys the original
         # (audit cpm_fs.py:1108).
         self._cached_directory = self._read_directory_entries(require_complete=True)
-        self._load_allocation_map(self._cached_directory)
+        self._cached_allocation_map = self._validate_mutation_allocation(
+            self._cached_directory
+        )
 
         old_entries = [
             e
@@ -1694,6 +1697,35 @@ class CPMFilesystem(Filesystem):
         if not self.dpb:
             raise ValueError("DPB not set for initialization.")
 
+    def _validate_mutation_allocation(
+        self, entries: list[CPMDirectoryEntry]
+    ) -> set[int]:
+        """Require exclusive, in-range ownership before reclaiming any blocks.
+
+        Callers supply a fresh complete directory. Read-only recovery remains
+        lenient, but no mutation may turn ambiguous ownership into data loss.
+        """
+        reserved = set(range(self.dpb.directory_blocks))
+        owned: set[int] = set()
+        for entry in entries:
+            if entry.is_deleted():
+                continue
+            if not 0 <= entry.user <= 15:
+                raise OSError("Cannot modify unsupported CP/M allocation metadata.")
+            for block in entry.blks:
+                if block == 0:
+                    continue
+                if (
+                    block in reserved
+                    or block in owned
+                    or not 1 <= block <= self.dpb.dsm
+                ):
+                    raise OSError(
+                        f"Conflicting or invalid CP/M allocation at block {block}."
+                    )
+                owned.add(block)
+        return reserved | owned
+
     def _load_allocation_map(
         self, entries: Optional[list[CPMDirectoryEntry]] = None
     ) -> None:
@@ -1708,10 +1740,7 @@ class CPMFilesystem(Filesystem):
         )
         if entries is None:
             entries = self._read_directory_entries()
-        used_blocks = set()
-
-        for block in range(self.dpb.directory_blocks):
-            used_blocks.add(block)
+        used_blocks = set(range(self.dpb.directory_blocks))
 
         self.logger.debug(
             f"Directory uses {self.dpb.directory_blocks} blocks: "
