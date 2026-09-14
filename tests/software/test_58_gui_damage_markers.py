@@ -70,7 +70,7 @@ def make_window(node, path="/"):
         file_list=file_list,
         current_node=node,
         current_path=path,
-        _selected_file_names=set(),
+        _selected_file_paths=set(),
         _selection_directory=path,
         logger=logging.getLogger("test_damage_markers"),
     )

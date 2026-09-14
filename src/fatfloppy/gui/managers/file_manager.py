@@ -117,6 +117,11 @@ def _source_child_path(directory: str, name: str) -> str:
     return (directory if directory == "/" else directory + "/") + name
 
 
+def _node_source_path(directory: str, node) -> str:
+    """Use the filesystem's operation address, with opaque-name fallback."""
+    return getattr(node, "path", None) or _source_child_path(directory, node.name)
+
+
 def _host_extraction_path(
     base_dir: str, name: str, used_names: set[str], filesystem=None
 ) -> str:
@@ -265,7 +270,8 @@ class FileManager(QObject):
             return
 
         paths_to_delete: list[str] = [
-            self.parent._build_full_path(item.node.name) for item in selected_items
+            _node_source_path(self.parent.current_path, item.node)
+            for item in selected_items
         ]
         self.logger.info(
             f"Attempting to delete {len(paths_to_delete)} item(s): {paths_to_delete}"
@@ -397,7 +403,7 @@ class FileManager(QObject):
         if len(selected_items) == 1:
             item = selected_items[0]
             node = item.node
-            source_path = _source_child_path(self.parent.current_path, node.name)
+            source_path = _node_source_path(self.parent.current_path, node)
 
             if node.is_dir:
                 base_dir = QFileDialog.getExistingDirectory(
@@ -473,9 +479,7 @@ class FileManager(QObject):
                         if progress_callback:
                             progress_callback(idx, total, f"Extracting {node.name}...")
 
-                        source_path = _source_child_path(
-                            self.parent.current_path, node.name
-                        )
+                        source_path = _node_source_path(self.parent.current_path, node)
                         local_path = _host_extraction_path(
                             base_dir, node.name, used_names, _active_filesystem(self)
                         )
@@ -500,9 +504,7 @@ class FileManager(QObject):
                 used_names: set[str] = set()
                 for item in selected_items:
                     node = item.node
-                    source_path = _source_child_path(
-                        self.parent.current_path, node.name
-                    )
+                    source_path = _node_source_path(self.parent.current_path, node)
                     local_path = _host_extraction_path(
                         base_dir, node.name, used_names, _active_filesystem(self)
                     )
@@ -897,7 +899,9 @@ class FileManager(QObject):
                         current_item, total_items, f"Extracting {item_name}..."
                     )
 
-                item_source_path = _source_child_path(source_dir_path, item_name)
+                item_source_path = item.get("path") or _source_child_path(
+                    source_dir_path, item_name
+                )
                 item_local_path = _host_extraction_path(
                     local_dir_path, item_name, used_names, _active_filesystem(self)
                 )

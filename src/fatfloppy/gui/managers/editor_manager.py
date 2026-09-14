@@ -10,6 +10,8 @@ from typing import Optional
 from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtWidgets import QMainWindow, QMessageBox
 
+from .file_manager import _node_source_path
+
 
 class EditorManager(QObject):
     """Handles text and hex viewer/editor operations for the GUI application."""
@@ -266,7 +268,7 @@ class EditorManager(QObject):
             )
             return
 
-        file_path = self.parent._build_full_path(node.name)
+        file_path = _node_source_path(getattr(self.parent, "current_path", "/"), node)
         # Capture the node before saving, which can rebuild the browser model.
         if not self.confirm_pending_changes():
             return

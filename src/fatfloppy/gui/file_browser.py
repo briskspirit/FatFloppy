@@ -19,7 +19,11 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import QMenu, QMessageBox, QTreeWidget, QWidget
 
-from .managers.file_manager import _host_extraction_path, _source_child_path
+from .managers.file_manager import (
+    _host_extraction_path,
+    _node_source_path,
+    _source_child_path,
+)
 
 DRAG_TEMP_DIR_PREFIX = "fatfloppy_drag_"
 DRAG_HIGHLIGHT_STYLE = (
@@ -227,7 +231,7 @@ class DragDropTreeWidget(QTreeWidget):
             The full path on the disk image.
         """
         current_path = getattr(self.parent_widget, "current_path", "/")
-        return _source_child_path(current_path, node.name)
+        return _node_source_path(current_path, node)
 
     def _context_delete(self) -> None:
         """Context menu handler for Delete action."""
@@ -275,7 +279,9 @@ class DragDropTreeWidget(QTreeWidget):
                 if item["is_dir"] and item_name in [".", ".."]:
                     continue
 
-                item_source_path = _source_child_path(source_dir_path, item_name)
+                item_source_path = item.get("path") or _source_child_path(
+                    source_dir_path, item_name
+                )
                 item_local_path = _host_extraction_path(
                     local_dir_path, item_name, used_names, filesystem
                 )

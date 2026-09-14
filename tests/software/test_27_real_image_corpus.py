@@ -98,7 +98,7 @@ def test_real_image_reads_all_files(image_path):
                 for item in items:
                     if item.get("is_dir"):
                         continue
-                    data = controller.read_file("/" + item["name"])
+                    data = controller.read_file(item.get("path") or "/" + item["name"])
                     assert data is not None, (
                         f"{image_path.name}: read of {item['name']} returned None"
                     )

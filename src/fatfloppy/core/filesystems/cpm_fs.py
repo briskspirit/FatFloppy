@@ -1216,7 +1216,7 @@ class CPMFilesystem(Filesystem):
 
         files = []
         for key, group in file_groups.items():
-            _user, full_name = key
+            user, full_name = key
             group.sort(key=lambda e: e.extent_number)
 
             total_rc = sum(self._extent_record_count(e) for e in group)
@@ -1232,6 +1232,7 @@ class CPMFilesystem(Filesystem):
                     attributes=attr,
                     starting_cluster=0,
                     extra_data=group,
+                    path=f"/U{user}:{full_name}",
                 )
             )
         return files

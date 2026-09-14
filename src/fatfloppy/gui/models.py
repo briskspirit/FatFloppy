@@ -23,6 +23,7 @@ class FileSystemNode:
         modified: str = "N/A",
         attributes: str = "-",
         parent: FileSystemNode | None = None,
+        path: str | None = None,
     ) -> None:
         """
         Initializes a FileSystemNode.
@@ -34,8 +35,11 @@ class FileSystemNode:
             modified: The last modified timestamp as a string.
             attributes: Filesystem attributes as a string (e.g., "RHS").
             parent: The parent FileSystemNode, or None for the root.
+            path: Optional absolute filesystem address, separate from the name
+                displayed in the browser.
         """
         self.name: str = name
+        self.path: str | None = path
         self.size: int = size
         self.is_dir: bool = is_dir
         self.modified: str = modified

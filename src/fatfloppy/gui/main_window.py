@@ -50,6 +50,7 @@ from ..core.utils.logging_config import get_logger
 from .disk_map import DiskMapView
 from .file_browser import DragDropTreeWidget
 from .managers import DiskManager, EditorManager, FileManager, SettingsManager
+from .managers.file_manager import _node_source_path
 from .models import FileSystemNode
 from .themes import get_dark_theme, get_light_theme
 
@@ -141,7 +142,7 @@ class FileBrowserApp(QMainWindow):
         self.current_node: Optional[FileSystemNode] = None
         self.current_path: str = "/"
         self.controller: Optional[DiskController] = None
-        self._selected_file_names: set[str] = set()
+        self._selected_file_paths: set[str] = set()
         self._selection_directory = "/"
 
         self.greaseweazle_available: bool = GREASEWEAZLE_AVAILABLE
@@ -328,7 +329,7 @@ class FileBrowserApp(QMainWindow):
         self.root_node = None
         self.current_node = None
         self.current_path = "/"
-        self._selected_file_names = set()
+        self._selected_file_paths = set()
         self._selection_directory = "/"
         # Clear editor state before model-reset signals can request a decision.
         self.editor_manager.clear_text_viewer_state()
@@ -391,8 +392,8 @@ class FileBrowserApp(QMainWindow):
 
     def update_file_list(self) -> None:
         """Refresh rows without treating model resets as user selection changes."""
-        names = (
-            self._selected_file_names
+        paths = (
+            self._selected_file_paths
             if self._selection_directory == self.current_path
             else set()
         )
@@ -412,26 +413,27 @@ class FileBrowserApp(QMainWindow):
                         )
                         item.node = child
                         _mark_damaged_row(item, child.attributes)
-        self._restore_file_selection(names)
+        self._restore_file_selection(paths)
         self._selection_directory = self.current_path
         self.logger.debug(f"File list updated for path: {self.current_path}")
 
-    def _restore_file_selection(self, names: set[str]) -> None:
+    def _restore_file_selection(self, paths: set[str]) -> None:
         """Restore accepted selection after Cancel or a browser model refresh."""
         with QSignalBlocker(self.file_list.selectionModel()):
             self.file_list.clearSelection()
             first = None
             for index in range(self.file_list.topLevelItemCount()):
                 item = self.file_list.topLevelItem(index)
-                if item.node.name in names:
+                if _node_source_path(self.current_path, item.node) in paths:
                     item.setSelected(True)
                     if first is None:
                         first = item
             self.file_list.setCurrentItem(
                 first, 0, QItemSelectionModel.SelectionFlag.NoUpdate
             )
-        self._selected_file_names = {
-            item.node.name for item in self.file_list.selectedItems()
+        self._selected_file_paths = {
+            _node_source_path(self.current_path, item.node)
+            for item in self.file_list.selectedItems()
         }
 
     @pyqtSlot()
@@ -580,6 +582,7 @@ class FileBrowserApp(QMainWindow):
                 ),
                 attributes=dir_info_found["attributes"],
                 parent=parent_node,
+                path=dir_info_found.get("path"),
             )
             parent_node.appendChild(node)
             node_dict[dir_path] = node
@@ -602,6 +605,7 @@ class FileBrowserApp(QMainWindow):
                         ),
                         attributes=item["attributes"],
                         parent=parent_node,
+                        path=item.get("path"),
                     )
                     parent_node.appendChild(node)
 
@@ -1119,17 +1123,17 @@ class FileBrowserApp(QMainWindow):
     @pyqtSlot()
     def _on_file_list_selection_changed(self) -> None:
         """Handles changes in file list selection."""
-        selected_names = {
-            item.node.name
+        selected_paths = {
+            _node_source_path(self.current_path, item.node)
             for item in self.file_list.selectedItems()
             if hasattr(item, "node")
         }
         if not self.editor_manager.confirm_pending_changes():
-            self._restore_file_selection(self._selected_file_names)
+            self._restore_file_selection(self._selected_file_paths)
             return
-        # Saving may rebuild the rows. Restore the requested selection by name,
+        # Saving may rebuild the rows. Restore the requested operation paths,
         # rather than keeping pointers to deleted QTreeWidgetItems.
-        self._restore_file_selection(selected_names)
+        self._restore_file_selection(selected_paths)
         self._selection_directory = self.current_path
 
         self.disk_manager.clear_file_selection()
@@ -1149,7 +1153,7 @@ class FileBrowserApp(QMainWindow):
             node = item.node
 
             if not node.is_dir:
-                file_path = self._build_full_path(node.name)
+                file_path = _node_source_path(self.current_path, node)
                 self.disk_manager.update_file_selection(file_path)
 
         self.draw_disk_map()

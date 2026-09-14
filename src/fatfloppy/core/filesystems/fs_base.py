@@ -90,6 +90,8 @@ class FileInfo:
         attributes: String representation of file attributes.
         starting_cluster: The starting allocation unit (cluster, block, etc.).
         extra_data: Filesystem-specific additional data.
+        path: Optional absolute operation address when the display name alone
+            cannot identify the entry (for example, CP/M user areas).
     """
 
     name: str
@@ -99,6 +101,7 @@ class FileInfo:
     attributes: str
     starting_cluster: int = 0
     extra_data: Optional[Any] = None
+    path: Optional[str] = None
 
 
 class Filesystem(ABC):

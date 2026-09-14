@@ -553,6 +553,7 @@ class DiskController:
                     "datetime": item.datetime,
                     "attributes": item.attributes,
                     "starting_cluster": item.starting_cluster,
+                    **({"path": item.path} if item.path is not None else {}),
                 }
                 for item in items
             ]
