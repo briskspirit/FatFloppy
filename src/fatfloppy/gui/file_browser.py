@@ -4,7 +4,6 @@ Custom QTreeWidget with drag-and-drop functionality for importing files.
 """
 
 import atexit
-import os
 import shutil
 import tempfile
 from pathlib import Path
@@ -19,6 +18,8 @@ from PyQt6.QtGui import (
     QDropEvent,
 )
 from PyQt6.QtWidgets import QMenu, QMessageBox, QTreeWidget, QWidget
+
+from .managers.file_manager import _host_extraction_path, _source_child_path
 
 DRAG_TEMP_DIR_PREFIX = "fatfloppy_drag_"
 DRAG_HIGHLIGHT_STYLE = (
@@ -114,18 +115,30 @@ class DragDropTreeWidget(QTreeWidget):
             self._temp_extraction_dir = tempfile.mkdtemp(prefix=DRAG_TEMP_DIR_PREFIX)
 
         temp_file_paths = []
+        used_names: set[str] = set()
+        filesystem = getattr(
+            getattr(self.parent_widget, "controller", None), "filesystem", None
+        )
         for item in valid_items:
             node = item.node
             source_path = self._build_full_path_for_node(node)
 
+            try:
+                local_path = _host_extraction_path(
+                    self._temp_extraction_dir, node.name, used_names, filesystem
+                )
+            except (OSError, ValueError, RuntimeError) as exc:
+                if hasattr(self.parent_widget, "logger"):
+                    self.parent_widget.logger.error(
+                        f"Unsafe drag extraction destination for {source_path}: {exc}"
+                    )
+                continue
+
             if node.is_dir:
-                local_dir_path = str(Path(self._temp_extraction_dir) / node.name)
-                if self._extract_directory_for_drag(source_path, local_dir_path):
-                    temp_file_paths.append(local_dir_path)
-            else:
-                local_file_path = str(Path(self._temp_extraction_dir) / node.name)
-                if self._extract_file_for_drag(source_path, local_file_path):
-                    temp_file_paths.append(local_file_path)
+                if self._extract_directory_for_drag(source_path, local_path):
+                    temp_file_paths.append(local_path)
+            elif self._extract_file_for_drag(source_path, local_path):
+                temp_file_paths.append(local_path)
 
         if not temp_file_paths:
             return
@@ -213,12 +226,8 @@ class DragDropTreeWidget(QTreeWidget):
         Returns:
             The full path on the disk image.
         """
-        if hasattr(self.parent_widget, "_build_full_path"):
-            return self.parent_widget._build_full_path(node.name)
         current_path = getattr(self.parent_widget, "current_path", "/")
-        if current_path != "/":
-            return f"{current_path}/{node.name}"
-        return f"/{node.name}"
+        return _source_child_path(current_path, node.name)
 
     def _context_delete(self) -> None:
         """Context menu handler for Delete action."""
@@ -257,23 +266,31 @@ class DragDropTreeWidget(QTreeWidget):
 
             Path(local_dir_path).mkdir(parents=True, exist_ok=True)
             items = self.parent_widget.controller.list_directory(source_dir_path)
+            filesystem = getattr(self.parent_widget.controller, "filesystem", None)
+            used_names: set[str] = set()
+            success = True
 
             for item in items:
                 item_name = item["name"]
-                if item_name in [".", ".."]:
+                if item["is_dir"] and item_name in [".", ".."]:
                     continue
 
-                item_source_path = os.path.normpath(
-                    str(Path(source_dir_path) / item_name)
+                item_source_path = _source_child_path(source_dir_path, item_name)
+                item_local_path = _host_extraction_path(
+                    local_dir_path, item_name, used_names, filesystem
                 )
-                item_local_path = str(Path(local_dir_path) / item_name)
 
                 if item["is_dir"]:
-                    self._extract_directory_for_drag(item_source_path, item_local_path)
+                    extracted = self._extract_directory_for_drag(
+                        item_source_path, item_local_path
+                    )
                 else:
-                    self._extract_file_for_drag(item_source_path, item_local_path)
+                    extracted = self._extract_file_for_drag(
+                        item_source_path, item_local_path
+                    )
+                success = extracted and success
 
-            return True
+            return success
         except Exception as e:
             if hasattr(self.parent_widget, "logger"):
                 self.parent_widget.logger.error(

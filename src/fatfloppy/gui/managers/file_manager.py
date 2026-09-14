@@ -44,7 +44,8 @@ def _unique_host_name(name: str, used: set[str]) -> str:
     Two distinct on-disk names can map to the same host-safe name (e.g.
     "COPY/ALL" and "COPY_ALL" both become "COPY_ALL"), so multi-item
     extraction appends " (2)", " (3)", ... when the name was already produced
-    earlier in the same batch.  Pre-existing host files are overwritten
+    earlier in the same batch (case-insensitively for host portability).
+    Pre-existing host files are overwritten
     (legacy refresh workflow); same-batch collisions get " (N)".
 
     Args:
@@ -56,7 +57,8 @@ def _unique_host_name(name: str, used: set[str]) -> str:
     """
     candidate = name
     counter = 2
-    while candidate in used:
+    used_keys = {value.casefold() for value in used}
+    while candidate.casefold() in used_keys:
         candidate = f"{name} ({counter})"
         counter += 1
     used.add(candidate)
@@ -104,6 +106,30 @@ def _safe_local_join(base_dir: str, name: str) -> str:
     if target != base and base not in target.parents:
         raise ValueError(f"Unsafe extraction path for on-disk name '{name}'")
     return str(Path(base_dir) / safe)
+
+
+def _source_child_path(directory: str, name: str) -> str:
+    """Append an opaque disk entry name without normalizing its identity.
+
+    CBM names can contain slashes and dot segments, including a leading slash.
+    Only the root directory separator is special here.
+    """
+    return (directory if directory == "/" else directory + "/") + name
+
+
+def _host_extraction_path(
+    base_dir: str, name: str, used_names: set[str], filesystem=None
+) -> str:
+    """Choose a unique host-safe child path and reject symlink escapes."""
+    host_name = (
+        filesystem.suggest_host_name(name)
+        if filesystem is not None
+        else default_suggest_host_name(name)
+    )
+    # Uniquify the final component, even if a filesystem's name policy fails
+    # to remove a separator or traversal segment itself.
+    local_name = _unique_host_name(_sanitize_local_name(host_name), used_names)
+    return _safe_local_join(base_dir, local_name)
 
 
 class FileManager(QObject):
@@ -371,7 +397,7 @@ class FileManager(QObject):
         if len(selected_items) == 1:
             item = selected_items[0]
             node = item.node
-            source_path = self.parent._build_full_path(node.name)
+            source_path = _source_child_path(self.parent.current_path, node.name)
 
             if node.is_dir:
                 base_dir = QFileDialog.getExistingDirectory(
@@ -379,7 +405,9 @@ class FileManager(QObject):
                 )
                 if not base_dir:
                     return
-                local_dir_path = _safe_local_join(base_dir, self._host_name(node.name))
+                local_dir_path = _host_extraction_path(
+                    base_dir, node.name, set(), _active_filesystem(self)
+                )
 
                 if is_physical:
 
@@ -445,11 +473,12 @@ class FileManager(QObject):
                         if progress_callback:
                             progress_callback(idx, total, f"Extracting {node.name}...")
 
-                        source_path = self.parent._build_full_path(node.name)
-                        local_name = _unique_host_name(
-                            self._host_name(node.name), used_names
+                        source_path = _source_child_path(
+                            self.parent.current_path, node.name
                         )
-                        local_path = _safe_local_join(base_dir, local_name)
+                        local_path = _host_extraction_path(
+                            base_dir, node.name, used_names, _active_filesystem(self)
+                        )
                         if node.is_dir:
                             self._extract_directory(source_path, local_path)
                         else:
@@ -471,11 +500,12 @@ class FileManager(QObject):
                 used_names: set[str] = set()
                 for item in selected_items:
                     node = item.node
-                    source_path = self.parent._build_full_path(node.name)
-                    local_name = _unique_host_name(
-                        self._host_name(node.name), used_names
+                    source_path = _source_child_path(
+                        self.parent.current_path, node.name
                     )
-                    local_path = _safe_local_join(base_dir, local_name)
+                    local_path = _host_extraction_path(
+                        base_dir, node.name, used_names, _active_filesystem(self)
+                    )
                     if node.is_dir:
                         self._extract_directory(source_path, local_path)
                     else:
@@ -837,13 +867,15 @@ class FileManager(QObject):
             Path(local_dir_path).mkdir(parents=True, exist_ok=True)
             items = self.parent.controller.list_directory(source_dir_path)
 
-            total_items = len([i for i in items if i["name"] not in [".", ".."]])
+            total_items = sum(
+                not (i["is_dir"] and i["name"] in [".", ".."]) for i in items
+            )
             current_item = 0
             used_names: set[str] = set()
 
             for item in items:
                 item_name = item["name"]
-                if item_name in [".", ".."]:
+                if item["is_dir"] and item_name in [".", ".."]:
                     continue
 
                 if progress_callback:
@@ -851,9 +883,10 @@ class FileManager(QObject):
                         current_item, total_items, f"Extracting {item_name}..."
                     )
 
-                item_source_path = posixpath.normpath(f"{source_dir_path}/{item_name}")
-                local_name = _unique_host_name(self._host_name(item_name), used_names)
-                item_local_path = _safe_local_join(local_dir_path, local_name)
+                item_source_path = _source_child_path(source_dir_path, item_name)
+                item_local_path = _host_extraction_path(
+                    local_dir_path, item_name, used_names, _active_filesystem(self)
+                )
                 if item["is_dir"]:
                     self._extract_directory(item_source_path, item_local_path)
                 else:
