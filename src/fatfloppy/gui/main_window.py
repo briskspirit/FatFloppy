@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from PyQt6.QtCore import Qt, pyqtSlot
+from PyQt6.QtCore import QItemSelectionModel, QSignalBlocker, Qt, pyqtSlot
 from PyQt6.QtGui import (
     QAction,
     QColor,
@@ -141,6 +141,8 @@ class FileBrowserApp(QMainWindow):
         self.current_node: Optional[FileSystemNode] = None
         self.current_path: str = "/"
         self.controller: Optional[DiskController] = None
+        self._selected_file_names: set[str] = set()
+        self._selection_directory = "/"
 
         self.greaseweazle_available: bool = GREASEWEAZLE_AVAILABLE
         self.extension_to_driver_map: dict[str, str] = {}
@@ -305,18 +307,32 @@ class FileBrowserApp(QMainWindow):
         self.statusBar().showMessage(f"Current path: {self.current_path}")
         self.logger.debug("Filesystem UI refresh complete.")
 
-    def reset_ui(self) -> None:
-        """Resets UI to initial no-disk-loaded state."""
-        self.logger.info("Resetting UI to initial state.")
+    def reset_ui(self, *, confirm_changes: bool = True) -> bool:
+        """Close the current disk and clear the UI only after authorization.
 
+        Disk transitions that already obtained the editor decision pass
+        confirm_changes=False so a Discard decision is not prompted twice.
+        """
+        if confirm_changes and not self.editor_manager.confirm_pending_changes():
+            return False
+        self.logger.info("Resetting UI to initial state.")
+        if self.controller:
+            try:
+                self.controller.close_disk()
+            except Exception as exc:
+                self.logger.exception("Could not close the current disk.")
+                QMessageBox.critical(self, "Close Error", str(exc))
+                return False
+            self.logger.debug("Closed existing disk controller.")
+        self.controller = None
         self.root_node = None
         self.current_node = None
         self.current_path = "/"
-
-        if self.controller:
-            self.controller.close_disk()
-            self.logger.debug("Closed existing disk controller.")
-        self.controller = None
+        self._selected_file_names = set()
+        self._selection_directory = "/"
+        # Clear editor state before model-reset signals can request a decision.
+        self.editor_manager.clear_text_viewer_state()
+        self.editor_manager.clear_hex_viewer_state()
 
         self.disk_manager.current_head = 0
         self.disk_manager.busy_units = []
@@ -335,11 +351,9 @@ class FileBrowserApp(QMainWindow):
         self.head_action.setText("Switch Head")
         self.statusBar().showMessage("Ready")
 
-        self.editor_manager.clear_text_viewer_state()
-        self.editor_manager.clear_hex_viewer_state()
-
         self.disk_map_dock.raise_()
         self.logger.debug("UI reset complete.")
+        return True
 
     @pyqtSlot()
     def save_as_disk_image(self) -> None:
@@ -366,10 +380,9 @@ class FileBrowserApp(QMainWindow):
             _column: The column index (unused but required by signal).
         """
         self.logger.debug(f"Directory '{item.text(0)}' selected in tree.")
-        self.current_node = item.node
-        self.current_path = self._build_path_from_node(item.node)
-        self.update_file_list()
-        self.statusBar().showMessage(f"Viewing: {self.current_path}")
+        path = self._build_path_from_node(item.node)
+        if self._navigate_to_path(path):
+            self.statusBar().showMessage(f"Viewing: {self.current_path}")
 
     @pyqtSlot()
     def toggle_head(self) -> None:
@@ -377,26 +390,49 @@ class FileBrowserApp(QMainWindow):
         self.disk_manager.toggle_head()
 
     def update_file_list(self) -> None:
-        """Updates the file list widget based on current directory."""
-        self.file_list.clear()
-        if not self.current_node:
-            self.logger.debug("No current node to update file list.")
-            return
-
-        for child in self.current_node.children:
-            if child.name not in [".", ".."]:
-                item = QTreeWidgetItem(
-                    self.file_list,
-                    [
-                        child.name,
-                        str(child.size) if not child.is_dir else "",
-                        child.modified,
-                        child.attributes,
-                    ],
-                )
-                item.node = child
-                _mark_damaged_row(item, child.attributes)
+        """Refresh rows without treating model resets as user selection changes."""
+        names = (
+            self._selected_file_names
+            if self._selection_directory == self.current_path
+            else set()
+        )
+        with QSignalBlocker(self.file_list.selectionModel()):
+            self.file_list.clear()
+            if self.current_node:
+                for child in self.current_node.children:
+                    if child.name not in [".", ".."]:
+                        item = QTreeWidgetItem(
+                            self.file_list,
+                            [
+                                child.name,
+                                str(child.size) if not child.is_dir else "",
+                                child.modified,
+                                child.attributes,
+                            ],
+                        )
+                        item.node = child
+                        _mark_damaged_row(item, child.attributes)
+        self._restore_file_selection(names)
+        self._selection_directory = self.current_path
         self.logger.debug(f"File list updated for path: {self.current_path}")
+
+    def _restore_file_selection(self, names: set[str]) -> None:
+        """Restore accepted selection after Cancel or a browser model refresh."""
+        with QSignalBlocker(self.file_list.selectionModel()):
+            self.file_list.clearSelection()
+            first = None
+            for index in range(self.file_list.topLevelItemCount()):
+                item = self.file_list.topLevelItem(index)
+                if item.node.name in names:
+                    item.setSelected(True)
+                    if first is None:
+                        first = item
+            self.file_list.setCurrentItem(
+                first, 0, QItemSelectionModel.SelectionFlag.NoUpdate
+            )
+        self._selected_file_names = {
+            item.node.name for item in self.file_list.selectedItems()
+        }
 
     @pyqtSlot()
     def view_file_content(self) -> None:
@@ -410,25 +446,9 @@ class FileBrowserApp(QMainWindow):
         Args:
             event: The close event.
         """
-        if self.editor_manager.has_unsaved_changes():
-            reply = QMessageBox.question(
-                self,
-                "Unsaved Changes",
-                f"Do you want to save changes to "
-                f"{Path(self.editor_manager.current_file_path).name}?",
-                QMessageBox.StandardButton.Save
-                | QMessageBox.StandardButton.Discard
-                | QMessageBox.StandardButton.Cancel,
-                QMessageBox.StandardButton.Cancel,
-            )
-
-            if reply == QMessageBox.StandardButton.Save:
-                if not self.save_file():
-                    event.ignore()
-                    return
-            elif reply == QMessageBox.StandardButton.Cancel:
-                event.ignore()
-                return
+        if not self.editor_manager.confirm_pending_changes():
+            event.ignore()
+            return
 
         self.settings_manager.save_window_state()
         event.accept()
@@ -1004,48 +1024,45 @@ class FileBrowserApp(QMainWindow):
         self.settings_manager.load_window_state()
 
     def _navigate_to_path(self, path: str) -> bool:
-        """
-        Navigates file browser to specified path.
+        """Navigate only after any editor changes are saved or discarded."""
+        if (
+            path != self.current_path
+            and not self.editor_manager.confirm_pending_changes()
+        ):
+            self._select_tree_item_by_path(self.current_path)
+            return False
 
-        Args:
-            path: Target path string.
-
-        Returns:
-            True if navigation succeeded, False otherwise.
-        """
-        self.logger.debug(f"Navigating to path: {path}")
-        if path == "/":
-            self.current_node = self.root_node
-            self.current_path = "/"
-            self.update_file_list()
-            self._select_tree_item_by_path(path)
-            return True
-
-        parts = path.strip("/").split("/")
         current = self.root_node
+        found = True
+        if path != "/":
+            for part in path.strip("/").split("/"):
+                current = (
+                    next(
+                        (
+                            child
+                            for child in current.children
+                            if child.is_dir and child.name == part
+                        ),
+                        None,
+                    )
+                    if current
+                    else None
+                )
+                if current is None:
+                    found = False
+                    current = self.root_node
+                    path = "/"
+                    break
 
-        for part in parts:
-            found = False
-            if current:
-                for child in current.children:
-                    if child.is_dir and child.name == part:
-                        current = child
-                        found = True
-                        break
-            if not found:
-                self.logger.warning(f"Path part '{part}' not found. Resetting to root.")
-                self.current_node = self.root_node
-                self.current_path = "/"
-                self.update_file_list()
-                self._select_tree_item_by_path(self.current_path)
-                return False
-
+        if path != self.current_path:
+            self.editor_manager.clear_text_viewer_state()
+            self.editor_manager.clear_hex_viewer_state()
+            self.disk_manager.clear_file_selection()
         self.current_node = current
         self.current_path = path
         self.update_file_list()
         self._select_tree_item_by_path(path)
-        self.logger.info(f"Successfully navigated to path: {path}")
-        return True
+        return found
 
     def _on_disk_opened(self, source_identifier: str) -> None:
         """
@@ -1093,27 +1110,18 @@ class FileBrowserApp(QMainWindow):
     @pyqtSlot()
     def _on_file_list_selection_changed(self) -> None:
         """Handles changes in file list selection."""
-        if self.editor_manager.has_unsaved_changes():
-            reply = QMessageBox.warning(
-                self,
-                "Unsaved Changes",
-                f"Do you want to save the changes to "
-                f"{Path(self.editor_manager.current_file_path).name}?",
-                QMessageBox.StandardButton.Save
-                | QMessageBox.StandardButton.Discard
-                | QMessageBox.StandardButton.Cancel,
-                QMessageBox.StandardButton.Cancel,
-            )
-
-            if reply == QMessageBox.StandardButton.Save:
-                if not self.save_file():
-                    self.logger.warning(
-                        "Save during selection change failed/cancelled."
-                    )
-                    return
-            elif reply == QMessageBox.StandardButton.Cancel:
-                self.logger.debug("Selection change cancelled due to unsaved changes.")
-                return
+        selected_names = {
+            item.node.name
+            for item in self.file_list.selectedItems()
+            if hasattr(item, "node")
+        }
+        if not self.editor_manager.confirm_pending_changes():
+            self._restore_file_selection(self._selected_file_names)
+            return
+        # Saving may rebuild the rows. Restore the requested selection by name,
+        # rather than keeping pointers to deleted QTreeWidgetItems.
+        self._restore_file_selection(selected_names)
+        self._selection_directory = self.current_path
 
         self.disk_manager.clear_file_selection()
         self.editor_manager.clear_text_viewer_state()

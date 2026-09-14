@@ -70,7 +70,12 @@ def make_window(node, path="/"):
         file_list=file_list,
         current_node=node,
         current_path=path,
+        _selected_file_names=set(),
+        _selection_directory=path,
         logger=logging.getLogger("test_damage_markers"),
+    )
+    window._restore_file_selection = lambda names: (
+        FileBrowserApp._restore_file_selection(window, names)
     )
     FileBrowserApp.update_file_list(window)
     return window

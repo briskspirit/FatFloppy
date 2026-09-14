@@ -165,24 +165,8 @@ class SettingsManager(QObject):
         )
 
         if restart_reply == QMessageBox.StandardButton.Yes:
-            if (
-                hasattr(self.parent, "editor_manager")
-                and self.parent.editor_manager.has_unsaved_changes()
-            ):
-                save_reply = QMessageBox.question(
-                    self.parent,
-                    "Unsaved Changes",
-                    "Save changes in text editor before restarting?",
-                    QMessageBox.StandardButton.Yes
-                    | QMessageBox.StandardButton.No
-                    | QMessageBox.StandardButton.Cancel,
-                    QMessageBox.StandardButton.Yes,
-                )
-                if save_reply == QMessageBox.StandardButton.Yes:
-                    if not self.parent.editor_manager.save_file():
-                        return False
-                elif save_reply == QMessageBox.StandardButton.Cancel:
-                    return False
+            if not self.parent.editor_manager.confirm_pending_changes():
+                return False
 
             QApplication.quit()
             subprocess.Popen([sys.executable] + sys.argv)

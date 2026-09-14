@@ -56,6 +56,8 @@ class DiskManager(QObject):
         from ..dialogs import CreateImageDialog
 
         self.logger.debug("Attempting to create a new disk image.")
+        if not self.parent.editor_manager.confirm_pending_changes():
+            return
         dialog = CreateImageDialog(self.parent)
         if not dialog.exec():
             self.logger.debug("Create Disk Image dialog cancelled.")
@@ -120,6 +122,9 @@ class DiskManager(QObject):
                 self.logger.info(
                     f"Successfully created and formatted disk image: {file_path}"
                 )
+                if not self.parent.reset_ui(confirm_changes=False):
+                    controller.close_disk()
+                    return
                 self.parent.controller = controller
                 self._finalize_disk_open(file_path, is_image=True)
             else:
@@ -162,6 +167,9 @@ class DiskManager(QObject):
             self.logger.warning(f"File path does not exist: {file_path}")
             return
 
+        if not self.parent.editor_manager.confirm_pending_changes():
+            return
+
         # Content-detect the driver rather than trusting the extension, so an
         # image with a wrong/ambiguous extension (e.g. a MITS .dsk saved as .img)
         # still opens. The factory tries specific formats first, raw IMG last.
@@ -176,8 +184,11 @@ class DiskManager(QObject):
                 self.logger.info(
                     f"Successfully opened disk image: {file_path} (Type: {disk_type})"
                 )
-                # Close previous disk only after new one is validated
-                self.disk_closed.emit()
+                # A direct return value must authorize the controller swap;
+                # signal receivers cannot return a Cancel/close-failure result.
+                if not self.parent.reset_ui(confirm_changes=False):
+                    controller.close_disk()
+                    return
                 self.parent.controller = controller
                 self._finalize_disk_open(file_path, is_image=True)
             else:
@@ -214,6 +225,8 @@ class DiskManager(QObject):
         from ..dialogs import DriveSelectionDialog
 
         self.logger.debug("Attempting to open a physical floppy.")
+        if not self.parent.editor_manager.confirm_pending_changes():
+            return
 
         try:
             dialog = DriveSelectionDialog(self.parent)
@@ -253,6 +266,9 @@ class DiskManager(QObject):
                 return controller
 
             def on_success(controller):
+                if not self.parent.reset_ui(confirm_changes=False):
+                    controller.close_disk()
+                    return
                 self.parent.controller = controller
                 self._finalize_disk_open(
                     f'Drive {drive_letter} ({drive_size}")',
@@ -263,7 +279,6 @@ class DiskManager(QObject):
                 )
 
             def on_error(exception):
-                self.disk_closed.emit()
                 self.error_occurred.emit(
                     "Error", f"Failed to open physical floppy: {str(exception)}"
                 )
@@ -278,7 +293,6 @@ class DiskManager(QObject):
             )
 
         except Exception as e:
-            self.disk_closed.emit()
             self.error_occurred.emit(
                 "Error", f"Failed to open physical floppy: {str(e)}"
             )
@@ -294,6 +308,9 @@ class DiskManager(QObject):
                 "No disk is currently open to save.",
             )
             self.logger.warning("Save As called with no disk open.")
+            return
+
+        if not self.parent.editor_manager.confirm_pending_changes():
             return
 
         current_source = getattr(self.parent.controller.driver, "file_path", "unknown")
@@ -360,6 +377,8 @@ class DiskManager(QObject):
                     "Success",
                     f"Disk image successfully saved as:\n{target_path}",
                 )
+                self.parent.editor_manager.clear_text_viewer_state()
+                self.parent.editor_manager.clear_hex_viewer_state()
                 self.parent.settings_manager.add_to_recent_files(target_path)
                 self._finalize_disk_open(target_path, is_image=True)
             else:

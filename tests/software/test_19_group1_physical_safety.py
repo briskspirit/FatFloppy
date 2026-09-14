@@ -177,6 +177,9 @@ def _make_disk_manager():
     window = QMainWindow()
     window.logger = MagicMock()
     window.controller = MagicMock()
+    window.editor_manager = MagicMock()
+    window.editor_manager.confirm_pending_changes.return_value = True
+    window.reset_ui = MagicMock(return_value=True)
     dm = DiskManager(window)
     return dm, window
 

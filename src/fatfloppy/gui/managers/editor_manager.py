@@ -107,6 +107,30 @@ class EditorManager(QObject):
         """
         return self.text_editor_modified
 
+    def confirm_pending_changes(self) -> bool:
+        """Authorize replacing the editor only after Save, Discard, or Cancel.
+
+        Discard authorizes the caller's transition without clearing the buffer:
+        if opening the replacement fails, the existing edits remain available.
+        """
+        if not self.has_unsaved_changes():
+            return True
+        name = (
+            Path(self.current_file_path).name if self.current_file_path else "this file"
+        )
+        reply = QMessageBox.question(
+            self.parent,
+            "Unsaved Changes",
+            f"Do you want to save changes to {name}?",
+            QMessageBox.StandardButton.Save
+            | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if reply == QMessageBox.StandardButton.Save:
+            return self.save_file()
+        return reply == QMessageBox.StandardButton.Discard
+
     def on_text_editor_changed(self) -> None:
         """Handles changes in the text editor's content."""
         if self.original_text_content is not None:
@@ -241,6 +265,9 @@ class EditorManager(QObject):
             return
 
         file_path = self.parent._build_full_path(node.name)
+        # Capture the node before saving, which can rebuild the browser model.
+        if not self.confirm_pending_changes():
+            return
 
         is_physical = (
             self.parent.controller.driver
