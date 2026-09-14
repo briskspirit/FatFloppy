@@ -786,6 +786,71 @@ class DiskController:
             )
             raise
 
+    def save_file_to_image(self, path: str, data: bytes) -> bool:
+        """Publish an image file write only after every filesystem step succeeds.
+
+        Filesystems may flush intermediate states during replacement. Perform
+        those operations on a connected copy of the open image graph, directed
+        at a private staging file. A failed save leaves both the original image
+        and its exact open state (including earlier pending edits) available.
+
+        This synchronous image-only operation retains the controller identity
+        so existing write_file hooks still run against the staged graph. The
+        low-level write_file API and physical-device writes keep their existing
+        behavior.
+        """
+        if not self.driver or not self.disk or not self.filesystem:
+            return False
+        if self.driver.driver_category == "physical":
+            raise ValueError("Staged file saves require an image driver")
+        original_path = getattr(self.driver, "file_path", None)
+        if not original_path:
+            raise ValueError("The image driver has no destination path")
+        # Follow a selected symlink without replacing the link itself; retain
+        # the original spelling in the adopted driver and the window title.
+        target = Path(original_path).resolve()
+        attributes = (
+            "driver",
+            "disk",
+            "filesystem",
+            "physical_format",
+            "active_filesystem_config",
+        )
+        original = tuple(getattr(self, name) for name in attributes)
+        # One deepcopy preserves driver/disk/filesystem/BAM aliases and cycles.
+        candidate = copy.deepcopy(original)
+        published = False
+        try:
+            with tempfile.TemporaryDirectory(
+                prefix=".fatfloppy-save-", dir=target.parent
+            ) as staging_dir:
+                staged = Path(staging_dir) / target.name
+                candidate[0].file_path = str(staged)
+                for name, value in zip(attributes, candidate):
+                    setattr(self, name, value)
+                # Seed even a clean image from its current buffered state.
+                # No flush is allowed to reach the original destination.
+                self.driver.dirty = True
+                self.flush()
+                if not self.write_file(path, data):
+                    return False
+                self.flush()
+                if target.exists():
+                    shutil.copymode(target, staged)
+                self.driver.file_path = original_path
+                staged.replace(target)
+                published = True
+        except OSError as exc:
+            if not published:
+                raise
+            # A cleanup error after the atomic rename cannot undo the save.
+            self.logger.warning(f"Image saved, but staging cleanup failed: {exc}")
+        finally:
+            if not published:
+                for name, value in zip(attributes, original):
+                    setattr(self, name, value)
+        return True
+
     def _apply_user_format(self, format_info: dict[str, Any]) -> None:
         """
         Resolves format info and applies it to the current disk and driver.

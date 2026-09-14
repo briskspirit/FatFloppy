@@ -798,7 +798,7 @@ class FileManager(QObject):
             )
             return saved
         else:
-            if self.parent.controller.write_file(file_path, content_bytes):
+            if self.parent.controller.save_file_to_image(file_path, content_bytes):
                 self.operation_complete.emit(f"Saved changes to {Path(file_path).name}")
                 on_success(original_text)
                 self.logger.info(f"Successfully saved {file_path}")
@@ -854,7 +854,11 @@ class FileManager(QObject):
         # produced "//NAME" and CBM (which allows '/' in names) stored the
         # file as "/NAME".
         full_path = posixpath.join(dest_path, dest_name)
-        success = self.parent.controller.write_file(full_path, file_data)
+        controller = self.parent.controller
+        if controller.driver and controller.driver.driver_category == "physical":
+            success = controller.write_file(full_path, file_data)
+        else:
+            success = controller.save_file_to_image(full_path, file_data)
         if not success:
             raise Exception(f"Failed to write file {dest_name}")
         self.logger.info(f"Successfully added file {dest_name}.")
