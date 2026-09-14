@@ -1,4 +1,3 @@
-import contextlib
 import datetime
 import re
 import struct
@@ -1219,9 +1218,9 @@ class HDOSFilesystem(Filesystem):
 
     def write_file(self, path: str, data: bytes) -> None:
         """
-        Writes data to a new file on the disk.
+        Writes or replaces a file after validating its directory/allocation plan.
 
-        Deletes existing file if present.
+        Validation failures leave the original file and disk bytes unchanged.
 
         Args:
             path: The path of the file to write.
@@ -1239,10 +1238,18 @@ class HDOSFilesystem(Filesystem):
         # read/delete lookups keep the lenient (truncating) behavior.
         self._validate_filename(path, strict=True)
 
-        with contextlib.suppress(FileNotFoundError):
-            self.delete(path)
-
+        # Validation may have initialized against its temporary canonical
+        # geometry. Plan against fresh metadata and the actual disk geometry.
+        self._init_completed = False
         self._initialize()
+        filename = path.strip("/").upper().rstrip(".")
+        if filename in HDOS_SYSTEM_FILES | HDOS_DIRECT_SYS:
+            raise OSError(f"Cannot delete system file: {filename}")
+        directory_slot = self._find_write_directory_slot(filename)
+        _, offset, dir_data = directory_slot
+        old_entry = self._parse_single_dir_entry(
+            dir_data[offset : offset + HDOS_DIR_ENTRY_SIZE]
+        )
         spg = self.label.cluster_factor if self.label.cluster_factor > 0 else 1
 
         num_sectors_needed = (
@@ -1252,21 +1259,25 @@ class HDOSFilesystem(Filesystem):
             (num_sectors_needed + spg - 1) // spg if num_sectors_needed > 0 else 0
         )
 
-        if num_groups_needed == 0:
-            self._create_empty_file_entry(path)
-            self.disk.flush()
-            self._dir_entries = None
-            self._init_completed = False
-            return
+        # Reclaim the old file only in a private plan. In particular, do not
+        # call delete(): it flushes the old entry away before capacity is known.
+        old_groups = []
+        if old_entry and old_entry.first_group:
+            current_group = old_entry.first_group
+            while True:
+                if current_group in old_groups or not (
+                    1 <= current_group <= self._num_groups_on_disk
+                ):
+                    raise OSError("Corrupt GRT file chain detected.")
+                old_groups.append(current_group)
+                if current_group == old_entry.last_group:
+                    break
+                current_group = self._grt[current_group]
 
-        allocated_groups = []
-        visited = set()
+        free_groups = []
+        visited = set(old_groups)
         current_group = self._grt[0]
-        for _ in range(num_groups_needed):
-            if current_group == 0:
-                raise OSError("Not enough free space on disk.")
-            # Guard against a corrupt free chain (cycle or out-of-range group)
-            # before mutating the GRT or writing any sector (audit hdos_fs.py:1108).
+        while current_group:
             if current_group in visited or not (
                 1 <= current_group <= self._num_groups_on_disk
             ):
@@ -1274,13 +1285,19 @@ class HDOSFilesystem(Filesystem):
                     f"Corrupt GRT free chain detected (group {current_group})."
                 )
             visited.add(current_group)
-            allocated_groups.append(current_group)
+            free_groups.append(current_group)
             current_group = self._grt[current_group]
 
-        self._grt[0] = current_group
-        for i in range(len(allocated_groups) - 1):
-            self._grt[allocated_groups[i]] = allocated_groups[i + 1]
-        self._grt[allocated_groups[-1]] = 0
+        available_groups = old_groups + free_groups
+        if num_groups_needed > len(available_groups):
+            raise OSError("Not enough free space on disk.")
+        allocated_groups = available_groups[:num_groups_needed]
+        remaining_free = available_groups[num_groups_needed:]
+        planned_grt = bytearray(self._grt)
+        planned_grt[0] = remaining_free[0] if remaining_free else 0
+        for chain in (allocated_groups, remaining_free):
+            for index, group in enumerate(chain):
+                planned_grt[group] = chain[index + 1] if index + 1 < len(chain) else 0
 
         padded_data = data.ljust(num_sectors_needed * HDOS_BYTES_PER_SECTOR, b"\x00")
         data_area_start_lba = self._data_base_lba()
@@ -1296,10 +1313,10 @@ class HDOSFilesystem(Filesystem):
                     self._write_lba(lba, padded_data[start:end])
 
         self._create_and_write_dir_entry(
-            path, allocated_groups, num_sectors_needed, spg
+            path, allocated_groups, num_sectors_needed, spg, directory_slot
         )
 
-        self._write_lba(self.label.grt_start_block, self._grt)
+        self._write_lba(self.label.grt_start_block, planned_grt)
         self.disk.flush()
 
         self._dir_entries = None
@@ -1423,6 +1440,7 @@ class HDOSFilesystem(Filesystem):
         allocated_groups: list[int],
         num_sectors: int,
         cluster_factor: Optional[int] = None,
+        directory_slot: Optional[tuple[int, int, bytearray]] = None,
     ) -> None:
         """
         Finds a free slot and writes a new directory entry to the disk.
@@ -1435,6 +1453,7 @@ class HDOSFilesystem(Filesystem):
             num_sectors: Total number of sectors used by the file.
             cluster_factor: Sectors per group for this file (defaults to label
                 cluster factor).
+            directory_slot: Prevalidated directory block and slot for the write.
 
         Raises:
             IOError: If no free directory space available.
@@ -1482,59 +1501,64 @@ class HDOSFilesystem(Filesystem):
         struct.pack_into("<H", entry_bytes, 19, date_packed)
         struct.pack_into("<H", entry_bytes, 21, date_packed)
 
+        if directory_slot is None:
+            directory_slot = self._find_write_directory_slot(filename_upper.rstrip("."))
+        current_dir_lba, offset, dir_data = directory_slot
+        was_end_marker = dir_data[offset] == 0xFE
+        dir_data[offset : offset + HDOS_DIR_ENTRY_SIZE] = entry_bytes
+        next_offset = offset + HDOS_DIR_ENTRY_SIZE
+        if was_end_marker and next_offset < DIR_ENTRIES_PER_BLOCK * HDOS_DIR_ENTRY_SIZE:
+            dir_data[next_offset] = 0xFE
+        self._write_lba(current_dir_lba, bytes(dir_data[:HDOS_BYTES_PER_SECTOR]))
+        self._write_lba(current_dir_lba + 1, bytes(dir_data[HDOS_BYTES_PER_SECTOR:]))
+        self.logger.info(
+            f"Wrote directory entry for {filename_upper} with flags 0x{flags:02X}"
+        )
+
+    def _find_write_directory_slot(self, filename: str) -> tuple[int, int, bytearray]:
+        """Read the destination slot before modifying data or allocation metadata.
+
+        An existing entry takes precedence over an earlier free slot, allowing
+        replacement even when the directory is full. Read errors propagate.
+        """
         current_dir_lba = self.label.dir_start_block
+        visited = set()
+        free_slot = None
         for _ in range(20):
             if current_dir_lba == 0:
-                raise OSError("No free directory space.")
-
+                break
+            if current_dir_lba in visited:
+                raise OSError("Corrupt directory chain detected.")
+            visited.add(current_dir_lba)
             sector1 = self._read_lba(current_dir_lba)
             sector2 = self._read_lba(current_dir_lba + 1)
-
-            if len(sector1) != HDOS_BYTES_PER_SECTOR:
-                raise OSError(
-                    f"Directory sector 1 size mismatch: {len(sector1)} != "
-                    f"{HDOS_BYTES_PER_SECTOR}"
-                )
-            if len(sector2) != HDOS_BYTES_PER_SECTOR:
-                raise OSError(
-                    f"Directory sector 2 size mismatch: {len(sector2)} != "
-                    f"{HDOS_BYTES_PER_SECTOR}"
-                )
-
+            if any(
+                len(sector) != HDOS_BYTES_PER_SECTOR for sector in (sector1, sector2)
+            ):
+                raise OSError("Directory sector size mismatch.")
             dir_data = bytearray(sector1 + sector2)
-
-            for i in range(DIR_ENTRIES_PER_BLOCK):
-                offset = i * HDOS_DIR_ENTRY_SIZE
+            for index in range(DIR_ENTRIES_PER_BLOCK):
+                offset = index * HDOS_DIR_ENTRY_SIZE
+                slot = (current_dir_lba, offset, dir_data)
                 if dir_data[offset] in (0x00, 0xFF, 0xFE):
-                    was_end_marker = dir_data[offset] == 0xFE
-                    dir_data[offset : offset + HDOS_DIR_ENTRY_SIZE] = entry_bytes
-
-                    # If we overwrote the end-of-directory marker, restore it
-                    # at the next slot so the scanner doesn't see stale data.
-                    if was_end_marker and i + 1 < DIR_ENTRIES_PER_BLOCK:
-                        next_offset = (i + 1) * HDOS_DIR_ENTRY_SIZE
-                        dir_data[next_offset] = 0xFE
-
-                    self._write_lba(
-                        current_dir_lba, bytes(dir_data[:HDOS_BYTES_PER_SECTOR])
-                    )
-                    self._write_lba(
-                        current_dir_lba + 1,
-                        bytes(
-                            dir_data[HDOS_BYTES_PER_SECTOR : HDOS_BYTES_PER_SECTOR * 2]
-                        ),
-                    )
-                    self.logger.info(
-                        f"Wrote directory entry for {filename_upper} with "
-                        f"flags 0x{flags:02X}"
-                    )
-                    return
-
+                    if free_slot is None:
+                        free_slot = slot
+                    if dir_data[offset] == 0xFE:
+                        return free_slot
+                    continue
+                entry = self._parse_single_dir_entry(
+                    dir_data[offset : offset + HDOS_DIR_ENTRY_SIZE]
+                )
+                if entry and entry.get_filename().upper() == filename:
+                    return slot
             current_dir_lba = struct.unpack_from(
                 "<H", dir_data, DIR_NEXT_BLOCK_PTR_OFFSET
             )[0]
-
-        raise OSError("Could not find a free directory entry slot.")
+        else:
+            raise OSError("Could not read complete directory chain.")
+        if free_slot is not None:
+            return free_slot
+        raise OSError("No free directory space.")
 
     def _create_empty_file_entry(self, path: str) -> None:
         """
