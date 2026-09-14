@@ -1130,21 +1130,13 @@ class FileManager(QObject):
         self, local_path: str, target_path: str, progress_callback=None
     ) -> None:
         """
-        Recursively imports a directory from local filesystem to disk image.
+        Recursively imports the contents into an existing disk-image directory.
 
         Args:
             local_path: Local directory path to import.
-            target_path: Target path on disk image.
+            target_path: Existing destination directory on the disk image.
             progress_callback: Optional callback for progress reporting.
         """
-        dir_name = Path(local_path).name
-        new_name = self._generate_unique_83_name(dir_name, target_path, is_dir=True)
-        new_path = f"{target_path}/{new_name}" if target_path != "/" else f"/{new_name}"
-
-        success = self.parent.controller.create_directory(new_path)
-        if not success:
-            raise Exception(f"Failed to create directory {new_name}")
-
         items = [p.name for p in Path(local_path).iterdir()]
         total_items = len(items)
 
@@ -1155,8 +1147,14 @@ class FileManager(QObject):
             item_path = str(Path(local_path) / item)
             if Path(item_path).is_file():
                 item_name = self._generate_unique_83_name(
-                    Path(item_path).name, new_path, is_dir=False
+                    Path(item_path).name, target_path, is_dir=False
                 )
-                self._add_file_to_disk(item_path, item_name, new_path)
+                self._add_file_to_disk(item_path, item_name, target_path)
             elif Path(item_path).is_dir():
-                self._import_directory_recursive(item_path, new_path)
+                item_name = self._generate_unique_83_name(
+                    Path(item_path).name, target_path, is_dir=True
+                )
+                new_path = _source_child_path(target_path, item_name)
+                if not self.parent.controller.create_directory(new_path):
+                    raise OSError(f"Failed to create directory {item_name}")
+                self._import_directory_recursive(item_path, new_path, progress_callback)
