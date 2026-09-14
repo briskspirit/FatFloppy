@@ -35,6 +35,10 @@ class EditorManager(QObject):
         self.text_editor_modified: bool = False
         self.original_text_content: Optional[str] = None
         self.current_hex_file_path: Optional[str] = None
+        self._text_encoding = "cp437"
+        self._line_ending = "\r\n"
+        self._cpm_padding = b""
+        self._cpm_record_padded = False
 
     def clear_hex_viewer_state(self) -> None:
         """Clears the hex viewer content and resets its state."""
@@ -51,6 +55,7 @@ class EditorManager(QObject):
         # Restore the default editable state (a binary preview may have
         # switched the widget to read-only).
         self.parent.text_viewer.setReadOnly(False)
+        self.parent.text_viewer.setToolTip("")
         self.original_text_content = None
         self.current_file_path = None
         self.text_editor_modified = False
@@ -134,7 +139,7 @@ class EditorManager(QObject):
     def on_text_editor_changed(self) -> None:
         """Handles changes in the text editor's content."""
         if self.original_text_content is not None:
-            current_text = self.parent.text_viewer.toPlainText()
+            current_text = self._editor_text()
             is_modified = current_text != self.original_text_content
             self.text_editor_modified = is_modified
             self.parent.save_button.setEnabled(is_modified)
@@ -146,6 +151,17 @@ class EditorManager(QObject):
             self.parent.save_button.setEnabled(False)
             self.parent.discard_button.setEnabled(False)
             self.logger.debug("Text editor changed, but no original content set.")
+
+    def _editor_text(self) -> str:
+        """Keep inserted NBSP characters while normalizing Qt line separators."""
+        # toPlainText() silently changes NBSP into a regular space. The raw
+        # document preserves it, so dirty tracking and encoding see the edit.
+        return (
+            self.parent.text_viewer.document()
+            .toRawText()
+            .replace("\u2029", "\n")
+            .replace("\u2028", "\n")
+        )
 
     def save_file(self) -> bool:
         """
@@ -178,39 +194,8 @@ class EditorManager(QObject):
             return False
 
         try:
-            current_text = self.parent.text_viewer.toPlainText()
-            # Restore the file's original line-ending style rather than always
-            # forcing CRLF (audit editor_manager.py:155).
-            if getattr(self, "_original_uses_crlf", True):
-                normalized_text = current_text.replace("\n", "\r\n")
-            else:
-                normalized_text = current_text
-
-            fs_type = self.parent.controller.filesystem.get_display_info().get(
-                "Filesystem Type", "Unknown"
-            )
-
-            if fs_type == "CP/M":
-                try:
-                    encoded = normalized_text.encode("ascii", errors="strict")
-                except UnicodeEncodeError as e:
-                    self.error_occurred.emit(
-                        "Encoding Warning",
-                        f"Some characters cannot be represented in ASCII and "
-                        f"will be replaced with '?': {e}",
-                    )
-                    encoded = normalized_text.encode("ascii", errors="replace")
-                content_bytes = bytes([b & 0x7F for b in encoded])
-            else:
-                try:
-                    content_bytes = normalized_text.encode("cp437", errors="strict")
-                except UnicodeEncodeError as e:
-                    self.error_occurred.emit(
-                        "Encoding Warning",
-                        f"Some characters cannot be represented in CP437 and "
-                        f"will be replaced with '?': {e}",
-                    )
-                    content_bytes = normalized_text.encode("cp437", errors="replace")
+            current_text = self._editor_text()
+            content_bytes = self._encode_text(current_text)
 
             file_path = self.current_file_path
             current_path = self.parent.current_path
@@ -242,6 +227,23 @@ class EditorManager(QObject):
             self.error_occurred.emit("Error", f"Failed to save file: {str(e)}")
             self.logger.exception(f"Unexpected error saving {self.current_file_path}.")
             return False
+
+    def _encode_text(self, text: str) -> bytes:
+        """Restore the reversible presentation choices recorded when loading."""
+        data = text.replace("\n", self._line_ending).encode(self._text_encoding)
+        if self._cpm_record_padded:
+            # CP/M text ends in SUB padding up to a 128-byte record. Recompute
+            # that padding after edits rather than appending the old byte count.
+            size = ((max(1, len(data)) + 127) // 128) * 128
+            return data.ljust(size, b"\x1a")
+        return data + self._cpm_padding
+
+    def _is_cpm(self) -> bool:
+        filesystem = getattr(self.parent.controller, "filesystem", None)
+        return bool(
+            filesystem
+            and filesystem.get_display_info().get("Filesystem Type") == "CP/M"
+        )
 
     def view_file_content(self) -> None:
         """Views the selected file in appropriate viewer (text or hex)."""
@@ -304,18 +306,18 @@ class EditorManager(QObject):
         had been opened directly, just not popped in front), so the user can
         simply switch tabs when the guess is wrong.
 
-        Save-path safety: for a binary (hex-guessed) file the text view is a
-        lossy decoded-with-replacement rendering, so it is loaded READ-ONLY
-        with the save path disabled -- writing that text back would corrupt
-        the file. For a text-guessed file the editor behaves exactly as
-        before, and the hex viewer is read-only by construction.
+        Binary-guessed files use a read-only text preview. Text-guessed files
+        are editable only if the rendered text can recreate the original
+        bytes, including line endings and CP/M record padding. The hex viewer
+        is always read-only.
 
         Args:
             file_path: Path to the file on the disk image.
             filename: Display name of the file.
             content_bytes: File content as bytes.
         """
-        is_text = self._is_text_file(content_bytes)
+        sample = content_bytes.rstrip(b"\x1a") if self._is_cpm() else content_bytes
+        is_text = self._is_text_file(sample)
         self._load_hex_viewer(
             file_path, filename, content_bytes, raise_dock=not is_text
         )
@@ -437,35 +439,56 @@ class EditorManager(QObject):
             file_path: Path to the file on disk image.
             filename: Display name of the file.
             content_bytes: File content as bytes.
-            read_only: Load as a read-only preview with the save path
-                disabled. Used for binary (hex-guessed) files whose text
-                rendering is lossy and must never be written back.
+            read_only: Force a read-only preview with the save path disabled.
+                Lossy text rendering also makes the preview read-only even
+                when the caller did not request it.
             raise_dock: Whether to raise the text editor dock after loading.
         """
         try:
-            fs_type = "Unknown"
-            if self.parent.controller and self.parent.controller.filesystem:
-                fs_type = self.parent.controller.filesystem.get_display_info().get(
-                    "Filesystem Type", "Unknown"
-                )
-            if fs_type == "CP/M":
-                cleaned_bytes = bytes([b & 0x7F for b in content_bytes])
+            is_cpm = self._is_cpm()
+            self._text_encoding = "ascii" if is_cpm else "cp437"
+            text_bytes = content_bytes.rstrip(b"\x1a") if is_cpm else content_bytes
+            self._cpm_padding = content_bytes[len(text_bytes) :]
+            self._cpm_record_padded = bool(
+                self._cpm_padding and len(content_bytes) % 128 == 0
+            )
+            reason = "This file appears to contain binary data." if read_only else ""
+            if is_cpm:
+                cleaned_bytes = bytes(b & 0x7F for b in text_bytes)
                 content_text = cleaned_bytes.decode("ascii", errors="replace")
+                if cleaned_bytes != text_bytes:
+                    reason = (
+                        "High-bit CP/M text cannot be edited without changing bytes."
+                    )
             else:
-                content_text = content_bytes.decode("cp437", errors="replace")
+                content_text = text_bytes.decode("cp437")
 
-            # Remember the file's dominant line-ending style so save restores it
-            # instead of forcing CRLF onto a file that used bare LF (audit
-            # editor_manager.py:155).
             crlf_count = content_text.count("\r\n")
             lone_lf_count = content_text.count("\n") - crlf_count
-            self._original_uses_crlf = crlf_count >= lone_lf_count
+            lone_cr_count = content_text.count("\r") - crlf_count
+            endings = [
+                ending
+                for ending, count in (
+                    ("\r\n", crlf_count),
+                    ("\n", lone_lf_count),
+                    ("\r", lone_cr_count),
+                )
+                if count
+            ]
+            self._line_ending = endings[0] if endings else "\r\n"
+            if len(endings) > 1:
+                reason = "Mixed line endings cannot be preserved by this text editor."
             content_text = content_text.replace("\r\n", "\n").replace("\r", "\n")
 
             self.parent.text_viewer.blockSignals(True)
             self.parent.text_viewer.setPlainText(content_text)
             self.parent.text_viewer.blockSignals(False)
+            displayed_text = self.parent.text_viewer.toPlainText()
+            if not reason and self._encode_text(displayed_text) != content_bytes:
+                reason = "The text display changes original bytes; use the hex viewer."
+            read_only = bool(reason)
             self.parent.text_viewer.setReadOnly(read_only)
+            self.parent.text_viewer.setToolTip(reason)
             if read_only:
                 # Binary preview: keep the save path inert. With no original
                 # content recorded, on_text_editor_changed() can never mark
@@ -475,7 +498,7 @@ class EditorManager(QObject):
                     f"Text Viewer - {filename} (read-only)"
                 )
             else:
-                self.original_text_content = content_text
+                self.original_text_content = displayed_text
                 self.parent.text_viewer_dock.setWindowTitle(f"Text Editor - {filename}")
             self.current_file_path = file_path
             self.text_editor_modified = False
