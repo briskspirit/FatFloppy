@@ -1,0 +1,187 @@
+"""Editor transitions require confirmed persistence from real Qt workers."""
+
+import os
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest  # noqa: E402
+from PyQt6 import QtCore  # noqa: E402
+from PyQt6.QtCore import QSettings, QThread  # noqa: E402
+from PyQt6.QtGui import QCloseEvent  # noqa: E402
+from PyQt6.QtWidgets import QApplication, QMessageBox  # noqa: E402
+
+from fatfloppy.core.controller import DiskController  # noqa: E402
+from fatfloppy.gui.main_window import FileBrowserApp  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def editor_window(qapp, tmp_path, monkeypatch):
+    # Keep all QSettings reads/writes in the disposable test directory.
+    def settings(*_args):
+        return QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+
+    monkeypatch.setattr(QtCore, "QSettings", settings)
+    monkeypatch.setattr("fatfloppy.gui.managers.settings_manager.QSettings", settings)
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *_args: warnings.append(_args))
+    monkeypatch.setattr(QMessageBox, "critical", lambda *_args: warnings.append(_args))
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_args: QMessageBox.StandardButton.Save
+    )
+    window = FileBrowserApp()
+    controller = DiskController()
+    path = tmp_path / "edit.img"
+    assert controller.format_disk_media("ibm_5.25_160k", file_path=str(path))
+    controller.write_file("/NOTE.TXT", b"original")
+    window.controller = controller
+    window.editor_manager._load_text_editor("/NOTE.TXT", "NOTE.TXT", b"original")
+    yield window, path, warnings
+    window.editor_manager.text_editor_modified = False
+    controller.close_disk()
+    window.controller = None
+    window.close()
+    window.deleteLater()
+    qapp.processEvents()
+
+
+def edit(window):
+    window.text_viewer.setPlainText("valuable unsaved edit")
+    assert window.editor_manager.has_unsaved_changes()
+    assert window.save_button.isEnabled()
+
+
+@pytest.mark.parametrize("category", ["raw", "physical"])
+@pytest.mark.parametrize("failure", ["exception", "false", "none"])
+@pytest.mark.parametrize("action", ["save", "close"])
+def test_gui_failed_save_keeps_edits_and_rejects_close(
+    editor_window, monkeypatch, category, failure, action
+):
+    window, path, warnings = editor_window
+    controller = window.controller
+    controller.driver.driver_category = category
+    before = path.read_bytes()
+    threads = []
+    saved = []
+    window.editor_manager.save_complete.connect(saved.append)
+
+    def fail_write(_path, _data):
+        threads.append(QThread.currentThread())
+        if failure == "exception":
+            raise OSError("simulated write failure; no hardware accessed")
+        return False if failure == "false" else None
+
+    monkeypatch.setattr(controller, "write_file", fail_write)
+    edit(window)
+    if action == "save":
+        assert window.save_file() is False
+    else:
+        event = QCloseEvent()
+        window.closeEvent(event)
+        assert not event.isAccepted()
+    assert len(threads) == 1
+    assert (threads[0] != QApplication.instance().thread()) == (category == "physical")
+    assert window.controller is controller
+    assert window.editor_manager.has_unsaved_changes()
+    assert window.editor_manager.current_file_path == "/NOTE.TXT"
+    assert window.editor_manager.original_text_content == "original"
+    assert window.text_viewer.toPlainText() == "valuable unsaved edit"
+    assert window.save_button.isEnabled() and window.discard_button.isEnabled()
+    assert saved == []
+    assert warnings
+    assert controller.read_file("/NOTE.TXT") == b"original"
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("category", ["raw", "physical"])
+def test_gui_successful_save_returns_true_after_persistence(
+    editor_window, monkeypatch, category
+):
+    window, _path, warnings = editor_window
+    controller = window.controller
+    controller.driver.driver_category = category
+    original_write = controller.write_file
+    threads = []
+    saved = []
+    window.editor_manager.save_complete.connect(saved.append)
+
+    def write(path, data):
+        threads.append(QThread.currentThread())
+        return original_write(path, data)
+
+    monkeypatch.setattr(controller, "write_file", write)
+    edit(window)
+    assert window.save_file() is True
+    assert len(threads) == 1
+    assert (threads[0] != QApplication.instance().thread()) == (category == "physical")
+    assert controller.read_file("/NOTE.TXT") == b"valuable unsaved edit"
+    assert not window.editor_manager.has_unsaved_changes()
+    assert not window.save_button.isEnabled()
+    assert saved == ["valuable unsaved edit"]
+    assert warnings == []
+
+
+@pytest.mark.parametrize("category", ["raw", "physical"])
+def test_gui_file_manager_returns_completed_save_result(editor_window, category):
+    window, _path, _warnings = editor_window
+    window.controller.driver.driver_category = category
+    saved = []
+    assert (
+        window.file_manager.save_file(
+            "/NOTE.TXT", b"persisted", "persisted", saved.append
+        )
+        is True
+    )
+    assert saved == ["persisted"]
+    assert window.controller.read_file("/NOTE.TXT") == b"persisted"
+
+
+def test_gui_failed_threaded_save_can_be_retried_before_close(
+    editor_window, monkeypatch
+):
+    window, path, _warnings = editor_window
+    controller = window.controller
+    controller.driver.driver_category = "physical"
+    original_write = controller.write_file
+    calls = []
+
+    def retryable_write(path, data):
+        calls.append(QThread.currentThread())
+        if len(calls) == 1:
+            raise OSError("temporary write failure")
+        return original_write(path, data)
+
+    monkeypatch.setattr(controller, "write_file", retryable_write)
+    edit(window)
+    first = QCloseEvent()
+    window.closeEvent(first)
+    assert not first.isAccepted()
+    assert window.editor_manager.has_unsaved_changes()
+    retry = QCloseEvent()
+    window.closeEvent(retry)
+    assert retry.isAccepted()
+    assert len(calls) == 2
+    assert not window.editor_manager.has_unsaved_changes()
+    verifier = DiskController()
+    assert verifier.open_disk(str(path))
+    assert verifier.read_file("/NOTE.TXT") == b"valuable unsaved edit"
+    verifier.close_disk()
+
+
+def test_gui_unmodified_editor_closes_without_writing(editor_window, monkeypatch):
+    window, path, _warnings = editor_window
+    before = path.read_bytes()
+
+    def unexpected_write(*_args):
+        pytest.fail("unchanged content should not be written")
+
+    monkeypatch.setattr(window.controller, "write_file", unexpected_write)
+    assert window.save_file() is True
+    event = QCloseEvent()
+    window.closeEvent(event)
+    assert event.isAccepted()
+    assert path.read_bytes() == before

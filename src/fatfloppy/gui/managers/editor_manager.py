@@ -201,10 +201,9 @@ class EditorManager(QObject):
                 self.save_complete.emit(saved_text)
                 self.logger.info(f"Successfully saved {file_path}")
 
-            self.parent.file_manager.save_file(
+            return self.parent.file_manager.save_file(
                 file_path, content_bytes, current_text, on_save_success
             )
-            return True
 
         except UnicodeEncodeError as e:
             self.error_occurred.emit(

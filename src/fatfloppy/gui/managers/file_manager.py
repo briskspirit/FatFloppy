@@ -748,7 +748,7 @@ class FileManager(QObject):
         content_bytes: bytes,
         original_text: str,
         on_success: Callable,
-    ) -> None:
+    ) -> bool:
         """
         Saves file content to the disk image.
 
@@ -757,6 +757,10 @@ class FileManager(QObject):
             content_bytes: Content to write.
             original_text: Original text content (for editor state update).
             on_success: Callback for successful save.
+
+        Returns:
+            True only after the write succeeds and its completion callback runs.
+            False if the controller or background operation reports failure.
         """
         is_physical = (
             self.parent.controller.driver
@@ -764,15 +768,18 @@ class FileManager(QObject):
         )
 
         if is_physical:
+            saved = False
 
             def save_op():
                 if not self.parent.controller.write_file(file_path, content_bytes):
-                    raise Exception("Write operation failed")
+                    raise OSError("Write operation failed")
                 return original_text
 
             def on_save_success(saved_text):
+                nonlocal saved
                 self.operation_complete.emit(f"Saved changes to {Path(file_path).name}")
                 on_success(saved_text)
+                saved = True
 
             def on_save_error(exception):
                 QMessageBox.warning(
@@ -789,11 +796,13 @@ class FileManager(QObject):
                 on_error=on_save_error,
                 cancelable=False,
             )
+            return saved
         else:
             if self.parent.controller.write_file(file_path, content_bytes):
                 self.operation_complete.emit(f"Saved changes to {Path(file_path).name}")
                 on_success(original_text)
                 self.logger.info(f"Successfully saved {file_path}")
+                return True
             else:
                 QMessageBox.warning(
                     self.parent,
@@ -801,6 +810,7 @@ class FileManager(QObject):
                     f"Could not write changes to {file_path}",
                 )
                 self.logger.warning(f"Failed to write file data for {file_path}")
+                return False
 
     def write_file_threaded(self, path: str, data: bytes, on_success: Callable) -> None:
         """
