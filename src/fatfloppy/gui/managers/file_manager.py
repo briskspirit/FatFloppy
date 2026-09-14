@@ -7,7 +7,7 @@ import logging
 import os
 import posixpath
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Optional
 
 from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtWidgets import QFileDialog, QInputDialog, QMainWindow, QMessageBox
@@ -554,22 +554,31 @@ class FileManager(QObject):
             file_paths_with_names = [(local_path, new_name)]
         else:
             file_paths_with_names = []
+            reserved_names: set[str] = set()
             for local_path in file_paths:
                 local_path = os.path.normpath(local_path)
                 if Path(local_path).is_file():
                     original_name = Path(local_path).name
                     new_name = self._generate_unique_83_name(
-                        original_name, target_path, is_dir=False
+                        original_name,
+                        target_path,
+                        is_dir=False,
+                        reserved_names=reserved_names,
                     )
                     file_paths_with_names.append((local_path, new_name))
+                    reserved_names.add(new_name)
                 elif Path(local_path).is_dir():
                     original_name = Path(local_path).name
                     if not original_name:
                         continue
                     new_name = self._generate_unique_83_name(
-                        original_name, target_path, is_dir=True
+                        original_name,
+                        target_path,
+                        is_dir=True,
+                        reserved_names=reserved_names,
                     )
                     file_paths_with_names.append((local_path, new_name))
+                    reserved_names.add(new_name)
 
         self.logger.info(
             f"Importing {len(file_paths_with_names)} items to '{target_path}'."
@@ -1027,7 +1036,11 @@ class FileManager(QObject):
         return fs.suggest_import_name(filename, set())
 
     def _generate_unique_83_name(
-        self, original_name: str, target_path: str, is_dir: bool
+        self,
+        original_name: str,
+        target_path: str,
+        is_dir: bool,
+        reserved_names: Optional[set[str]] = None,
     ) -> str:
         """
         Generates a valid on-disk name unique within target_path.
@@ -1041,6 +1054,7 @@ class FileManager(QObject):
             target_path: The directory on the disk image where the item will be
                          added.
             is_dir: True if the item is a directory, False for a file.
+            reserved_names: Names already planned for this import batch.
 
         Returns:
             A valid, unique on-disk name.
@@ -1051,6 +1065,7 @@ class FileManager(QObject):
         existing_names = {
             item["name"] for item in self.parent.controller.list_directory(target_path)
         }
+        existing_names.update(reserved_names or ())
         fs = _active_filesystem(self)
         if fs is None:
             return default_suggest_import_name(
