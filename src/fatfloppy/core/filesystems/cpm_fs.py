@@ -1963,6 +1963,10 @@ class CPMFilesystem(Filesystem):
                 a dot, or the name contains CP/M-illegal characters.
         """
         user, filename_part = CPMFilesystem._split_user_prefix(path)
+        if any(ord(char) < 32 or ord(char) == 127 for char in filename_part):
+            raise ValueError("CP/M filenames cannot contain control characters.")
+        if "/" in filename_part or "\\" in filename_part:
+            raise ValueError("CP/M filenames cannot contain path separators.")
         if user is not None and user > 15:
             raise ValueError(f"CP/M user numbers are 0-15, got U{user}: in '{path}'")
 
