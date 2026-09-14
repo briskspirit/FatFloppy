@@ -1,4 +1,3 @@
-import contextlib
 import datetime
 import struct
 from collections import defaultdict
@@ -384,8 +383,9 @@ class CPMFilesystem(Filesystem):
 
         user, parsed_filename = self._parse_cpm_path(path)
 
-        if self._cached_directory is None:
-            self._cached_directory = self._read_directory_entries()
+        # A cached listing may contain only a recoverable directory prefix.
+        # Mutations always require a fresh, complete directory scan.
+        self._cached_directory = self._read_directory_entries(require_complete=True)
 
         indices_to_delete = []
         for i, entry in enumerate(self._cached_directory):
@@ -405,9 +405,10 @@ class CPMFilesystem(Filesystem):
             key = (cpm_track, log_sec)
 
             if key not in sectors_to_modify:
-                sectors_to_modify[key] = bytearray(
-                    self._read_logical_sector(cpm_track, log_sec)
-                )
+                sector = self._read_logical_sector(cpm_track, log_sec)
+                if len(sector) != CPM_SECTOR_SIZE:
+                    raise OSError("Incomplete directory sector during deletion.")
+                sectors_to_modify[key] = bytearray(sector)
 
             sectors_to_modify[key][offset] = CPM_DELETED_ENTRY_MARKER
 
@@ -1303,8 +1304,8 @@ class CPMFilesystem(Filesystem):
         """
         Writes data to a file on the CP/M filesystem.
 
-        This function will first delete the file if it already exists, then find
-        free directory entries and data blocks to store the new content.
+        Plans replacement using a complete directory snapshot before writing
+        data blocks and committing the updated directory entries.
 
         Args:
             path: The path of the file to write (e.g., "U0:NEWFILE.TXT").
@@ -1352,8 +1353,8 @@ class CPMFilesystem(Filesystem):
         # blocks and directory entries the old file would release. This
         # guarantees a failed overwrite never destroys the original
         # (audit cpm_fs.py:1108).
-        self._cached_directory = self._read_directory_entries()
-        self._load_allocation_map()
+        self._cached_directory = self._read_directory_entries(require_complete=True)
+        self._load_allocation_map(self._cached_directory)
 
         old_entries = [
             e
@@ -1378,24 +1379,36 @@ class CPMFilesystem(Filesystem):
                 f"Available: {free_slots_now + old_entry_count}."
             )
 
-        with contextlib.suppress(FileNotFoundError):
-            self.delete(path)
-
-        # Re-read state now that the old file's blocks/entries are reclaimed.
-        self._cached_directory = self._read_directory_entries()
-        self._load_allocation_map()
-
-        free_blocks = sorted(set(range(self.dpb.dsm + 1)) - self._cached_allocation_map)
+        # Reclaim the old entry's resources only in the plan. Deleting it first
+        # would make a later directory read failure destroy a valid old file.
+        old_blocks = {block for entry in old_entries for block in entry.blks if block}
+        free_blocks = sorted(
+            (set(range(self.dpb.dsm + 1)) - self._cached_allocation_map) | old_blocks
+        )
         blocks_to_use = free_blocks[:num_blocks_needed]
 
         free_dir_slots = [
-            i for i, e in enumerate(self._cached_directory) if e.is_deleted()
+            i
+            for i, e in enumerate(self._cached_directory)
+            if e.is_deleted() or e in old_entries
         ]
         dir_slots_to_use = free_dir_slots[:num_dir_entries_needed]
 
         records_rem = num_records_total
         blocks_consumed = 0
         sectors_to_modify = defaultdict(bytearray)
+
+        for index, entry in enumerate(self._cached_directory):
+            if entry not in old_entries:
+                continue
+            cpm_track, log_sec, offset = self._map_dir_entry_index_to_location(index)
+            key = (cpm_track, log_sec)
+            if key not in sectors_to_modify:
+                sector = self._read_logical_sector(cpm_track, log_sec)
+                if len(sector) != CPM_SECTOR_SIZE:
+                    raise OSError("Incomplete directory sector during replacement.")
+                sectors_to_modify[key] = bytearray(sector)
+            sectors_to_modify[key][offset] = CPM_DELETED_ENTRY_MARKER
 
         for i in range(num_dir_entries_needed):
             rc = min(records_rem, CPM_RECORDS_PER_EXTENT)
@@ -1429,9 +1442,10 @@ class CPMFilesystem(Filesystem):
             key = (cpm_track, log_sec)
 
             if key not in sectors_to_modify:
-                sectors_to_modify[key] = bytearray(
-                    self._read_logical_sector(cpm_track, log_sec)
-                )
+                sector = self._read_logical_sector(cpm_track, log_sec)
+                if len(sector) != CPM_SECTOR_SIZE:
+                    raise OSError("Incomplete directory sector during write.")
+                sectors_to_modify[key] = bytearray(sector)
             sectors_to_modify[key][offset : offset + 32] = entry_bytes
 
         # Write the data blocks first, then commit the directory entries, so a
@@ -1629,7 +1643,9 @@ class CPMFilesystem(Filesystem):
         if not self.dpb:
             raise ValueError("DPB not set for initialization.")
 
-    def _load_allocation_map(self) -> None:
+    def _load_allocation_map(
+        self, entries: Optional[list[CPMDirectoryEntry]] = None
+    ) -> None:
         """
         Builds a set of all used block numbers by scanning the directory.
         """
@@ -1639,7 +1655,8 @@ class CPMFilesystem(Filesystem):
         self.logger.debug(
             "Building CP/M allocation map by scanning directory entries..."
         )
-        entries = self._read_directory_entries()
+        if entries is None:
+            entries = self._read_directory_entries()
         used_blocks = set()
 
         for block in range(self.dpb.directory_blocks):
@@ -1981,21 +1998,29 @@ class CPMFilesystem(Filesystem):
                 current_cpm_track += 1
         return bytes(data)
 
-    def _read_directory_entries(self) -> list[CPMDirectoryEntry]:
+    def _read_directory_entries(
+        self, *, require_complete: bool = False
+    ) -> list[CPMDirectoryEntry]:
         """
         Reads all CP/M directory entries from the disk.
+
+        Read-only recovery may return a prefix after an error. Mutators must
+        request a complete scan so missing slots cannot become free storage.
 
         Returns:
             A list of CPMDirectoryEntry objects.
 
         Raises:
             ValueError: If the DPB, disk, or physical format is not available.
+            OSError: If require_complete is true and any entry cannot be read.
         """
         if not self.dpb or not self.disk or not self.disk.physical_format:
             raise ValueError("DPB, disk, or physical format not available.")
 
         entries = []
-        dir_logical_sectors = ((self.dpb.drm + 1) * 32) // CPM_SECTOR_SIZE
+        dir_logical_sectors = (
+            (self.dpb.drm + 1) * 32 + CPM_SECTOR_SIZE - 1
+        ) // CPM_SECTOR_SIZE
         current_cpm_track = self.dpb.off
         logical_sector_idx = 0
 
@@ -2006,6 +2031,8 @@ class CPMFilesystem(Filesystem):
                 sector_data = self._read_logical_sector(
                     current_cpm_track, logical_sector_idx
                 )
+                if require_complete and len(sector_data) != CPM_SECTOR_SIZE:
+                    raise OSError("Incomplete directory sector.")
                 for i in range(CPM_DIRECTORY_ENTRIES_PER_SECTOR):
                     if len(entries) > self.dpb.drm:
                         break
@@ -2016,11 +2043,15 @@ class CPMFilesystem(Filesystem):
                     entry = self._parse_directory_entry(entry_data)
                     if entry:
                         entries.append(entry)
+                    elif require_complete:
+                        raise OSError("Unreadable directory entry.")
             except Exception as e:
                 self.logger.error(
                     f"Failed to read directory sector at CP/M track {current_cpm_track}, "
                     f"logical sector {logical_sector_idx}: {e}"
                 )
+                if require_complete:
+                    raise OSError("Cannot modify an incomplete CP/M directory.") from e
                 break
 
             logical_spt = self._get_logical_spt(current_cpm_track)
@@ -2031,6 +2062,8 @@ class CPMFilesystem(Filesystem):
                     current_cpm_track += 1
             else:
                 break
+        if require_complete and len(entries) != self.dpb.drm + 1:
+            raise OSError("Cannot modify an incomplete CP/M directory.")
         return entries
 
     def _read_logical_sector(
