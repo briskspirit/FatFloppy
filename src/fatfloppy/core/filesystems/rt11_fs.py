@@ -668,6 +668,65 @@ class RT11Filesystem(Filesystem):
             "type_color_map": dict(_MAP_COLORS),
         }
 
+    def _directory_structure_errors(
+        self, chain: list[tuple[int, ParsedSegment]]
+    ) -> list[str]:
+        """Shared safety rules for integrity checks and mutation planning.
+
+        The caller passes the very chain it will use, so validation cannot
+        accidentally approve a different read of the directory. Gaps and
+        uncovered trailing blocks do not authorize allocation and are safe.
+        """
+        errors = []
+        head = chain[0][1].header
+        if not 1 <= head.total_segments <= MAX_SEGMENTS:
+            errors.append(f"invalid directory segment count {head.total_segments}")
+        directory_end = self._dir_start + SEGMENT_BLOCKS * head.total_segments
+        if directory_end > self._total_blocks:
+            errors.append("reserved directory segments overrun the device")
+        expected_start: Optional[int] = None
+        for number, segment in chain:
+            if not segment.eos_found:
+                errors.append(f"segment {number} has no end-of-segment marker")
+            if segment.header.extra_bytes % 2:
+                errors.append(f"segment {number} has an odd extra-byte count")
+            start = segment.header.data_start_block
+            if start < directory_end:
+                errors.append(
+                    f"segment {number} data area starts at block {start}, "
+                    f"inside the directory (blocks {self._dir_start}-"
+                    f"{directory_end - 1})"
+                )
+            if expected_start is not None and start < expected_start:
+                errors.append(
+                    f"segment {number} data start {start} is before the "
+                    f"previous chain end {expected_start}: file runs overlap "
+                    "(data-loss risk)"
+                )
+            for entry in segment.entries:
+                allocation_status = entry.status & (E_MPTY | E_PERM | E_TENT)
+                if allocation_status not in (E_MPTY, E_PERM, E_TENT):
+                    errors.append(
+                        f"segment {number} has invalid allocation status "
+                        f"{entry.status:#o}"
+                    )
+            expected_start = start + sum(entry.length for entry in segment.entries)
+            if expected_start > self._total_blocks:
+                errors.append(
+                    f"segment {number} entry runs end at block {expected_start}, "
+                    f"overrunning the {self._total_blocks}-block device"
+                )
+        # A nonzero tail means the recovery reader stopped on a bad link.
+        tail_number, tail_segment = chain[-1]
+        tail_link = tail_segment.header.next_segment
+        if tail_link != 0:
+            errors.append(
+                f"directory chain does not terminate: segment {tail_number} "
+                f"links to segment {tail_link} (cyclic or out-of-range; "
+                "RT-11 DIR would loop forever)"
+            )
+        return errors
+
     def check(self) -> bool:
         """Directory-walk consistency check (read-only, CBM-check style).
 
@@ -699,60 +758,19 @@ class RT11Filesystem(Filesystem):
         except (OSError, ValueError) as exc:
             self.logger.warning(f"check(): unwalkable directory: {exc}")
             return False
-        ok = True
-        head = chain[0][1].header
-        directory_end = self._dir_start + SEGMENT_BLOCKS * head.total_segments
-        if head.data_start_block < directory_end:
-            self.logger.warning(
-                f"check(): data area starts at block {head.data_start_block}, "
-                f"inside the directory (blocks {self._dir_start}-"
-                f"{directory_end - 1})"
-            )
-            ok = False
+        errors = self._directory_structure_errors(chain)
+        for error in errors:
+            self.logger.warning(f"check(): {error}")
         expected_start: Optional[int] = None
         for number, segment in chain:
-            if not segment.eos_found:
-                self.logger.warning(
-                    f"check(): segment {number} has no end-of-segment marker"
-                )
-                ok = False
             start = segment.header.data_start_block
-            if expected_start is not None and start != expected_start:
-                if start < expected_start:
-                    self.logger.warning(
-                        f"check(): segment {number} data start {start} is "
-                        f"before the previous chain end {expected_start}: "
-                        f"file runs overlap (data-loss risk)"
-                    )
-                    ok = False
-                else:
-                    self.logger.warning(
-                        f"check(): segment {number} data start {start} leaves "
-                        f"{start - expected_start} unreachable block(s) after "
-                        f"the previous chain end {expected_start}"
-                    )
-            cursor = start
-            for entry in segment.entries:
-                cursor += entry.length
-            if cursor > self._total_blocks:
+            if expected_start is not None and start > expected_start:
                 self.logger.warning(
-                    f"check(): segment {number} entry runs end at block "
-                    f"{cursor}, overrunning the {self._total_blocks}-block "
-                    f"device"
+                    f"check(): segment {number} data start {start} leaves "
+                    f"{start - expected_start} unreachable block(s) after "
+                    f"the previous chain end {expected_start}"
                 )
-                ok = False
-            expected_start = cursor
-        # _linked_segments only exits cleanly on a zero link; anything else
-        # means it truncated a cyclic or out-of-range chain.
-        tail_number, tail_segment = chain[-1]
-        tail_link = tail_segment.header.next_segment
-        if tail_link != 0:
-            self.logger.warning(
-                f"check(): directory chain does not terminate: segment "
-                f"{tail_number} links to segment {tail_link} (cyclic or "
-                f"out-of-range; RT-11 DIR would loop forever)"
-            )
-            ok = False
+            expected_start = start + sum(entry.length for entry in segment.entries)
         if expected_start is not None and expected_start < self._total_blocks:
             self.logger.info(
                 f"check(): directory covers blocks up to {expected_start} of "
@@ -766,7 +784,7 @@ class RT11Filesystem(Filesystem):
             f"{self._fragmentation(entries)} between files (fragmentation), "
             f"{tentative} tentative entries"
         )
-        return ok
+        return not errors
 
     # -- write interface -------------------------------------------------------
 
@@ -796,14 +814,15 @@ class RT11Filesystem(Filesystem):
         return base, file_type
 
     def _load_directory_model(self) -> list[_MutableSegment]:
-        """The directory as mutable working copies, in linked order."""
+        """Validate the complete directory before returning mutable copies."""
+        chain = self._linked_segments()
+        errors = self._directory_structure_errors(chain)
+        if errors:
+            raise ValueError(
+                "Refusing to write to a damaged RT-11 directory: " + "; ".join(errors)
+            )
         model = []
-        for number, segment in self._linked_segments():
-            if not segment.eos_found:
-                raise ValueError(
-                    f"Directory segment {number} has no end-of-segment "
-                    "marker; refusing to write to a damaged directory"
-                )
+        for number, segment in chain:
             model.append(
                 _MutableSegment(
                     number=number,

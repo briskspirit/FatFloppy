@@ -1613,7 +1613,7 @@ class TestSyntheticCorruption:
 
     def test_insane_length_word_blocks_writes_too(self, tmp_path):
         # The shifted start blocks push every free run past the device end;
-        # the allocator must refuse (OSError) rather than scribble blocks,
+        # structural preflight must refuse before the allocator writes,
         # leaving the image byte-identical.
         def mutate(data):
             struct.pack_into("<H", data, ENTRY0_OFF + 8, 0xFFFF)
@@ -1622,7 +1622,7 @@ class TestSyntheticCorruption:
         before = path.read_bytes()
         controller = _open(path)
         try:
-            with pytest.raises(OSError):
+            with pytest.raises(ValueError, match="overrunning"):
                 controller.filesystem.write_file("NEW.DAT", b"x" * BLOCK)
             controller.flush()
         finally:
