@@ -837,7 +837,15 @@ class CPMFilesystem(Filesystem):
                     self._cached_validity_score = 0
                     return 0
 
-            if all(b == CPM_DELETED_ENTRY_MARKER for b in all_dir_bytes):
+            complete_directory = (
+                len(all_dir_bytes) == (self.dpb.drm + 1) * 32 and len(all_dir_bytes) > 0
+            )
+            # Deletion changes only the user byte; old names and allocations
+            # in deleted slots do not make an otherwise empty directory invalid.
+            if complete_directory and all(
+                all_dir_bytes[i] == CPM_DELETED_ENTRY_MARKER
+                for i in range(0, len(all_dir_bytes), 32)
+            ):
                 score += 75
                 final_score = min(100, score)
                 self.logger.info(
@@ -850,6 +858,7 @@ class CPMFilesystem(Filesystem):
             plausible_entries = 0
             active_entries_count = 0
             valid_filenames_count = 0
+            empty_file_entries = 0
             zero_entries = 0
 
             for i in range(total_entries):
@@ -930,6 +939,23 @@ class CPMFilesystem(Filesystem):
 
                     plausible_entries += 1
                     valid_filenames_count += 1
+                    # With no allocations, only a properly named initial
+                    # zero-length extent supplies positive evidence. RC=0 alone
+                    # is insufficient: EX/S2 can describe preceding records.
+                    stem = bytes(b & 0x7F for b in entry_bytes[1:9]).rstrip(b" ")
+                    ext = bytes(b & 0x7F for b in entry_bytes[9:12]).rstrip(b" ")
+                    if (
+                        stem
+                        and all(
+                            0x21 <= b <= 0x7E
+                            and chr(b) not in CPM_ILLEGAL_NAME_CHARS
+                            and b != ord(".")
+                            for b in stem + ext
+                        )
+                        and entry_bytes[12] == 0
+                        and not any(entry_bytes[14:32])
+                    ):
+                        empty_file_entries += 1
                     self.logger.debug(f"Entry {i}: VALID")
 
             if plausible_entries < 1:
@@ -985,6 +1011,15 @@ class CPMFilesystem(Filesystem):
                         self._cached_validity_score = 0
                         return 0
                     score += int(30 * block_ratio)
+                elif (
+                    complete_directory
+                    and empty_file_entries == active_entries_count
+                    and plausible_entries + zero_entries == total_entries
+                ):
+                    # Empty files correctly allocate no blocks. Give the same
+                    # consistency bonus only when every live entry is empty and
+                    # no unknown directory statuses were silently skipped.
+                    score += 30
 
             # Penalize all-zero directory slots: a few are benign empties, but a
             # wrong skew/interleave on a sparse disk produces many (misread empty

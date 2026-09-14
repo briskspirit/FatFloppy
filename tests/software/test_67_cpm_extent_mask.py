@@ -172,10 +172,7 @@ def test_written_extent_masks_match_independent_reader(
     assert len(entries) == max(
         1, (size + (mask + 1) * 16384 - 1) // ((mask + 1) * 16384)
     )
-    # Recognition of an image containing only an empty entry is a separate
-    # detector limitation. Its on-disk EX/RC/allocation fields are still checked
-    # by the independent oracle above, and the active filesystem can read it.
-    reopened = _open(image, physical, dpb) if size else fs
+    reopened = _open(image, physical, dpb)
     assert [(item.name, item.size) for item in reopened.list_directory("/")] == [
         ("BIG.BIN", size)
     ]
