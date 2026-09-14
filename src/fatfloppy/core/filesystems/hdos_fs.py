@@ -229,7 +229,7 @@ class HDOSFilesystem(Filesystem):
         """
         if self.get_validity_score() < self.validity_threshold:
             raise OSError("Filesystem is not valid.")
-        self._initialize()
+        self._prepare_mutation()
 
         filename_upper = path.strip("/").upper()
         parts = filename_upper.split(".")
@@ -1240,8 +1240,7 @@ class HDOSFilesystem(Filesystem):
 
         # Validation may have initialized against its temporary canonical
         # geometry. Plan against fresh metadata and the actual disk geometry.
-        self._init_completed = False
-        self._initialize()
+        self._prepare_mutation()
         filename = path.strip("/").upper().rstrip(".")
         if filename in HDOS_SYSTEM_FILES | HDOS_DIRECT_SYS:
             raise OSError(f"Cannot delete system file: {filename}")
@@ -1803,7 +1802,95 @@ class HDOSFilesystem(Filesystem):
             attributes=attributes,
         )
 
-    def _read_directory_chain(self) -> list[HDOSDirectoryEntry]:
+    def _prepare_mutation(self) -> None:
+        """Reconcile every live owner, reserved group and free-list entry.
+
+        Recovery listings can stop at damaged metadata; mutations need a fresh
+        complete view before any file's groups can be reclaimed or allocated.
+        """
+        self._init_completed = False
+        self._initialize()
+        self._rgt = bytearray(self._read_lba(HDOS_RGT_SECTOR_LBA))
+        if (
+            len(self._grt) != HDOS_BYTES_PER_SECTOR
+            or len(self._rgt) != HDOS_BYTES_PER_SECTOR
+        ):
+            raise OSError("Incomplete HDOS allocation metadata.")
+        directory_lbas: set[int] = set()
+        self._dir_entries = self._read_directory_chain(
+            require_complete=True, directory_lbas=directory_lbas
+        )
+        fixed_lbas = set(range(HDOS_SECTORS_PER_TRACK)) | {HDOS_RGT_SECTOR_LBA}
+        if self.label.grt_start_block in fixed_lbas:
+            raise OSError("HDOS allocation metadata sectors overlap.")
+        fixed_lbas.add(self.label.grt_start_block)
+        if directory_lbas & fixed_lbas:
+            raise OSError("HDOS directory and allocation metadata sectors overlap.")
+        spg = self.label.cluster_factor or 1
+        data_base = self._data_base_lba()
+
+        def groups_for_lbas(lbas):
+            return {
+                (lba - data_base) // spg + 1
+                for lba in lbas
+                if data_base <= lba < self.disk.physical_format.total_sectors
+            }
+
+        # System files legitimately describe the groups that hold the
+        # corresponding filesystem metadata. Other files may not own them.
+        system_groups = {
+            "HDOS.SYS": groups_for_lbas(range(HDOS_SECTORS_PER_TRACK)),
+            "RGT.SYS": groups_for_lbas([HDOS_RGT_SECTOR_LBA]),
+            "GRT.SYS": groups_for_lbas([self.label.grt_start_block]),
+            "DIRECT.SYS": groups_for_lbas(directory_lbas),
+        }
+        reserved = set().union(*system_groups.values())
+        locked = {
+            group
+            for group in range(1, self._num_groups_on_disk + 1)
+            if self._is_group_locked_out(group)
+        }
+        owned: set[int] = set()
+        for entry in self._dir_entries:
+            if entry.first_group == 0:
+                if entry.last_group != 0:
+                    raise OSError("Invalid HDOS allocation for an empty file.")
+                continue
+            allowed_system = system_groups.get(entry.get_filename().upper(), set())
+            group = entry.first_group
+            while True:
+                if (
+                    not 1 <= group <= self._num_groups_on_disk
+                    or group in owned
+                    or group in (reserved | locked) - allowed_system
+                ):
+                    raise OSError(
+                        f"Conflicting or invalid HDOS allocation at group {group}."
+                    )
+                owned.add(group)
+                if group == entry.last_group:
+                    break
+                group = self._grt[group]
+
+        unavailable = owned | reserved | locked
+        visited: set[int] = set()
+        group = self._grt[0]
+        while group:
+            if (
+                not 1 <= group <= self._num_groups_on_disk
+                or group in visited
+                or group in unavailable
+            ):
+                raise OSError(f"Corrupt GRT free chain allocation at group {group}.")
+            visited.add(group)
+            group = self._grt[group]
+
+    def _read_directory_chain(
+        self,
+        *,
+        require_complete: bool = False,
+        directory_lbas: Optional[set[int]] = None,
+    ) -> list[HDOSDirectoryEntry]:
         """
         Reads the directory, which is a linked-list of 512-byte blocks.
 
@@ -1821,18 +1908,33 @@ class HDOSFilesystem(Filesystem):
             # Break self-referential / cyclic next-block pointers from a crafted
             # image so entries are not duplicated (audit hdos_fs.py:1605).
             if current_block_lba in visited:
+                if require_complete:
+                    raise OSError("Cannot modify a cyclic HDOS directory.")
                 self.logger.warning(
                     f"Cyclic directory next-block pointer at LBA "
                     f"{current_block_lba}; stopping."
                 )
                 break
             visited.add(current_block_lba)
+            if directory_lbas is not None:
+                if require_complete and directory_lbas.intersection(
+                    (current_block_lba, current_block_lba + 1)
+                ):
+                    raise OSError("HDOS directory pages overlap.")
+                directory_lbas.update((current_block_lba, current_block_lba + 1))
 
             try:
                 sector1 = self._read_lba(current_block_lba)
                 sector2 = self._read_lba(current_block_lba + 1)
+                if require_complete and any(
+                    len(sector) != HDOS_BYTES_PER_SECTOR
+                    for sector in (sector1, sector2)
+                ):
+                    raise OSError("Incomplete HDOS directory sector.")
                 dir_data = sector1 + sector2
             except (OSError, ValueError) as e:
+                if require_complete:
+                    raise OSError("Cannot modify an incomplete HDOS directory.") from e
                 self.logger.error(
                     f"Could not read full 512-byte directory block at LBA "
                     f"{current_block_lba}: {e}"
@@ -1854,6 +1956,8 @@ class HDOSFilesystem(Filesystem):
                 entry = self._parse_single_dir_entry(entry_data)
                 if entry:
                     entries.append(entry)
+                elif require_complete:
+                    raise OSError("Cannot modify an unreadable HDOS directory entry.")
 
             if end_of_dir_found:
                 break
@@ -1861,6 +1965,9 @@ class HDOSFilesystem(Filesystem):
             current_block_lba = struct.unpack_from(
                 "<H", dir_data, DIR_NEXT_BLOCK_PTR_OFFSET
             )[0]
+        else:
+            if require_complete and current_block_lba:
+                raise OSError("Cannot modify an incomplete HDOS directory chain.")
 
         return entries
 
