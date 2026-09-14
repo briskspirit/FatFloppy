@@ -59,8 +59,8 @@ class MITSDSKDriver(DiskIODriver):
     Disk I/O driver for MITS Altair .DSK format.
 
     This driver handles the physical sector layout of MITS Altair disks,
-    extracting 128-byte data from 137-byte physical sectors. Sectors are
-    exposed in physical disk order - no reordering is performed.
+    extracting 128-byte data from 137-byte physical sectors. The selected
+    physical format translates logical sectors to their on-disk positions.
     """
 
     driver_type: ClassVar[str] = "MITS_DSK"
@@ -340,10 +340,7 @@ class MITSDSKDriver(DiskIODriver):
 
     def read_sector(self, cylinder: int, head: int, sector: int) -> bytes:
         """
-        Reads a single sector (128 bytes) from the disk image in physical order.
-
-        No sector reordering is performed - sectors are read from their physical
-        positions on disk. The filesystem is responsible for any sector translation.
+        Reads a logical sector (128 bytes) using the selected track format.
 
         Args:
             cylinder: The cylinder (track) number.
@@ -368,6 +365,7 @@ class MITSDSKDriver(DiskIODriver):
                 f"Invalid sector index: {sector} (must be 0-{self._sectors_per_track - 1})"
             )
 
+        sector = self._physical_sector(cylinder, head, sector)
         sector_key = (cylinder, head, sector)
 
         if sector_key in self.modified_sectors:
@@ -545,7 +543,7 @@ class MITSDSKDriver(DiskIODriver):
 
     def write_sector(self, cylinder: int, head: int, sector: int, data: bytes) -> None:
         """
-        Writes a single sector to the in-memory image data in physical order.
+        Writes a logical sector using the selected track format.
 
         Args:
             cylinder: The cylinder number.
@@ -579,6 +577,7 @@ class MITSDSKDriver(DiskIODriver):
                 f"Data size must be {MITS_LOGICAL_SECTOR_SIZE} bytes, got {len(data)}"
             )
 
+        sector = self._physical_sector(cylinder, head, sector)
         sector_key = (cylinder, head, sector)
         self.modified_sectors[sector_key] = bytes(data)
         self.dirty = True
@@ -587,6 +586,16 @@ class MITSDSKDriver(DiskIODriver):
             del self.sector_cache[sector_key]
 
         self.logger.debug(f"Cached write for sector C:{cylinder} H:{head} S:{sector}")
+
+    def _physical_sector(self, cylinder: int, head: int, sector: int) -> int:
+        """Translate once at the driver boundary; caches use physical positions."""
+        track_format = self.physical_format.get_track_format(cylinder, head)
+        physical = (
+            track_format.logical_to_physical_sector(sector) - track_format.id_start
+        )
+        if not 0 <= physical < self._sectors_per_track:
+            raise ValueError(f"Invalid physical sector position: {physical}")
+        return physical
 
     def _calculate_sector_checksums(self, sector_bytes: bytearray, track: int) -> bytes:
         """

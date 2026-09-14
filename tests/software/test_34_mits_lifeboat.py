@@ -1,15 +1,12 @@
 """
-MITS Altair 8" CP/M disk with a non-standard DPB (Lifeboat CP/M).
+MITS Altair 8" Lifeboat CP/M detection and complete directory listing.
 
-The MITS Altair .DSK format stores 128-byte logical data in 137-byte hard
-sectors. FatFloppy reads standard Altair CP/M disks via the shipped
-DPB_8INCH_MITS profile, but Lifeboat's CP/M 2.2 distribution uses a different
-disk layout (off=2 but a different block/skew config) that matches no shipped
-DPB, so it scored 0 and did not detect. The MITS detector now falls back to a
-config-less CP/M filesystem (the no-DPB scan) when no profiled DPB validates,
-which infers this layout. Uses a real public-domain Lifeboat CP/M image.
+Its split sector order is verified independently in test_74. Directory
+plausibility alone previously accepted the wrong ordering, and a displaced
+copyright banner in PIP.COM hid that corruption from this smoke test.
 """
 
+import hashlib
 import sys
 from pathlib import Path
 
@@ -67,9 +64,11 @@ def test_lifeboat_mits_cpm_detects_and_reads():
         f"listing {sorted(listing)} != expected (wrong skew/DPB?)"
     )
 
-    # Content check: PIP.COM carries DRI's copyright banner near its start.
+    # Complete file hash from the original Lifeboat BIOS sector-order oracle.
     pip = controller.read_file("/PIP.COM")
-    assert pip is not None and b"COPYR" in pip[:64], "PIP.COM content looks wrong"
+    assert hashlib.sha256(pip).hexdigest() == (
+        "6d8b2210786ec584979029678ae3d6bf87ee48f71ff0eb7c51eec7e0eb688787"
+    )
     for name in listing:
         assert controller.read_file("/" + name) is not None, f"could not read {name}"
     controller.close_disk()
