@@ -209,6 +209,7 @@ class EditorManager(QObject):
                 self.parent.discard_button.setEnabled(False)
                 self.modified_changed.emit(False)
                 self.refresh_needed.emit(current_path)
+                self._refresh_saved_hex(file_path)
                 self.save_complete.emit(saved_text)
                 self.logger.info(f"Successfully saved {file_path}")
 
@@ -229,6 +230,42 @@ class EditorManager(QObject):
             self.error_occurred.emit("Error", f"Failed to save file: {str(e)}")
             self.logger.exception(f"Unexpected error saving {self.current_file_path}.")
             return False
+
+    def _refresh_saved_hex(self, file_path: str) -> None:
+        """Read committed bytes without leaving an obsolete preview on failure."""
+        controller = self.parent.controller
+        filename = Path(file_path).name
+        self.clear_hex_viewer_state()
+
+        def read_saved():
+            data = controller.read_file(file_path)
+            if data is None:
+                raise OSError("The saved file could not be read.")
+            return data
+
+        def show_saved(data):
+            self._load_hex_viewer(file_path, filename, data, raise_dock=False)
+
+        def preview_error(error):
+            self.error_occurred.emit(
+                "Hex Preview Error",
+                f"{filename} was saved, but its hex preview could not be refreshed: {error}",
+            )
+            self.logger.warning(f"Could not refresh saved hex preview: {error}")
+
+        try:
+            if controller.driver and controller.driver.driver_category == "physical":
+                self.parent._run_threaded_operation(
+                    read_saved,
+                    f"Reading saved {filename}",
+                    on_success=show_saved,
+                    on_error=preview_error,
+                    cancelable=False,
+                )
+            else:
+                show_saved(read_saved())
+        except Exception as error:
+            preview_error(error)
 
     def _encode_text(self, text: str) -> bytes:
         """Restore the reversible presentation choices recorded when loading."""
