@@ -1,6 +1,7 @@
 # src/fatfloppy/core/controller.py
-import contextlib
 import copy
+import shutil
+import tempfile
 from pathlib import Path
 from typing import Any, Optional
 
@@ -343,37 +344,31 @@ class DiskController:
         source_path = getattr(self.driver, "file_path", None)
         source_type = self.driver.driver_type
 
+        target = Path(target_path)
+        if source_path:
+            source = Path(source_path)
+            if target.resolve() == source.resolve() or (
+                target.exists() and source.exists() and target.samefile(source)
+            ):
+                raise ValueError("Export target must differ from the source file")
+
         if source_type == target_disk_type and source_path:
             return self._export_same_format(source_path, target_path, target_disk_type)
 
-        # Refuse to export onto the file we are reading from: the cross-format
-        # path truncates/recreates the target while still reading the source.
-        if source_path and Path(target_path).resolve() == Path(source_path).resolve():
-            raise ValueError("Export target must differ from the source file")
-
-        # Remember whether the target already existed, so the failure cleanup
-        # only deletes a file this export created (audit controller.py:414).
-        target_pre_existed = Path(target_path).exists()
-        if target_pre_existed:
-            self.logger.warning(f"Target file '{target_path}' will be overwritten")
-
-        self.logger.info(
-            f"Exporting {source_type} → {target_disk_type}: "
-            f"{source_path or 'memory'} → {target_path}"
-        )
-
         source_geometry = copy.deepcopy(self.physical_format)
         source_filesystem_config = self.active_filesystem_config
-
         try:
-            target_driver = DriverFactory.create(target_disk_type, source=target_path)
-
-            if not target_driver.supports_new_image_creation:
-                raise ValueError(
-                    f"{target_disk_type} driver does not support creating new images"
+            with tempfile.TemporaryDirectory(
+                prefix=".fatfloppy-", dir=target.absolute().parent
+            ) as staging_dir:
+                staged = Path(staging_dir) / target.name
+                target_driver = DriverFactory.create(
+                    target_disk_type, source=str(staged)
                 )
-
-            if hasattr(target_driver, "initialize_new_image"):
+                if not target_driver.supports_new_image_creation:
+                    raise ValueError(
+                        f"{target_disk_type} driver does not support creating new images"
+                    )
                 profile = FormatProfile(
                     name="export_temp",
                     description="Temporary profile for export",
@@ -381,54 +376,18 @@ class DiskController:
                     filesystem_config=source_filesystem_config,
                 )
                 target_driver.initialize_new_image(source_geometry, profile)
-
-            target_disk = Disk(target_driver)
-            target_disk.set_geometry(source_geometry)
-
-            total_sectors = self._copy_sectors_preserving_layout(
-                target_disk, source_geometry
-            )
-
-            if hasattr(target_driver, "flush"):
+                target_disk = Disk(target_driver)
+                target_disk.set_geometry(source_geometry)
+                self._copy_sectors_preserving_layout(target_disk, source_geometry)
                 target_driver.flush()
-
-            self.logger.info(
-                f"Successfully copied {total_sectors} sectors to {target_path}"
-            )
-
-            self.close_disk()
-
-            format_info = {"physical_format": source_geometry}
-            if source_filesystem_config:
-                format_info["filesystem_config"] = source_filesystem_config
-
-            success = self.open_disk(
-                source=target_path,
-                disk_type=target_disk_type,
-                format_info=format_info,
-            )
-
-            if success:
-                self.logger.info(f"Export complete. Now using {target_path}")
-            else:
-                self.logger.error(
-                    f"Export succeeded but failed to reopen {target_path}"
+                format_info = {"physical_format": source_geometry}
+                if source_filesystem_config:
+                    format_info["filesystem_config"] = source_filesystem_config
+                return self._publish_staged_image(
+                    staged, target, target_disk_type, format_info
                 )
-
-            return success
-
         except Exception as e:
             self.logger.exception(f"Export failed: {e}")
-            # Only remove a file this export created; never delete a target the
-            # user already had on disk (audit controller.py:414).
-            if not target_pre_existed and Path(target_path).exists():
-                try:
-                    Path(target_path).unlink()
-                    self.logger.info(f"Cleaned up partial file: {target_path}")
-                except Exception as cleanup_error:
-                    self.logger.warning(
-                        f"Could not clean up {target_path}: {cleanup_error}"
-                    )
             raise OSError(f"Failed to export disk: {e}") from e
 
     def flush(self) -> None:
@@ -1179,33 +1138,59 @@ class DiskController:
             if self.active_filesystem_config:
                 format_info["filesystem_config"] = self.active_filesystem_config
 
+        target = Path(target_path)
         try:
-            self.close_disk()
-
-            import shutil
-
-            shutil.copy2(source_path, target_path)
-            self.logger.info(f"Copied {source_path} → {target_path}")
-
-            success = self.open_disk(
-                source=target_path,
-                disk_type=disk_type,
-                format_info=format_info,
-            )
-
-            if success:
-                self.logger.info(f"Reopened {target_path}")
-            else:
-                self.logger.error(f"Failed to reopen {target_path}")
-
-            return success
-
+            # Flush without giving up the source until a complete copy is ready.
+            self.flush()
+            with tempfile.TemporaryDirectory(
+                prefix=".fatfloppy-", dir=target.absolute().parent
+            ) as staging_dir:
+                staged = Path(staging_dir) / target.name
+                shutil.copy2(source_path, staged)
+                return self._publish_staged_image(
+                    staged, target, disk_type, format_info
+                )
         except Exception as e:
             self.logger.error(f"Same-format export failed: {e}")
-            if Path(target_path).exists() and target_path != source_path:
-                with contextlib.suppress(Exception):
-                    Path(target_path).unlink()
             raise OSError(f"Export failed: {e}") from e
+
+    def _publish_staged_image(
+        self,
+        staged: Path,
+        target: Path,
+        disk_type: str,
+        format_info: Optional[dict[str, Any]],
+    ) -> bool:
+        """Validate output, then atomically publish it and adopt its open state."""
+        candidate = DiskController()
+        if not candidate.open_disk(str(staged), disk_type, format_info=format_info):
+            raise OSError("Could not reopen the completed image")
+        # Keep the source state available until the filesystem rename succeeds.
+        # A flush failure must abort before replacing any existing target.
+        if self.driver:
+            self.flush()
+        staged.replace(target)
+        old_driver = self.driver
+        candidate.driver.file_path = str(target)
+        for attribute in (
+            "driver",
+            "disk",
+            "filesystem",
+            "physical_format",
+            "active_filesystem_config",
+            "_detection_cached",
+            "_cached_format_name",
+            "_drive_size_hint",
+        ):
+            setattr(self, attribute, getattr(candidate, attribute))
+        # Image drivers hold no open handles. Release physical-device resources
+        # after publication; a cleanup error cannot undo the completed export.
+        if old_driver and hasattr(old_driver, "close"):
+            try:
+                old_driver.close()
+            except Exception as exc:
+                self.logger.warning(f"Image saved, but source cleanup failed: {exc}")
+        return True
 
     def _format_existing_disk(self, format_name: str, volume_label: str) -> bool:
         """
@@ -1251,47 +1236,38 @@ class DiskController:
         Returns:
             True if creation and formatting succeeded, False otherwise.
         """
-        if self.disk:
-            self.close_disk()
-
         profile = self._resolve_format_profile(format_name)
         if not profile:
             return False
-
+        target = Path(file_path)
         try:
-            self.driver = DriverFactory.create(disk_type, source=file_path)
-
-            if not self.driver.supports_new_image_creation:
-                self.logger.error(
-                    f"{disk_type} driver does not support creating new images"
+            with tempfile.TemporaryDirectory(
+                prefix=".fatfloppy-", dir=target.absolute().parent
+            ) as staging_dir:
+                staged = Path(staging_dir) / target.name
+                candidate = DiskController()
+                candidate.driver = DriverFactory.create(disk_type, source=str(staged))
+                if not candidate.driver.supports_new_image_creation:
+                    self.logger.error(
+                        f"{disk_type} driver does not support creating new images"
+                    )
+                    return False
+                candidate.driver.initialize_new_image(profile.physical_format, profile)
+                candidate.disk = Disk(candidate.driver)
+                candidate.set_format(profile)
+                if not candidate._execute_format(profile, volume_label):
+                    return False
+                return self._publish_staged_image(
+                    staged,
+                    target,
+                    disk_type,
+                    {
+                        "physical_format": profile.physical_format,
+                        "filesystem_config": profile.filesystem_config,
+                    },
                 )
-                return False
-
-            if hasattr(self.driver, "initialize_new_image"):
-                self.driver.initialize_new_image(profile.physical_format, profile)
-
-            self.disk = Disk(self.driver)
-            self.set_format(profile)
-            success = self._execute_format(profile, volume_label)
-
-            if success:
-                self.logger.info(
-                    f"Successfully created and formatted {disk_type} image "
-                    f"'{file_path}'"
-                )
-            return success
-
         except Exception as e:
             self.logger.exception(f"Error creating image {file_path}: {e}")
-            self.close_disk()
-
-            if Path(file_path).exists():
-                try:
-                    Path(file_path).unlink()
-                except Exception as rm_e:
-                    self.logger.warning(
-                        f"Could not remove partial file '{file_path}': {rm_e}"
-                    )
             return False
 
     def _handle_format(
