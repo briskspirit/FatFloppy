@@ -117,7 +117,9 @@ class ApolloAegisFilesystem(Filesystem):
         super().__init__(disk, config)
         self._image: Optional[bytes] = None
         self._catalog: Optional[AegisCatalog] = None
-        self._account_cache: Optional[tuple[list[str], int, int]] = None
+        self._account_cache: Optional[
+            tuple[list[str], Optional[int], Optional[int]]
+        ] = None
         self._initialized = False
 
     # ------------------------------------------------------------------
@@ -299,13 +301,15 @@ class ApolloAegisFilesystem(Filesystem):
             bits.append(bool((word >> (i % 32)) & 1))
         return bits
 
-    def _account(self) -> tuple[list[str], int, int]:
+    def _account(self) -> tuple[list[str], Optional[int], Optional[int]]:
         """Classify every absolute sector and reconcile against the BAT.
 
         Returns ``(classes, mismatches, free_bits)`` where ``classes`` maps
         each absolute sector to one of system/directory/file/free/damaged,
         ``mismatches`` counts BAT-covered blocks whose free bit contradicts
         the ownership walk, and ``free_bits`` is the bitmap's free count.
+        Both counts are None when the BAT cannot be read; ownership remains
+        available for recovery browsing and the disk map.
 
         Ownership is recomputed from the full walk: PV/LV/alternate labels,
         BAT blocks, VTOC blocks, and every in-use VTOCE's pages and
@@ -363,9 +367,10 @@ class ApolloAegisFilesystem(Filesystem):
         free_bits = 0
         try:
             bits = self._bat_bits()
-        except (ValueError, IndexError) as exc:
+        except (OSError, ValueError, IndexError) as exc:
             self.logger.warning(f"BAT bitmap unreadable: {exc}")
-            bits = []
+            self._account_cache = (classes, None, None)
+            return self._account_cache
         for i, free in enumerate(bits):
             daddr = lv.bat_first_covered + i
             if free:
@@ -568,13 +573,19 @@ class ApolloAegisFilesystem(Filesystem):
         the BAT bitmap.  0 mismatches expected on clean volumes (disk5
         reconciles perfectly); any mismatch is logged; more than 1% of the
         covered blocks mismatching returns False; structural failure
-        (unparseable labels/VTOC/root) returns False.
+        (unparseable labels/VTOC/root or unreadable BAT) returns False.
         """
         try:
             self._initialize()
             classes, mismatches, free_bits = self._account()
         except Exception as exc:
             self.logger.warning(f"check(): catalog parse failed: {exc}")
+            return False
+        if mismatches is None or free_bits is None:
+            self.logger.warning(
+                "check(): BAT bitmap unavailable; allocation consistency "
+                "could not be verified"
+            )
             return False
         cat = self._catalog
         covered = cat.lv.bat_blocks_covered
