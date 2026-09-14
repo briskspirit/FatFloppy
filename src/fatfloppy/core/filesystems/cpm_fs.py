@@ -119,10 +119,10 @@ class CPMDirectoryEntry:
         user: User number (0-15 for normal files, 0xE5 for deleted).
         name: The 8-character filename.
         ext: The 3-character file extension.
-        ex: Extent number, low byte.
+        ex: Low five bits of the logical extent number.
         s1: Reserved / System use.
-        xh: Extent number, high byte (CP/M 3+) or S2 for CP/M 2.2.
-        rc: Record Count (number of 128-byte records in this extent).
+        xh: High bits of the logical extent number (S2 in CP/M 2.2).
+        rc: Record count in the last logical extent (up to 128 records).
         blks: Allocation block pointers.
         attributes_raw: Raw attribute bits from the directory entry.
     """
@@ -136,6 +136,11 @@ class CPMDirectoryEntry:
     rc: int = 0
     blks: list[int] = field(default_factory=list)
     attributes_raw: dict[str, int] = field(default_factory=dict)
+
+    @property
+    def extent_number(self) -> int:
+        """Last logical extent represented by EX's low five bits and S2."""
+        return (self.ex & 0x1F) | ((self.xh & 0x3F) << 5)
 
     def get_attributes(self) -> str:
         """
@@ -740,7 +745,7 @@ class CPMFilesystem(Filesystem):
             self.logger.warning(f"File '{path}' not found in directory.")
             return []
 
-        file_extents.sort(key=lambda e: e.ex | (e.xh << 8))
+        file_extents.sort(key=lambda e: e.extent_number)
 
         all_blocks = []
         for extent in file_extents:
@@ -1177,9 +1182,9 @@ class CPMFilesystem(Filesystem):
         files = []
         for key, group in file_groups.items():
             _user, full_name = key
-            group.sort(key=lambda e: e.ex | (e.xh << 8))
+            group.sort(key=lambda e: e.extent_number)
 
-            total_rc = sum(e.rc for e in group)
+            total_rc = sum(self._extent_record_count(e) for e in group)
             size = total_rc * CPM_SECTOR_SIZE
             attr = group[0].get_attributes() if group else "-"
 
@@ -1265,7 +1270,9 @@ class CPMFilesystem(Filesystem):
                 if block != 0:
                     block_data = self._read_block(block)
                     extent_data.extend(block_data)
-            used_data = extent_data[: entry.rc * CPM_SECTOR_SIZE]
+            used_data = extent_data[
+                : self._extent_record_count(entry) * CPM_SECTOR_SIZE
+            ]
             if is_text:
                 used_data = bytes(b & 0x7F for b in used_data)
             data.extend(used_data)
@@ -1273,6 +1280,14 @@ class CPMFilesystem(Filesystem):
         if is_text:
             return bytes(data).rstrip(bytes([CPM_EOF_CHAR]))
         return bytes(data)
+
+    def _extent_record_count(self, entry: CPMDirectoryEntry) -> int:
+        """Count all logical extents packed into one physical directory entry.
+
+        EX identifies the last used 16 KiB logical extent, while RC counts
+        records only within that final logical extent (cpmtools cpm(5)).
+        """
+        return (entry.extent_number & self.dpb.exm) * CPM_RECORDS_PER_EXTENT + entry.rc
 
     def suggest_import_name(
         self, host_name: str, existing_names: Iterable[str], is_dir: bool = False
@@ -1336,11 +1351,13 @@ class CPMFilesystem(Filesystem):
         num_records_total = (
             (len(data) + CPM_SECTOR_SIZE - 1) // CPM_SECTOR_SIZE if data else 0
         )
+        records_per_directory_entry = (self.dpb.exm + 1) * CPM_RECORDS_PER_EXTENT
         # A zero-length file still needs one directory entry (rc=0, no blocks),
         # otherwise an empty write silently creates nothing (audit cpm_fs.py:1120).
         num_dir_entries_needed = max(
             1,
-            (num_records_total + CPM_RECORDS_PER_EXTENT - 1) // CPM_RECORDS_PER_EXTENT,
+            (num_records_total + records_per_directory_entry - 1)
+            // records_per_directory_entry,
         )
         num_blocks_needed = (len(data) + block_size - 1) // block_size if data else 0
 
@@ -1411,10 +1428,13 @@ class CPMFilesystem(Filesystem):
             sectors_to_modify[key][offset] = CPM_DELETED_ENTRY_MARKER
 
         for i in range(num_dir_entries_needed):
-            rc = min(records_rem, CPM_RECORDS_PER_EXTENT)
-            records_rem -= rc
+            extent_records = min(records_rem, records_per_directory_entry)
+            records_rem -= extent_records
+            last_logical_in_entry = max(extent_records - 1, 0) // CPM_RECORDS_PER_EXTENT
+            extent_number = i * (self.dpb.exm + 1) + last_logical_in_entry
+            rc = extent_records - last_logical_in_entry * CPM_RECORDS_PER_EXTENT
 
-            bytes_in_this_extent = rc * CPM_SECTOR_SIZE
+            bytes_in_this_extent = extent_records * CPM_SECTOR_SIZE
             blocks_for_this_extent = (
                 bytes_in_this_extent + block_size - 1
             ) // block_size
@@ -1427,9 +1447,9 @@ class CPMFilesystem(Filesystem):
                 user=user,
                 name=base_name,
                 ext=ext_name,
-                ex=i,
+                ex=extent_number & 0x1F,
                 s1=0,
-                xh=0,
+                xh=extent_number >> 5,
                 rc=rc,
                 blks=extent_blocks,
                 attributes_raw={},
@@ -1630,7 +1650,7 @@ class CPMFilesystem(Filesystem):
             key = (entry.user, entry.get_filename().upper())
             files[key].append(entry)
         for key in files:
-            files[key].sort(key=lambda e: e.ex | (e.xh << 8))
+            files[key].sort(key=lambda e: e.extent_number)
         return files
 
     def _initialize_parameters(self) -> None:
