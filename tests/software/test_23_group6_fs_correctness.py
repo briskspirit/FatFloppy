@@ -36,7 +36,7 @@ def test_cpm_non_ascii_filename_rejected(tmp_path):
     ctrl.write_file("/KEEP.TXT", b"keep me")
     with pytest.raises((ValueError, OSError)):
         ctrl.write_file("/NAMÉ.TXT", b"junk")
-    assert ctrl.read_file("/KEEP.TXT") == b"keep me"
+    assert ctrl.read_file("/KEEP.TXT") == b"keep me".ljust(128, b"\x1a")
     ctrl.close_disk()
 
 

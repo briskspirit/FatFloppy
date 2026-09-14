@@ -329,12 +329,12 @@ class TestCpmNames:
     def test_cpm_write_valid_name_still_works(self, tmp_path):
         fs = self._fs(tmp_path)
         fs.write_file("/GOOD.TXT", b"hello")
-        assert fs.read_file("/GOOD.TXT") == b"hello"
+        assert fs.read_file("/GOOD.TXT") == b"hello".ljust(128, b"\x1a")
 
     def test_cpm_user_prefix_still_accepted(self, tmp_path):
         fs = self._fs(tmp_path)
         fs.write_file("/U1:USERFILE.TXT", b"u1")
-        assert fs.read_file("/U1:USERFILE.TXT") == b"u1"
+        assert fs.read_file("/U1:USERFILE.TXT") == b"u1".ljust(128, b"\x1a")
 
     def test_cpm_user_number_bounds_on_write(self, tmp_path):
         # Real CP/M user areas are 0-15. Writing 'U229:' would stamp 0xE5 into
@@ -343,7 +343,7 @@ class TestCpmNames:
         # lenient so weird on-disk entries remain addressable.
         fs = self._fs(tmp_path)
         fs.write_file("/U15:HIUSER.TXT", b"ok")
-        assert fs.read_file("/U15:HIUSER.TXT") == b"ok"
+        assert fs.read_file("/U15:HIUSER.TXT") == b"ok".ljust(128, b"\x1a")
         for bad in ("/U16:FILE.TXT", "/U229:FILE.TXT"):
             with pytest.raises(ValueError, match="0-15"):
                 fs.write_file(bad, b"x")
@@ -390,10 +390,10 @@ class TestCpmNames:
         fs = self._fs(tmp_path)
         fs.write_file("/GOOD.TXT", b"hello")
         assert "GOOD.TXT" in {fi.name for fi in fs.list_directory("/")}
-        # .TXT is a text extension; EOF padding is stripped on read.
-        assert fs.read_file("/GOOD.TXT") == b"hello"
+        # Text filenames preserve raw record padding like every extension.
+        assert fs.read_file("/GOOD.TXT") == b"hello".ljust(128, b"\x1a")
         fs.write_file("/GOOD.TXT", b"hello2")
-        assert fs.read_file("/GOOD.TXT") == b"hello2"
+        assert fs.read_file("/GOOD.TXT") == b"hello2".ljust(128, b"\x1a")
         matches = [
             e
             for e in fs._read_directory_entries()

@@ -103,10 +103,16 @@ def test_disk_images_read_and_verify(
         ground_truth_path = CPM_RESOURCE_DIR / filename
         content_from_file = ground_truth_path.read_bytes()
 
-        # CP/M pads non-text files to 128-byte record boundaries with 0x1A.
-        # Ground truth files don't include this padding, so strip it for comparison.
+        # These historical companion text files were normalized to 7-bit ASCII
+        # and omit CP/M record padding. Compare their text presentation here;
+        # test_75 separately requires every raw byte to survive reads/exports.
+        comparison_bytes = (
+            bytes(b & 0x7F for b in content_from_disk)
+            if filename.endswith(".ASM")
+            else content_from_disk
+        )
         content_from_disk_norm = (
-            content_from_disk.rstrip(b"\x1a")
+            comparison_bytes.rstrip(b"\x1a")
             .replace(b"\r\n", b"\n")
             .replace(b"\r", b"\n")
         )
@@ -190,7 +196,9 @@ def test_file_write_delete_and_verify(
 
     read_back_content = cpm_controller.read_file(f"/{file_to_test}")
     assert read_back_content is not None
-    assert read_back_content == ground_truth_content
+    assert read_back_content == ground_truth_content.ljust(
+        ((len(ground_truth_content) + 127) // 128) * 128, b"\x1a"
+    )
 
     final_free_bytes, _ = cpm_controller.get_free_space()
 
@@ -233,7 +241,7 @@ def test_format_and_write(cpm_controller: DiskController, tmp_path: Path) -> Non
     assert write_success
 
     read_content = cpm_controller.read_file("/TEST.TXT")
-    assert read_content == test_content
+    assert read_content == test_content.ljust(128, b"\x1a")
 
     cpm_controller.close_disk()
 
@@ -435,9 +443,8 @@ def test_user_areas_multiple_files(
 
     for path, expected_data in test_data.items():
         read_data = cpm_controller.read_file(f"/{path}")
-        # CP/M pads non-text files to 128-byte records with 0x1A.
-        # Text files (.TXT, .DOC) get trailing 0x1A stripped automatically.
-        assert read_data[: len(expected_data)] == expected_data
+        # Every extension preserves padding to the 128-byte record boundary.
+        assert read_data == expected_data.ljust(128, b"\x1a")
 
     dir_listing = cpm_controller.list_directory("/")
     assert len(dir_listing) == 4
@@ -467,12 +474,13 @@ def test_same_filename_different_users(
     assert cpm_controller.write_file("/U1:TEST.TXT", b"Content from user 1")
     assert cpm_controller.write_file("/U2:TEST.TXT", b"Content from user 2")
 
-    assert cpm_controller.read_file("/U0:TEST.TXT") == b"Content from user 0"
-    assert cpm_controller.read_file("/U1:TEST.TXT") == b"Content from user 1"
-    assert cpm_controller.read_file("/U2:TEST.TXT") == b"Content from user 2"
+    for user in range(3):
+        assert cpm_controller.read_file(f"/U{user}:TEST.TXT") == (
+            f"Content from user {user}".encode().ljust(128, b"\x1a")
+        )
 
     content = cpm_controller.read_file("/TEST.TXT")
-    assert content == b"Content from user 0"
+    assert content == b"Content from user 0".ljust(128, b"\x1a")
 
     cpm_controller.close_disk()
 

@@ -1253,7 +1253,9 @@ class CPMFilesystem(Filesystem):
             path: The path of the file to read.
 
         Returns:
-            The binary content of the file.
+            The original bytes of all used 128-byte records, including final
+            record padding. Filename extensions never change the returned bytes;
+            text decoding and CP/M EOF presentation belong to the viewer.
 
         Raises:
             IOError: If the filesystem is not valid.
@@ -1295,9 +1297,6 @@ class CPMFilesystem(Filesystem):
 
         group = matching_groups[0]
         data = bytearray()
-        _name_part, _, ext_part = filename.partition(".")
-        text_exts = ["ASM", "PRN", "BAS", "TXT", "DOC", "HEX"]
-        is_text = ext_part.upper() in text_exts
 
         for entry in group:
             extent_data = bytearray()
@@ -1308,12 +1307,8 @@ class CPMFilesystem(Filesystem):
             used_data = extent_data[
                 : self._extent_record_count(entry) * CPM_SECTOR_SIZE
             ]
-            if is_text:
-                used_data = bytes(b & 0x7F for b in used_data)
             data.extend(used_data)
 
-        if is_text:
-            return bytes(data).rstrip(bytes([CPM_EOF_CHAR]))
         return bytes(data)
 
     def _extent_record_count(self, entry: CPMDirectoryEntry) -> int:

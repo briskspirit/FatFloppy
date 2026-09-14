@@ -135,7 +135,7 @@ def test_cpm_failed_overwrite_preserves_original(tmp_path):
     with pytest.raises(OSError):
         controller.write_file("/KEEP.TXT", too_big)
 
-    assert controller.read_file("/KEEP.TXT") == original
+    assert controller.read_file("/KEEP.TXT") == original.ljust(128, b"\x1a")
     controller.close_disk()
 
 

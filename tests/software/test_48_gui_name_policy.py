@@ -185,7 +185,9 @@ def test_single_import_reprompts_on_invalid_name(cpm_fm, tmp_path, monkeypatch):
 
     assert len(prompts) == 2
     assert "8.3" in prompts[1], prompts[1]  # rejection reason shown in the label
-    assert cpm_fm.parent.controller.read_file("/GOODNAME.TXT") == b"payload"
+    assert cpm_fm.parent.controller.read_file("/GOODNAME.TXT") == b"payload".ljust(
+        128, b"\x1a"
+    )
 
 
 def test_single_import_reprompts_on_collision(cbm_fm, tmp_path, monkeypatch):

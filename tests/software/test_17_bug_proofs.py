@@ -398,8 +398,8 @@ class TestIssue4CpmStripsTrailing1aFromBinaries:
 
         ctrl.close_disk()
 
-    def test_text_file_1a_stripping_is_correct(self, tmp_path: Path) -> None:
-        """Verify that .TXT files DO get 0x1A stripped (correct behavior)."""
+    def test_text_file_record_padding_is_preserved(self, tmp_path: Path) -> None:
+        """Text extensions preserve raw records too; the viewer handles EOF."""
         img = tmp_path / "cpm_txt_test.img"
         shutil.copy(CPM_RESOURCE_DIR / "disk1.img", img)
 
@@ -415,10 +415,7 @@ class TestIssue4CpmStripsTrailing1aFromBinaries:
         ctrl.flush()
 
         readback = ctrl.read_file("/HELLO.TXT")
-        # Text files should have 0x1A padding stripped — this is correct
-        assert readback.startswith(text_content)
-        # Verify no 0x1A remains at end
-        assert not readback.endswith(b"\x1a")
+        assert readback == text_content.ljust(128, b"\x1a")
 
         ctrl.close_disk()
 
