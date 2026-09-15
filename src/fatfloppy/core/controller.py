@@ -1131,6 +1131,7 @@ class DiskController:
                     "encoding",
                     "rate",
                     "interleave",
+                    "id_start",
                     "iam_present",
                     "gap1_bytes",
                     "gap2_bytes",
@@ -1149,11 +1150,12 @@ class DiskController:
                         default = default or None
                     if key in format_info and format_info[key] != default:
                         updates[key] = format_info[key]
-                if "interleave" in updates:
+                if "interleave" in updates or "id_start" in updates:
                     updates["sector_translation_table"] = None
                 physical_format.track_formats = [
                     replace(tf, **updates) for tf in physical_format.track_formats
                 ]
+                self._validate_sector_ids(physical_format)
                 return physical_format
 
         track_format = TrackFormat(
@@ -1167,6 +1169,7 @@ class DiskController:
             encoding=format_info.get("encoding", default_track_format.encoding),
             rate=format_info.get("rate", default_track_format.rate),
             interleave=format_info.get("interleave", default_track_format.interleave),
+            id_start=format_info.get("id_start", default_track_format.id_start),
             iam_present=format_info.get(
                 "iam_present", default_track_format.iam_present
             ),
@@ -1177,7 +1180,7 @@ class DiskController:
             hskew=format_info.get("hskew", default_track_format.hskew),
         )
 
-        return PhysicalFormat(
+        physical_format = PhysicalFormat(
             cylinders=format_info.get("cylinders", default_phys.cylinders),
             heads=format_info.get("heads", default_phys.heads),
             rpm=format_info.get("rpm", default_phys.rpm),
@@ -1189,6 +1192,18 @@ class DiskController:
             ),
             track_formats=[track_format],
         )
+        self._validate_sector_ids(physical_format)
+        return physical_format
+
+    @staticmethod
+    def _validate_sector_ids(physical_format: PhysicalFormat) -> None:
+        """Image metadata and physical ID fields serialize sector IDs as bytes."""
+        for track in physical_format.track_formats:
+            if any(
+                not isinstance(sector_id, int) or not 0 <= sector_id <= 255
+                for sector_id in track.sector_translation_table
+            ):
+                raise ValueError("Sector IDs must fit in the range 0 to 255.")
 
     def _execute_format(self, profile: FormatProfile, volume_label: str) -> bool:
         """

@@ -190,9 +190,13 @@ class MetadataBasedDetector(FormatDetector, ABC):
             if (
                 tf_profile.track_start != tf_detected.track_start
                 or tf_profile.track_end != tf_detected.track_end
+                or tf_profile.head_start != tf_detected.head_start
+                or tf_profile.head_end != tf_detected.head_end
                 or tf_profile.sectors_per_track != tf_detected.sectors_per_track
                 or tf_profile.bytes_per_sector != tf_detected.bytes_per_sector
                 or tf_profile.encoding.upper() != tf_detected.encoding.upper()
+                or sorted(tf_profile.sector_translation_table)
+                != sorted(tf_detected.sector_translation_table)
             ):
                 return False
 
