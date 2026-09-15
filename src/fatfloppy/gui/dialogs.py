@@ -197,14 +197,16 @@ def _populate_params_from_profile(profile: Any, widgets: dict[str, QWidget]) -> 
         widgets["cylinders_spin"].setValue(pf.cylinders)
         widgets["heads_spin"].setValue(pf.heads)
         widgets["sectors_spin"].setValue(tf.sectors_per_track)
-        widgets["bytes_per_sector_combo"].setCurrentIndex(
-            widgets["bytes_per_sector_combo"].findData(pf.bytes_per_sector)
-        )
-        widgets["encoding_combo"].setCurrentIndex(
-            widgets["encoding_combo"].findData(tf.encoding)
-        )
-        widgets["rate_combo"].setCurrentIndex(widgets["rate_combo"].findData(tf.rate))
-        widgets["rpm_combo"].setCurrentIndex(widgets["rpm_combo"].findData(pf.rpm))
+        for key, value in (
+            ("bytes_per_sector", pf.bytes_per_sector),
+            ("encoding", tf.encoding),
+            ("rate", tf.rate),
+            ("rpm", pf.rpm),
+        ):
+            combo = widgets[f"{key}_combo"]
+            if combo.findData(value) < 0:
+                combo.addItem(str(value), value)
+            combo.setCurrentIndex(combo.findData(value))
         widgets["interleave_spin"].setValue(tf.interleave)
 
         val_id_start = getattr(tf, "id_start", 1)
@@ -514,7 +516,17 @@ class CreateImageDialog(QDialog):
         format_info: dict[str, Any] = {}
 
         if self.advanced_checkbox.isChecked():
+            from ..core.filesystem_registry import FilesystemRegistry
+
+            base_name = self.format_combo.currentData()
+            base_profile = FilesystemRegistry.get_all_formats().get(base_name)
+            if not base_profile or not base_profile.get_filesystem_type():
+                raise ValueError(
+                    "Select a filesystem profile for custom image creation."
+                )
             format_info = {
+                "base_profile_name": base_name,
+                "filesystem_type": base_profile.get_filesystem_type(),
                 "cylinders": self.format_widgets["cylinders_spin"].value(),
                 "heads": self.format_widgets["heads_spin"].value(),
                 "sectors_per_track": self.format_widgets["sectors_spin"].value(),
@@ -639,6 +651,7 @@ class CreateImageDialog(QDialog):
 
         self._create_buttons(main_layout)
         self.setLayout(main_layout)
+        self._on_format_changed()
         self._toggle_advanced_settings()
 
     def _on_format_changed(self) -> None:
@@ -647,12 +660,6 @@ class CreateImageDialog(QDialog):
 
         Populates the format parameter fields from the selected profile.
         """
-        if self.advanced_checkbox.isChecked():
-            _set_default_parameters_for_size(
-                self.size_combo.currentData(), self.format_widgets
-            )
-            return
-
         format_key = self.format_combo.currentData()
         if format_key:
             try:
@@ -723,12 +730,6 @@ class CreateImageDialog(QDialog):
         """
         is_checked = self.advanced_checkbox.isChecked()
         self.format_params_group.setEnabled(is_checked)
-        if is_checked:
-            _set_default_parameters_for_size(
-                self.size_combo.currentData(), self.format_widgets
-            )
-        else:
-            self._on_format_changed()
 
     def _update_file_name(self) -> None:
         """

@@ -2,6 +2,7 @@
 import copy
 import shutil
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Optional
 
@@ -98,26 +99,42 @@ class DiskController:
             ValueError: If filesystem_type is missing from format_info.
         """
         try:
+            base_profile = None
+            if format_info.get("base_profile_name"):
+                base_profile = self.known_formats[format_info["base_profile_name"]]
             target_fs_type = format_info.get("filesystem_type")
+            if base_profile:
+                base_fs_type = base_profile.get_filesystem_type()
+                if target_fs_type and target_fs_type != base_fs_type:
+                    raise ValueError(
+                        "Custom filesystem must match the selected base profile."
+                    )
+                target_fs_type = base_fs_type
             if not target_fs_type:
                 raise ValueError(
                     "The 'filesystem_type' key is required for creating a "
                     "custom profile."
                 )
 
-            physical_format = self._create_physical_format(format_info)
+            physical_format = self._create_physical_format(format_info, base_profile)
             fs_class = get_filesystem_class_by_type(target_fs_type)
             if not fs_class:
                 self.logger.error(f"Unknown filesystem type: {target_fs_type}")
                 return None
 
-            filesystem_config_obj = fs_class.create_config_from_params(
-                format_info, physical_format
-            )
+            if base_profile and self._uses_base_geometry(
+                format_info, base_profile.physical_format
+            ):
+                filesystem_config_obj = copy.deepcopy(base_profile.filesystem_config)
+            else:
+                filesystem_config_obj = fs_class.create_config_from_params(
+                    format_info, physical_format
+                )
             if not filesystem_config_obj:
                 self.logger.warning(
-                    f"Could not create filesystem config for '{target_fs_type}'"
+                    f"'{target_fs_type}' does not support the requested custom geometry"
                 )
+                return None
 
             profile_name = format_info.get("profile_name", "custom")
             profile_description = format_info.get(
@@ -1045,6 +1062,21 @@ class DiskController:
         self.logger.debug("No stored config, using filesystem auto-detection")
         return create_filesystem(self.disk)
 
+    @staticmethod
+    def _uses_base_geometry(
+        format_info: dict[str, Any], physical_format: PhysicalFormat
+    ) -> bool:
+        """The dialog displays the first track; unchanged values retain all regions."""
+        values = {
+            "cylinders": physical_format.cylinders,
+            "heads": physical_format.heads,
+            "bytes_per_sector": physical_format.bytes_per_sector,
+            "sectors_per_track": physical_format.track_formats[0].sectors_per_track,
+        }
+        return all(
+            format_info.get(key, value) == value for key, value in values.items()
+        )
+
     def _create_physical_format(
         self, format_info: dict[str, Any], base_profile: Optional[FormatProfile] = None
     ) -> PhysicalFormat:
@@ -1083,6 +1115,46 @@ class DiskController:
             default_phys = base_profile.physical_format
             if default_phys.track_formats:
                 default_track_format = default_phys.track_formats[0]
+
+            if self._uses_base_geometry(format_info, default_phys):
+                # A single displayed track must not flatten zoned layouts or
+                # discard explicit sector translations elsewhere on the disk.
+                physical_format = copy.deepcopy(default_phys)
+                for key in ("rpm", "heads_inverted"):
+                    setattr(
+                        physical_format,
+                        key,
+                        format_info.get(key, getattr(default_phys, key)),
+                    )
+                updates = {}
+                for key in (
+                    "encoding",
+                    "rate",
+                    "interleave",
+                    "iam_present",
+                    "gap1_bytes",
+                    "gap2_bytes",
+                    "gap3_bytes",
+                    "cskew",
+                    "hskew",
+                ):
+                    default = getattr(default_track_format, key)
+                    if key in (
+                        "gap1_bytes",
+                        "gap2_bytes",
+                        "gap3_bytes",
+                        "cskew",
+                        "hskew",
+                    ):
+                        default = default or None
+                    if key in format_info and format_info[key] != default:
+                        updates[key] = format_info[key]
+                if "interleave" in updates:
+                    updates["sector_translation_table"] = None
+                physical_format.track_formats = [
+                    replace(tf, **updates) for tf in physical_format.track_formats
+                ]
+                return physical_format
 
         track_format = TrackFormat(
             track_start=0,
