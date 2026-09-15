@@ -1662,7 +1662,13 @@ class CBMFilesystem(Filesystem):
         return ss_ts
 
     def _write_rel_file(
-        self, base: str, raw_name: bytes, data: bytes, reclen: int
+        self,
+        base: str,
+        raw_name: bytes,
+        data: bytes,
+        reclen: int,
+        exact_path: Optional[str] = None,
+        locked: bool = False,
     ) -> None:
         """Writes a REL file: a normal data chain plus side sectors (D64/D71)
         or a super side sector with per-group side-sector chains (D81).
@@ -1673,7 +1679,9 @@ class CBMFilesystem(Filesystem):
         record of zeros, mirroring CBM DOS initializing record 1 on a fresh
         REL file. The directory block count includes data blocks, all side
         sectors, and (on D81) the super side sector."""
-        self._scratch_existing(base)
+        if not 1 <= reclen <= 254:
+            raise ValueError("REL record length must be between 1 and 254")
+        self._scratch_existing(base, exact_path)
         if not data:
             data = bytes(reclen)  # new REL: one blank record
         if len(data) % reclen:
@@ -1726,7 +1734,7 @@ class CBMFilesystem(Filesystem):
         sec = bytearray(self._read_ts(t, s))
         off = 0x20 * k
         total = len(chain) + n_extra
-        sec[off + 2] = 0x84  # closed REL
+        sec[off + 2] = 0x84 | (0x40 if locked else 0)  # closed REL
         sec[off + 3], sec[off + 4] = chain[0]
         sec[off + 5 : off + 0x15] = raw_name.ljust(16, bytes([PETSCII_PAD]))
         sec[off + 0x15], sec[off + 0x16] = anchor
@@ -1847,6 +1855,10 @@ class CBMFilesystem(Filesystem):
         """Writes a file, with c1541-style type suffixes (',p' PRG default,
         ',s' SEQ, ',u' USR, ',r:<reclen>' REL).
 
+        Exact entry addresses from list_directory retain the existing type,
+        lock bit and REL record length. Legacy names retain the creation and
+        explicit type-conversion syntax above.
+
         Scratch-and-replace semantics, scratch FIRST like real CBM DOS ('@0:'):
         an existing file of the same name is deleted before the new chain is
         allocated, so large rewrites fit in the freed space. The trade-off: a
@@ -1861,10 +1873,14 @@ class CBMFilesystem(Filesystem):
         if part is not None:
             return self._sub_fs(part).write_file("/" + inner, data)
         exact = self._exact_components(path)
+        locked = False
         if exact is not None:
             _t, _s, _k, entry = self._find_entry(path)
             raw_name = entry[5:0x15].rstrip(bytes([PETSCII_PAD]))
-            base, ftype, reclen = petscii_to_unicode(raw_name), 2, 0
+            base = petscii_to_unicode(raw_name)
+            ftype = entry[2] & 0x0F
+            reclen = entry[0x17] if ftype == 4 else 0
+            locked = bool(entry[2] & 0x40)
         else:
             base, ftype, reclen = self._split_type_suffix(inner)
             raw_name = unicode_to_petscii(base)
@@ -1879,7 +1895,14 @@ class CBMFilesystem(Filesystem):
                 f"(canonical form is {petscii_to_unicode(raw_name)!r})"
             )
         if ftype == 4:
-            return self._write_rel_file(base, raw_name, data, reclen)
+            return self._write_rel_file(
+                base,
+                raw_name,
+                data,
+                reclen,
+                path if exact is not None else None,
+                locked,
+            )
         self._scratch_existing(base, path if exact is not None else None)
         chunks = [data[i : i + PAYLOAD] for i in range(0, len(data), PAYLOAD)] or [b""]
         chain = self._write_chain(chunks)
@@ -1892,7 +1915,7 @@ class CBMFilesystem(Filesystem):
             raise
         sec = bytearray(self._read_ts(t, s))
         off = 0x20 * k
-        sec[off + 2] = 0x80 | ftype  # closed file
+        sec[off + 2] = 0x80 | ftype | (0x40 if locked else 0)  # closed file
         sec[off + 3], sec[off + 4] = chain[0]
         sec[off + 5 : off + 0x15] = raw_name.ljust(16, bytes([PETSCII_PAD]))
         sec[off + 0x15 : off + 0x1E] = bytes(9)  # side-sector/reclen/unused
