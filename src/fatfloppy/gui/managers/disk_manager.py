@@ -74,6 +74,20 @@ class DiskManager(QObject):
             self.logger.warning(f"Invalid selection for disk image creation: {e}")
             return
 
+        target = Path(file_path)
+        if target.exists() or target.is_symlink():
+            reply = QMessageBox.question(
+                self.parent,
+                "Overwrite File?",
+                f"The file '{target.name}' already exists.\n"
+                "Do you want to overwrite it?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                self.logger.debug("Image creation cancelled: overwrite declined.")
+                return
+
         try:
             # Get the profile to validate it exists/can be created
             profile = self._get_format_profile(format_info)
