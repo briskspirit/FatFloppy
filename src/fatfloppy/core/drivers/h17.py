@@ -228,6 +228,7 @@ class H17ImageDriver(DiskIODriver):
 
         self.file_data: bytearray = bytearray()
         self.h8d_block_offset: int = 0
+        self.h8d_block_length: int = 0
         self.file_version: str = "2.0.0"  # Track which version we're reading
 
         self.sector_cache: dict[tuple[int, int, int], bytes] = {}
@@ -1114,6 +1115,7 @@ class H17ImageDriver(DiskIODriver):
                 self.metadata.comment = block_data.decode("utf-8", errors="ignore")
             elif block_id == BLOCK_H8D_DATA:
                 self.h8d_block_offset = offset + 8
+                self.h8d_block_length = len(block_data)
                 self.logger.info(
                     f"H8D block found at offset {self.h8d_block_offset}, length {block_length}"
                 )
@@ -1427,7 +1429,7 @@ class H17ImageDriver(DiskIODriver):
 
         for cylinder in range(self.disk_format.tracks):
             for head in range(self.disk_format.sides):
-                for sector in range(H17_SECTORS_PER_TRACK):
+                for _sector in range(H17_SECTORS_PER_TRACK):
                     if offset + SECTOR_METADATA_SIZE > len(data):
                         self.logger.error(
                             f"Unexpected end of SecM block at sector {sector_index}"
@@ -1437,7 +1439,30 @@ class H17ImageDriver(DiskIODriver):
                     meta_bytes = data[offset : offset + SECTOR_METADATA_SIZE]
                     meta = self._parse_single_sector_metadata(meta_bytes)
 
-                    self.sector_metadata[(cylinder, head, sector)] = meta
+                    # SecM records are in physical order; H8DB data is in
+                    # logical order. Recorded header IDs can themselves contain
+                    # capture errors, so use the data offset as the address.
+                    relative = meta.offset_to_data - self.h8d_block_offset
+                    if (
+                        not self.h8d_block_offset
+                        or relative < 0
+                        or relative % H17_BYTES_PER_SECTOR
+                        or relative + H17_BYTES_PER_SECTOR > self.h8d_block_length
+                    ):
+                        raise ValueError("Invalid H17 metadata data offset")
+                    logical_index = relative // H17_BYTES_PER_SECTOR
+                    track_index, logical_sector = divmod(
+                        logical_index, H17_SECTORS_PER_TRACK
+                    )
+                    logical_cylinder, logical_head = divmod(
+                        track_index, self.disk_format.sides
+                    )
+                    if (logical_cylinder, logical_head) != (cylinder, head):
+                        raise ValueError("H17 metadata offset points to another track")
+                    key = (logical_cylinder, logical_head, logical_sector)
+                    if key in self.sector_metadata:
+                        raise ValueError("Duplicate H17 metadata data offset")
+                    self.sector_metadata[key] = meta
 
                     offset += SECTOR_METADATA_SIZE
                     sector_index += 1
