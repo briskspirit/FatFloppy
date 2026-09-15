@@ -1,5 +1,4 @@
 # src/fatfloppy/gui/disk_map.py
-import contextlib
 import logging
 import math
 from typing import Any, Callable, Optional
@@ -377,13 +376,18 @@ class DiskMapView:
         r_max = min(view_width, view_height) * DISK_RADIUS_OUTER_MULTIPLIER
         num_cylinders = max(1, geometry.cylinders)
 
-        starting_lba = 0
+        # LBA order advances through every head of a cylinder before the
+        # next cylinder, even when only one head is displayed.
+        track_lbas = {}
+        next_lba = 0
         for c in range(num_cylinders):
-            for h in range(current_head):
-                with contextlib.suppress(ValueError):
-                    starting_lba += geometry.get_sectors_per_track(c, h)
-
-        current_lba = starting_lba
+            for h in range(geometry.heads):
+                try:
+                    sectors = geometry.get_sectors_per_track(c, h)
+                except ValueError:
+                    continue
+                track_lbas[c, h] = next_lba
+                next_lba += sectors
 
         for c in range(num_cylinders):
             try:
@@ -393,6 +397,7 @@ class DiskMapView:
             if sectors_per_track <= 0:
                 continue
 
+            current_lba = track_lbas[c, current_head]
             angle_per_sector_deg = 360.0 / sectors_per_track
             r_outer = r_max - (r_max - r_min) * c / num_cylinders
             r_inner = r_max - (r_max - r_min) * (c + 1) / num_cylinders
