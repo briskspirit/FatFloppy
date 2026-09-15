@@ -474,6 +474,7 @@ class FATFilesystem(Filesystem):
         except FileNotFoundError:
             pass
 
+        self._prepare_allocation_mutation()
         new_cluster = self._find_free_cluster()
         if new_cluster is None:
             raise OSError("No free clusters available to create directory")
@@ -567,6 +568,8 @@ class FATFilesystem(Filesystem):
             self.logger.warning(f"Item '{path}' not found for deletion.")
             return
 
+        self._prepare_allocation_mutation()
+
         if entry_to_delete.is_dir:
             try:
                 dir_contents = self._list_directory_by_cluster(
@@ -620,9 +623,10 @@ class FATFilesystem(Filesystem):
         Returns:
             True if successful, False otherwise.
         """
-        if _visited is None:
-            _visited = set()
         try:
+            if _visited is None:
+                self._prepare_allocation_mutation()
+                _visited = set()
             entry_info = self._find_path(path)
             if entry_info.is_dir:
                 start = getattr(entry_info, "starting_cluster", 0)
@@ -1468,6 +1472,8 @@ class FATFilesystem(Filesystem):
         except FileNotFoundError:
             existing_entry = None
 
+        self._prepare_allocation_mutation()
+
         # Verify the new data fits BEFORE destroying the old file, counting the
         # clusters the old file would release. This guarantees a failed overwrite
         # can never lose the original (audit fat12_fs.py:1082).
@@ -1534,6 +1540,98 @@ class FATFilesystem(Filesystem):
 
         self._commit_fat()
         self.disk.flush()
+
+    def _prepare_allocation_mutation(self) -> None:
+        """Require complete, exclusive ownership before changing allocation.
+
+        Recovery reads deliberately tolerate truncated chains and damaged names.
+        Mutation needs a fresh FAT and every live directory entry, including
+        entries hidden by the display parser, before it can safely free or reuse
+        any cluster. Lost (unreferenced but allocated) clusters remain reserved.
+        """
+        if self.get_validity_score() < self.validity_threshold:
+            raise OSError("Filesystem is not valid or not recognized as FAT.")
+        if self.fat_dirty:
+            raise OSError("Cannot validate ownership with uncommitted FAT changes")
+        fat = self._read_bytes(self.fat_start_offset, self.fat_size_bytes)
+        last_offset = (self.num_clusters + 1) * 3 // 2
+        if len(fat) != self.fat_size_bytes or last_offset + 2 > len(fat):
+            raise OSError("Incomplete FAT for allocation ownership validation")
+        owners: dict[int, str] = {}
+
+        def claim_chain(start: int, owner: str) -> list[int]:
+            chain = []
+            current = start
+            while True:
+                if not 2 <= current < min(self.num_clusters + 2, 0xFF0):
+                    raise OSError(f"Invalid FAT chain for {owner}: {current:#x}")
+                if current in owners:
+                    raise OSError(
+                        f"Shared or cyclic FAT allocation at cluster {current}: "
+                        f"{owners[current]} and {owner}"
+                    )
+                owners[current] = owner
+                chain.append(current)
+                offset = current * 3 // 2
+                packed = fat[offset] | (fat[offset + 1] << 8)
+                following = (packed >> 4 if current & 1 else packed) & 0xFFF
+                if FAT12_EOC_MIN <= following <= FAT12_EOC:
+                    return chain
+                # Free, bad, reserved and out-of-range links are rejected on
+                # the next iteration instead of returning a truncated chain.
+                current = following
+
+        pending = [(0, 0, "/", [])]
+        while pending:
+            directory, parent, path, chain = pending.pop()
+            data = (
+                self._read_cluster_chain_data(chain)
+                if directory
+                else self._read_bytes(self.root_dir_start_offset, self.root_dir_bytes)
+            )
+            expected = (
+                len(chain) * self.allocation_unit_size
+                if directory
+                else self.root_dir_bytes
+            )
+            if len(data) != expected:
+                raise OSError(f"Incomplete directory during ownership scan: {path}")
+            for offset in range(0, len(data), 32):
+                entry = data[offset : offset + 32]
+                if entry[0] == ENTRY_UNUSED:
+                    break
+                if entry[0] == ENTRY_DELETED:
+                    continue
+                attributes = entry[11]
+                start = struct.unpack_from("<H", entry, 26)[0]
+                if (
+                    attributes == ATTR_LONG_NAME
+                    or attributes & ATTR_VOLUME_ID
+                    and not attributes & ATTR_DIRECTORY
+                ):
+                    if start:
+                        raise OSError(f"Invalid metadata allocation in {path}")
+                    continue
+                name = entry[:11].decode("cp437")
+                is_dir = bool(attributes & ATTR_DIRECTORY)
+                if entry[:11] in (b".          ", b"..         "):
+                    expected_start = directory if entry[1] == 32 else parent
+                    if not directory or not is_dir or start != expected_start:
+                        raise OSError(f"Invalid directory alias in {path}")
+                    continue
+                size = struct.unpack_from("<I", entry, 28)[0]
+                owner = f"{path}{name!r} (entry {offset})"
+                if start == 0 and not is_dir and size == 0:
+                    continue
+                child_chain = claim_chain(start, owner)
+                if is_dir:
+                    pending.append((start, directory, owner + "/", child_chain))
+                elif size > len(child_chain) * self.allocation_unit_size:
+                    raise OSError(f"Incomplete FAT chain for {owner}")
+
+        # Use the same validated allocation table for the ensuing plan/write.
+        self.fat_cache = bytearray(fat)
+        self._cached_allocated_clusters = None
 
     def _allocate_cluster_chain(self, num_clusters: int) -> Optional[list[int]]:
         """
