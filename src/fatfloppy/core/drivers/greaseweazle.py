@@ -349,7 +349,12 @@ class GreaseweazleDriver(DiskIODriver):
                 "pre-flush read incomplete"
             )
 
-        # Stage the full intended image so _convert_to_flux encodes real data.
+        # Retain every intended byte before touching the medium. Verification
+        # replaces track_data with readback, which may be damaged. Keeping the
+        # full image pending makes retries restore untouched sectors as well as
+        # the caller's edits, even after a partially completed physical write.
+        intended = {sector_id: bytes(data) for sector_id, data in intended.items()}
+        self.dirty_sectors[track_id] = dict(intended)
         self.track_data[track_id] = intended
 
         result = [False]
