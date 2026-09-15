@@ -13,7 +13,7 @@ from .base_driver import DiskIODriver
 # 3-byte version field: the spec/parser expects the 0xFF check byte at offset 7
 # (magic[0:4] + version[4:7] + 0xFF[7] + blocks[8:]).
 H17_MAGIC = b"H17D"
-H17_VERSION_2_0 = b"2.0"
+H17_VERSION_2_0 = b"200"
 H17_8BIT_CHECK = 0xFF
 
 # Sentinel offset for a sector whose on-disk data location could not be located
@@ -852,6 +852,20 @@ class H17ImageDriver(DiskIODriver):
             ),
         )
 
+        # Reserve both the Padd header and H8DB header: v2 requires the
+        # H8DB block at 248 and its logical sector data at 256.
+        padding_needed = H8D_BLOCK_HEADER_OFFSET - len(self.file_data) - 8
+        self._write_block_v2(BLOCK_PADDING, bytes(padding_needed))
+
+        num_sectors = tracks * sides * H17_SECTORS_PER_TRACK
+        h8d_data = bytes(num_sectors * H17_BYTES_PER_SECTOR)
+        h8d_block_start = len(self.file_data)
+        self._write_block_v2(BLOCK_H8D_DATA, h8d_data)
+        self.h8d_block_offset = h8d_block_start + 8
+        self.h8d_block_length = len(h8d_data)
+
+        # Free-form metadata may be arbitrarily long. Keep it after the fixed
+        # data block so labels and comments cannot displace sector data.
         if self.metadata.date:
             self._write_block_v2(BLOCK_DATE, self.metadata.date.encode("utf-8"))
         if self.metadata.program:
@@ -860,21 +874,6 @@ class H17ImageDriver(DiskIODriver):
             self._write_block_v2(BLOCK_LABEL, self.metadata.label.encode("utf-8"))
         if self.metadata.comment:
             self._write_block_v2(BLOCK_COMMENT, self.metadata.comment.encode("utf-8"))
-
-        current_offset = len(self.file_data) + 8
-        padding_needed = H8D_BLOCK_OFFSET - current_offset
-        if padding_needed > 0:
-            self._write_block_v2(BLOCK_PADDING, bytes(padding_needed))
-
-        num_sectors = tracks * sides * H17_SECTORS_PER_TRACK
-        h8d_data = bytes(num_sectors * H17_BYTES_PER_SECTOR)
-        h8d_block_start = len(self.file_data)
-        self._write_block_v2(BLOCK_H8D_DATA, h8d_data)
-        # Sector data starts right after this block's 8-byte header. Compute the
-        # real offset from the file position instead of assuming a fixed value;
-        # the previous hard-coded 256 was off by the padding block's own header,
-        # so the first sector write clobbered the H8DB block header.
-        self.h8d_block_offset = h8d_block_start + 8
 
         secm_data = self._build_sector_metadata(sides, tracks, scheme, hdos_volume)
         self._write_block_v2(BLOCK_SECTOR_META, secm_data)
