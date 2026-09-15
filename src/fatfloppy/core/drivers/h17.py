@@ -229,6 +229,7 @@ class H17ImageDriver(DiskIODriver):
         self.file_data: bytearray = bytearray()
         self.h8d_block_offset: int = 0
         self.h8d_block_length: int = 0
+        self._inferred_addresses: bool = False
         self.file_version: str = "2.0.0"  # Track which version we're reading
 
         self.sector_cache: dict[tuple[int, int, int], bytes] = {}
@@ -345,10 +346,9 @@ class H17ImageDriver(DiskIODriver):
                 cylinder, head, sector = sector_key
                 meta = self.sector_metadata.get(sector_key)
                 if not meta:
-                    self.logger.warning(
+                    raise OSError(
                         f"No metadata for modified sector C:{cylinder} H:{head} S:{sector}"
                     )
-                    continue
                 offset = meta.offset_to_data
                 # Refuse out-of-range offsets: a negative sentinel or an offset
                 # past EOF would silently overwrite the header or append garbage
@@ -404,6 +404,7 @@ class H17ImageDriver(DiskIODriver):
         )
 
         self.disk_format = H17DiskFormat(sides=sides, tracks=tracks, read_only=False)
+        self._inferred_addresses = False
 
         self.parameters = H17Parameters(
             distribution_disk=DISTRIBUTION_UNKNOWN, source_of_headers=SOURCE_EMULATOR
@@ -466,6 +467,8 @@ class H17ImageDriver(DiskIODriver):
         Returns:
             The status flags, or None if metadata not available.
         """
+        if self._inferred_addresses:
+            return None
         meta = self.sector_metadata.get((cylinder, head, sector))
         return meta.status if meta else None
 
@@ -481,6 +484,8 @@ class H17ImageDriver(DiskIODriver):
         Returns:
             The volume number, or None if metadata not available.
         """
+        if self._inferred_addresses:
+            return None
         meta = self.sector_metadata.get((cylinder, head, sector))
         return meta.volume if meta else None
 
@@ -495,6 +500,8 @@ class H17ImageDriver(DiskIODriver):
         Returns:
             List of volume numbers for each sector (1-10 in API, 0-9 physical).
         """
+        if self._inferred_addresses:
+            return []
         volumes = []
         for physical_sector in range(H17_SECTORS_PER_TRACK):
             meta = self.sector_metadata.get((cylinder, head, physical_sector))
@@ -799,7 +806,9 @@ class H17ImageDriver(DiskIODriver):
         # patching such a sector at flush time would corrupt the file header or
         # other structures (audit h17.py:1265/1406).
         meta = self.sector_metadata.get(sector_key)
-        if meta is not None and meta.offset_to_data < 0:
+        if meta is None:
+            raise ValueError(f"Unknown sector {sector_key}: no metadata data location")
+        if meta.offset_to_data < 0:
             raise OSError(
                 f"Cannot write sector C:{cylinder} H:{head} S:{sector}: "
                 "no valid data location (damaged/unrecoverable sector)"
@@ -1128,6 +1137,24 @@ class H17ImageDriver(DiskIODriver):
 
             offset += 8 + block_length
 
+        if not self.disk_format:
+            raise ValueError("H17 v2 requires DskF and H8DB blocks")
+        expected_length = (
+            self.disk_format.tracks
+            * self.disk_format.sides
+            * H17_SECTORS_PER_TRACK
+            * H17_BYTES_PER_SECTOR
+        )
+        if not self.h8d_block_offset or self.h8d_block_length != expected_length:
+            raise ValueError("Missing or incomplete H8DB data for disk geometry")
+        if not self.sector_metadata:
+            # SecM is optional. Infer addresses from the logical H8DB layout;
+            # do not add a metadata block to an archival image on save.
+            self._inferred_addresses = True
+            self._build_sector_metadata(
+                self.disk_format.sides, self.disk_format.tracks, "cpm", 0
+            )
+
     def _parse_disk_format_block(self, data: bytes) -> None:
         """
         Parses the DskF block (same for both draft and v2.0).
@@ -1419,8 +1446,8 @@ class H17ImageDriver(DiskIODriver):
         )
         expected_size = num_sectors * SECTOR_METADATA_SIZE
 
-        if len(data) < expected_size:
-            self.logger.warning(
+        if len(data) != expected_size:
+            raise ValueError(
                 f"SecM block size mismatch: expected {expected_size}, got {len(data)}"
             )
 
