@@ -912,7 +912,23 @@ class GreaseweazleDriver(DiskIODriver):
                         if hasattr(s, "idam")
                         and hasattr(s, "dam")
                         and hasattr(s.dam, "data")
+                        # Fixed codecs retain missing sectors as CRC-bad
+                        # placeholders containing filler. Only recovered bytes
+                        # may satisfy preservation or write verification.
+                        and getattr(s, "crc", None) == 0
+                        and getattr(s.idam, "crc", None) == 0
+                        and getattr(s.dam, "crc", None) == 0
                     }
+                    if format_name == FORMAT_IBM_SCAN and len(sector_data) != len(
+                        sectors
+                    ):
+                        # An incomplete scan cannot establish safe geometry:
+                        # counting only recovered sectors would make a later
+                        # write erase the unread part of the track.
+                        self.logger.warning(
+                            "Incomplete track scan; geometry not adopted"
+                        )
+                        return
                     if sector_data:
                         self.logger.debug(f"Read sectors: {list(sector_data.keys())}")
                         self.track_data[(cylinder, head)] = sector_data
