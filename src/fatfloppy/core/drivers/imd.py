@@ -197,6 +197,7 @@ class IMDImageDriver(DiskIODriver):
         self.last_format_fill_byte: Optional[int] = None
         self.uses_physical_heads: bool = False
         self._sector_size_cache: dict[tuple[int, int, int], int] = {}
+        self._has_duplicate_records: bool = False
 
         if Path(self.file_path).exists():
             try:
@@ -286,6 +287,7 @@ class IMDImageDriver(DiskIODriver):
         if not self.dirty:
             self.logger.debug("Nothing to flush")
             return
+        self._require_unambiguous_records()
         if not self.tracks:
             self.logger.debug("No tracks to flush")
             return
@@ -473,6 +475,7 @@ class IMDImageDriver(DiskIODriver):
         self.physical_format = copy.deepcopy(profile.physical_format)
         self.tracks, self.image_data, self.modified_sector_data = {}, bytearray(), {}
         self._sector_size_cache = {}
+        self._has_duplicate_records = False
         self.dirty = True
         self.file_loaded = False
         self.last_format_fill_byte = fill_byte
@@ -740,6 +743,14 @@ class IMDImageDriver(DiskIODriver):
 
         return True, None
 
+    def _require_unambiguous_records(self) -> None:
+        """The keyed model cannot safely rebuild duplicate captured records."""
+        if self._has_duplicate_records:
+            raise OSError(
+                "Cannot modify IMD archive with duplicate sector or track identities; "
+                "recovery reads and unchanged image copies remain available"
+            )
+
     def write_sector(self, cylinder: int, head: int, sector: int, data: bytes) -> None:
         """
         Writes a single sector to the in-memory cache.
@@ -757,6 +768,7 @@ class IMDImageDriver(DiskIODriver):
             ValueError: If physical format is not set or data size is incorrect.
             IOError: If the target sector is invalid for the loaded file.
         """
+        self._require_unambiguous_records()
         if not self.physical_format:
             raise ValueError("No physical format set")
 
@@ -1072,9 +1084,9 @@ class IMDImageDriver(DiskIODriver):
                 struct.unpack_from(f"<{num_sectors}B", self.image_data, offset)
             )
             if len(set(track_info.sector_num_map)) != len(track_info.sector_num_map):
-                # Per-sector metadata is keyed by sector ID; duplicate IDs (seen
-                # on copy-protected/damaged disks) collapse silently (audit
-                # imd.py:1069). Warn so the lost sectors are at least visible.
+                # Keep recovery reads, but never rebuild this archive from a
+                # keyed model that cannot retain every recorded occurrence.
+                self._has_duplicate_records = True
                 self.logger.warning(
                     f"Duplicate sector IDs in numbering map for "
                     f"C:{cyl} H:{track_info.head}: {track_info.sector_num_map}"
@@ -1157,6 +1169,11 @@ class IMDImageDriver(DiskIODriver):
                 )
                 offset += 1 + data_size
 
+            if (cyl, track_info.head) in self.tracks:
+                self._has_duplicate_records = True
+                self.logger.warning(
+                    f"Duplicate track records for C:{cyl} H:{track_info.head}"
+                )
             self.tracks[(cyl, track_info.head)] = track_info
             parsed_track_count += 1
 

@@ -3,6 +3,44 @@
 import struct
 
 
+def fat160_tracks():
+    """Encode a healthy FAT12 volume with KEEP.TXT in the first data cluster."""
+    raw = bytearray(40 * 8 * 512)
+    raw[:11] = b"\xeb\x3c\x90AUDITFAT"
+    struct.pack_into("<HBHBHHBHHH", raw, 11, 512, 1, 1, 2, 64, 320, 0xFE, 1, 8, 1)
+    raw[510:512] = b"\x55\xaa"
+    for fat_sector in (1, 2):
+        raw[fat_sector * 512 : fat_sector * 512 + 5] = b"\xfe\xff\xff\xff\x0f"
+    entry = bytearray(32)
+    entry[:11] = b"KEEP    TXT"
+    entry[11] = 0x20
+    struct.pack_into("<H", entry, 26, 2)
+    contents = b"stable keep"
+    struct.pack_into("<I", entry, 28, len(contents))
+    raw[3 * 512 : 3 * 512 + 32] = entry
+    raw[7 * 512 : 7 * 512 + len(contents)] = contents
+    tracks = [
+        {
+            "cylinder": cylinder,
+            "ids": list(range(1, 9)),
+            "payloads": [
+                bytes(
+                    raw[
+                        (cylinder * 8 + sector) * 512 : (cylinder * 8 + sector + 1)
+                        * 512
+                    ]
+                )
+                for sector in range(8)
+            ],
+        }
+        for cylinder in range(40)
+    ]
+    # These clusters are unallocated, but their captured records must survive
+    # an unrelated edit to KEEP.TXT on the first track.
+    tracks[-1]["payloads"][:3] = [b"A" * 512, b"B" * 512, b"C" * 512]
+    return tracks
+
+
 def encode_imd(tracks):
     raw = bytearray(b"IMD 1.18: independent fixture\r\n\x1a")
     for track in tracks:
