@@ -251,23 +251,6 @@ def _flatten_driver(driver) -> bytes:
     return bytes(out)
 
 
-def _flatten_parsed_tracks(driver) -> bytes:
-    """Flatten straight from the parsed track map (same sorted-ID rule).
-
-    Needed where the IMD-mirrored geometry derivation leaves a coverage
-    hole: when a cylinder has no head-0 track (e.g. CPM22.TD0's zero-sector
-    C0H0), no TrackFormat covers that cylinder and read_sector cannot reach
-    its head-1 twin — exactly like the IMD driver on the same disk.  The
-    parse itself still holds every sector, which this helper proves.
-    """
-    out = bytearray()
-    for key in sorted(driver.tracks):
-        ti = driver.tracks[key]
-        for sector_id in sorted(ti.sector_data):
-            out += ti.sector_data[sector_id]
-    return bytes(out)
-
-
 def _patched_header(src: Path, tmp_path: Path, **fields) -> Path:
     """Copy a sample, patch named header bytes, recompute the header CRC."""
     offsets = {
@@ -573,12 +556,11 @@ class TestTD0DriverQuirks:
         assert (pf.cylinders, pf.heads) == (80, 2)
         # 16 x 256-byte sectors per track (imd_flatten over CPM22.imd).
         assert len(d.read_sector(1, 0, 0)) == 256
-        # Cylinder 0 has no head-0 track, so no TrackFormat covers it and
-        # C0H1 is unreachable via read_sector — the IMD driver behaves
-        # identically on the gw-decoded twin.  The parse still holds every
-        # sector: flattening the track map matches the INVENTORY oracle row
-        # CPM22.TD0 in full.
-        flat = _flatten_parsed_tracks(d)
+        # The missing head-0 track must not hide its recorded head-1 twin.
+        assert len(d.read_sector(0, 1, 0)) == 256
+        # Exercise public addressing as well as decoding against the complete
+        # independent INVENTORY oracle, including every head-1 sector.
+        flat = _flatten_driver(d)
         assert len(flat) == 651264
         assert (
             hashlib.sha256(flat).hexdigest()

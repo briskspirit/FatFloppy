@@ -40,6 +40,7 @@ validated file only warn — real archives contain them.
 import copy
 import datetime
 import struct
+from dataclasses import replace
 from pathlib import Path
 from typing import ClassVar, Optional
 
@@ -684,9 +685,9 @@ class TD0ImageDriver(DiskIODriver):
         """(encoding, rate, spt, bps, sorted-id tuple) used for grouping."""
         encoding = "FM" if track_info.is_fm else "MFM"
         spt = track_info.sector_count
-        # Mirror IMD's variable-size convention: a track's nominal bps is
-        # the first recorded sector's size.
-        bps = track_info.sector_sizes[track_info.sector_order[0]]
+        # Use the first logical sector's size, independently of rotational
+        # record order. Individual reads still use each sector's own size.
+        bps = track_info.sector_sizes[min(track_info.sector_data)]
         return (
             encoding,
             self.data_rate_kbps,
@@ -701,80 +702,74 @@ class TD0ImageDriver(DiskIODriver):
         start: int,
         end: int,
         props: tuple[str, int, int, int, tuple[int, ...]],
-        max_head_idx: int,
+        head: int,
     ) -> None:
-        """Creates one TrackFormat covering cylinders start..end."""
+        """Creates one head's range; identical ranges may share adjacent heads."""
         encoding, rate, spt, bps, sorted_ids = props
         # The logical-to-ID mapping every filesystem expects is ascending
         # sector ID: logical index n -> the n-th smallest ID.  This is the
         # exact rule of IMDImageDriver._add_track_format (which sorts the
         # IMD numbering map); TD0 sector IDs are arbitrary (17-26, 0-based,
         # bogus >= 100), so the sorted table carries them verbatim.
-        track_formats.append(
-            TrackFormat(
-                track_start=start,
-                track_end=end,
-                head_start=0,
-                head_end=max_head_idx,
-                sectors_per_track=spt,
-                encoding=encoding,
-                rate=rate,
-                interleave=1,
-                bytes_per_sector=bps,
-                sector_translation_table=list(sorted_ids),
-                iam_present=False,
-                gap1_bytes=None,
-                gap2_bytes=None,
-                gap3_bytes=0,
-                cskew=None,
-                hskew=None,
-            )
+        tf = TrackFormat(
+            track_start=start,
+            track_end=end,
+            head_start=head,
+            head_end=head,
+            sectors_per_track=spt,
+            encoding=encoding,
+            rate=rate,
+            interleave=1,
+            bytes_per_sector=bps,
+            sector_translation_table=list(sorted_ids),
+            iam_present=False,
+            gap1_bytes=None,
+            gap2_bytes=None,
+            gap3_bytes=0,
+            cskew=None,
+            hskew=None,
         )
+        for existing in track_formats:
+            if (
+                existing.head_end + 1 == head
+                and replace(existing, head_start=head, head_end=head) == tf
+            ):
+                existing.head_end = head
+                return
+        track_formats.append(tf)
 
     def _derive_physical_format(self) -> None:
         """Derives the PhysicalFormat from parsed tracks.
 
-        Groups contiguous cylinders whose head-0 track has identical
-        properties into TrackFormat ranges, mirroring the IMD driver's
-        derivation (including its assumption that head 1 matches head 0,
-        and that cylinders missing a head-0 track form coverage gaps).
+        Groups contiguous cylinders independently on each head, preserving
+        head-specific IDs/counts/sizes/encoding and missing-track gaps.
         """
         max_cyl_idx = max(cyl for cyl, _head in self.tracks)
         max_head_idx = max(head for _cyl, head in self.tracks)
 
         track_formats: list[TrackFormat] = []
-        current_start_cyl = 0
-        prev_props = None
-
-        for cyl in range(max_cyl_idx + 1):
-            track_info = self.tracks.get((cyl, 0))
-
-            if not track_info:
+        for head in range(max_head_idx + 1):
+            current_start_cyl = 0
+            prev_props = None
+            # A sentinel after the final cylinder closes this head's last range.
+            for cyl in range(max_cyl_idx + 2):
+                track_info = self.tracks.get((cyl, head))
+                current_props = (
+                    self._track_properties(track_info) if track_info else None
+                )
+                if current_props == prev_props:
+                    continue
                 if prev_props is not None:
                     self._add_track_format(
                         track_formats,
                         current_start_cyl,
                         cyl - 1,
                         prev_props,
-                        max_head_idx,
+                        head,
                     )
-                current_start_cyl = cyl + 1
-                prev_props = None
-                continue
-
-            current_props = self._track_properties(track_info)
-            if prev_props is not None and current_props != prev_props:
-                self._add_track_format(
-                    track_formats, current_start_cyl, cyl - 1, prev_props, max_head_idx
-                )
                 current_start_cyl = cyl
-
-            prev_props = current_props
-
-        if prev_props is not None:
-            self._add_track_format(
-                track_formats, current_start_cyl, max_cyl_idx, prev_props, max_head_idx
-            )
+                prev_props = current_props
+        track_formats.sort(key=lambda tf: (tf.track_start, tf.head_start, tf.track_end))
 
         # RPM heuristic mirroring IMD's: FM (8"/SD lineages) and 300 kbps
         # imply 360 rpm; otherwise 300 rpm.
