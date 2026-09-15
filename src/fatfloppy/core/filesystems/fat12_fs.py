@@ -819,6 +819,14 @@ class FATFilesystem(Filesystem):
             reserved + (bs.sectors_per_fat * bs.num_fats) + root_dir_sectors
         )
 
+        def get_fat_allocation_unit(lba: int) -> Optional[int]:
+            if (
+                first_data_sector <= lba < bs.total_sectors
+                and bs.sectors_per_cluster > 0
+            ):
+                return (lba - first_data_sector) // bs.sectors_per_cluster + 2
+            return None
+
         def get_fat_sector_type(lba: int) -> str:
             if lba < reserved:
                 return "boot"
@@ -872,6 +880,7 @@ class FATFilesystem(Filesystem):
         return {
             "legend": legend,
             "get_sector_type": get_fat_sector_type,
+            "get_allocation_unit": get_fat_allocation_unit,
             "allocation_unit_size_sectors": bs.sectors_per_cluster,
             "first_data_sector": first_data_sector,
             "type_color_map": type_map,

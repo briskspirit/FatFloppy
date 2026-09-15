@@ -212,9 +212,6 @@ class DiskMapView:
         sector_type_desc = "Unknown"
 
         if layout_info and lba >= 0:
-            allocation_unit_size = layout_info.get("allocation_unit_size_sectors", 1)
-            first_data_sector = layout_info.get("first_data_sector", 0)
-
             get_type_func = layout_info.get("get_sector_type")
             if get_type_func:
                 try:
@@ -227,8 +224,7 @@ class DiskMapView:
                 except Exception:
                     pass
 
-            if lba >= first_data_sector and allocation_unit_size > 0:
-                allocation_unit = (lba - first_data_sector) // allocation_unit_size
+            allocation_unit = self._get_allocation_unit(lba, layout_info)
 
         tooltip_parts.append(f"Type: {sector_type_desc}")
 
@@ -578,6 +574,30 @@ class DiskMapView:
             "type_color_map": {"unknown": DEFAULT_COLOR},
         }
 
+    def _get_allocation_unit(
+        self, lba: int, layout_info: Optional[dict[str, Any]]
+    ) -> Optional[int]:
+        """Resolve the same allocation identity used by file selection.
+
+        A filesystem callback can map nonzero or noncontiguous allocation
+        schemes. Its None result is authoritative; older layouts retain their
+        zero-based numeric conversion when no callback is supplied.
+        """
+        if not layout_info or lba < 0:
+            return None
+        try:
+            get_unit = layout_info.get("get_allocation_unit")
+            if callable(get_unit):
+                return get_unit(lba)
+            size = layout_info.get("allocation_unit_size_sectors", 1)
+            first = layout_info.get("first_data_sector", 0)
+            if lba >= first and size > 0:
+                return (lba - first) // size
+        except Exception as exc:
+            app_logger = self._get_app_logger() or logger
+            app_logger.warning(f"Cannot determine allocation unit for LBA {lba}: {exc}")
+        return None
+
     def _get_sector_color(self, lba: int, layout_info: Optional[dict[str, Any]]) -> str:
         """
         Determines the color hex string for a sector based on its type and LBA.
@@ -596,16 +616,12 @@ class DiskMapView:
 
         try:
             if hasattr(self, "_selected_units") and self._selected_units and lba >= 0:
-                allocation_unit_size = layout_info.get(
-                    "allocation_unit_size_sectors", 1
-                )
-                first_data_sector = layout_info.get("first_data_sector", 0)
-
-                if lba >= first_data_sector and allocation_unit_size > 0:
-                    allocation_unit = (lba - first_data_sector) // allocation_unit_size
-
-                    if allocation_unit in self._selected_units:
-                        return SELECTED_FILE_COLOR
+                allocation_unit = self._get_allocation_unit(lba, layout_info)
+                if (
+                    allocation_unit is not None
+                    and allocation_unit in self._selected_units
+                ):
+                    return SELECTED_FILE_COLOR
 
             get_type_func: Optional[Callable[[int], str]] = layout_info.get(
                 "get_sector_type"

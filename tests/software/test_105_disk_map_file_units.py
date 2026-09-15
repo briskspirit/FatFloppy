@@ -1,0 +1,226 @@
+"""F46: selected-file colors and tooltips use filesystem allocation identities."""
+
+import os
+from types import SimpleNamespace
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+from PyQt6 import QtCore
+from PyQt6.QtCore import QItemSelectionModel
+from PyQt6.QtWidgets import QApplication, QMessageBox, QWidget
+
+from fatfloppy.core.controller import DiskController
+from fatfloppy.core.physical_format import PhysicalFormat, TrackFormat
+from fatfloppy.gui.disk_map import DiskMapView
+from fatfloppy.gui.main_window import FileBrowserApp
+
+from .disk_map_fixtures import fat_oracle, rendered_sectors
+
+
+@pytest.fixture(scope="session")
+def app():
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def window(app, tmp_path, monkeypatch):
+    settings_type = QtCore.QSettings
+    settings = settings_type(
+        str(tmp_path / "settings.ini"), settings_type.Format.IniFormat
+    )
+    monkeypatch.setattr(QtCore, "QSettings", lambda *_: settings)
+    monkeypatch.setattr(
+        "fatfloppy.gui.managers.settings_manager.QSettings", lambda *_: settings
+    )
+    for method in ("critical", "information", "warning"):
+        monkeypatch.setattr(
+            QMessageBox, method, lambda *_: QMessageBox.StandardButton.Ok
+        )
+    w = FileBrowserApp()
+    yield w
+    w.editor_manager.text_editor_modified = False
+    w.file_list._cleanup_temp_dir()
+    w.close()
+    w.deleteLater()
+    app.processEvents()
+
+
+@pytest.mark.parametrize("profile", ["ibm_5.25_160k", "ibm_3.5_720k"])
+@pytest.mark.parametrize("name", ["FIRST.BIN", "THIRD.BIN"])
+@pytest.mark.parametrize("length", [512, 2048])
+def test_fat_selection_matches_raw_cluster_ownership(
+    window, tmp_path, profile, name, length
+):
+    path = tmp_path / "selected.img"
+    controller = DiskController()
+    window.controller = controller
+    assert controller.format_disk_media(profile, file_path=str(path), disk_type="IMG")
+    payloads = {
+        "FIRST.BIN": b"A" * length,
+        "SECOND.BIN": b"B" * 512,
+        "THIRD.BIN": b"C" * length,
+    }
+    for filename, payload in payloads.items():
+        assert controller.write_file("/" + filename, payload)
+    controller.flush()
+    before = path.read_bytes()
+    _reserved, _spf, _root, first_data, files = fat_oracle(before)
+    for filename, payload in payloads.items():
+        assert files[filename][2] == controller.read_file("/" + filename) == payload
+    window.refresh_filesystem_ui()
+    item = next(
+        window.file_list.topLevelItem(i)
+        for i in range(window.file_list.topLevelItemCount())
+        if window.file_list.topLevelItem(i).text(0) == name
+    )
+    window.file_list.setCurrentItem(
+        item, 0, QItemSelectionModel.SelectionFlag.ClearAndSelect
+    )
+    assert window.disk_manager.selected_file_path == "/" + name
+    clusters, expected_lbas, _payload = files[name]
+    assert window.disk_manager.selected_file_units == clusters
+    selected = {}
+    for head in range(controller.physical_format.heads):
+        rendered = rendered_sectors(
+            window.disk_map,
+            controller,
+            head,
+            window.disk_manager.selected_file_units,
+            window.disk_manager.selected_file_path,
+        )
+        for lba, color, tooltip in rendered.values():
+            if lba < first_data:
+                assert "Unit:" not in tooltip
+            if "★ Selected File:" in tooltip:
+                assert color == "#00ff00"
+                selected[lba] = tooltip
+    assert set(selected) == set(expected_lbas)
+    sectors_per_cluster = before[13]
+    for lba, tooltip in selected.items():
+        expected_cluster = (lba - first_data) // sectors_per_cluster + 2
+        assert f"Unit: {expected_cluster}\n" in tooltip
+        assert f"★ Selected File: {name}" in tooltip
+    window.file_list.clearSelection()
+    assert window.disk_manager.selected_file_units == []
+    assert not any(
+        "★ Selected File:" in item.toolTip() for item in window.disk_map.scene.items()
+    )
+    assert path.read_bytes() == before
+
+
+def test_cbm_absolute_sector_selection_remains_correct(app, tmp_path):
+    del app
+    path = tmp_path / "selected.d64"
+    c = DiskController()
+    try:
+        assert c.format_disk_media("cbm_1541_d64", file_path=str(path), disk_type="CBM")
+        payload = bytes(range(256)) * 4
+        assert c.write_file("/OWNER", payload)
+        c.flush()
+        before = path.read_bytes()
+        # D64 directory and chain addresses, independently decoded from raw bytes.
+        counts = [21] * 17 + [19] * 7 + [18] * 6 + [17] * 5
+        starts = [sum(counts[:track]) for track in range(35)]
+        directory = before[(starts[17] + 1) * 256 : (starts[17] + 2) * 256]
+        assert directory[5:10] == b"OWNER"
+        track, sector = directory[3:5]
+        expected = set()
+        while track:
+            lba = starts[track - 1] + sector
+            assert lba not in expected
+            expected.add(lba)
+            track, sector = before[lba * 256 : lba * 256 + 2]
+        units = c.get_file_allocation_units("/OWNER")
+        assert set(units) == expected
+        assert c.read_file("/OWNER") == payload
+        parent = QWidget()
+        view = DiskMapView(parent)
+        rendered = rendered_sectors(view, c, units=units, path="/OWNER")
+        selected = {
+            lba
+            for lba, color, tip in rendered.values()
+            if color == "#00ff00" and "★ Selected File: OWNER" in tip
+        }
+        assert selected == expected
+        assert path.read_bytes() == before
+    finally:
+        c.close_disk()
+
+
+def render_layout(layout, units):
+    geometry = PhysicalFormat(
+        cylinders=1,
+        heads=1,
+        rpm=300,
+        heads_inverted=False,
+        bytes_per_sector=128,
+        track_formats=[TrackFormat(0, 0, 0, 0, 8, "FM", 250, bytes_per_sector=128)],
+    )
+    controller = SimpleNamespace(
+        disk=object(),
+        physical_format=geometry,
+        filesystem=SimpleNamespace(get_disk_map_layout=lambda: layout),
+    )
+    parent = QWidget()
+    view = DiskMapView(parent)
+    return rendered_sectors(view, controller, units=units, path="/OWNER")
+
+
+def layout_base(first=0, size=1):
+    return {
+        "legend": [("Data", "#123456")],
+        "type_color_map": {"data": "#123456"},
+        "get_sector_type": lambda _lba: "data",
+        "first_data_sector": first,
+        "allocation_unit_size_sectors": size,
+    }
+
+
+@pytest.mark.parametrize(
+    "kind,expected", [("nonlinear", {2, 4}), ("none", set()), ("error", set())]
+)
+def test_callback_owns_unit_identity_and_none_is_not_a_fallback(app, kind, expected):
+    del app
+    layout = layout_base()
+
+    def unit(lba):
+        if kind == "error":
+            raise OSError("allocation identity unavailable")
+        return {2: 0, 4: 0}.get(lba) if kind == "nonlinear" else None
+
+    layout["get_allocation_unit"] = unit
+    rendered = render_layout(layout, [0])
+    assert len(rendered) == 8  # Missing/error identities do not hide the sector.
+    selected = {
+        lba for lba, _color, tip in rendered.values() if "★ Selected File:" in tip
+    }
+    assert selected == expected
+    for lba, color, tip in rendered.values():
+        assert color == ("#00ff00" if lba in expected else "#123456")
+        assert ("Unit: 0" in tip) == (lba in expected)
+
+
+@pytest.mark.parametrize("callback_none", [False, True])
+@pytest.mark.parametrize(
+    "first,size,units,expected",
+    [(0, 1, [0, 3], {0, 3}), (2, 2, [0, 2], {2, 3, 6, 7}), (2, 0, [0], set())],
+)
+def test_legacy_numeric_layouts_keep_zero_based_and_absolute_units(
+    app, callback_none, first, size, units, expected
+):
+    del app
+    # Existing layouts without callbacks retain their numeric convention. A
+    # zero-based block identity may be 0; absolute-sector schemes use base 0.
+    layout = layout_base(first, size)
+    if callback_none:
+        layout["get_allocation_unit"] = None
+    rendered = render_layout(layout, units)
+    selected = {
+        lba for lba, _color, tip in rendered.values() if "★ Selected File:" in tip
+    }
+    assert selected == expected
+    assert all(
+        color == ("#00ff00" if lba in expected else "#123456")
+        for lba, color, _tip in rendered.values()
+    )

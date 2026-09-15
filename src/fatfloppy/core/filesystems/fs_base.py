@@ -263,6 +263,11 @@ class Filesystem(ABC):
         - 'get_sector_type': Callable[[int], str] (takes LBA, returns type string)
         - 'allocation_unit_size_sectors': int (sectors per cluster/block)
         - 'first_data_sector': int (LBA of the first data sector)
+        - 'get_allocation_unit': Optional Callable[[int], Optional[int]], mapping
+          a sector LBA to the same identity returned by get_file_allocation_units.
+          None means the sector has no allocation identity. When the callback is
+          absent, the map uses (LBA - first_data_sector) // allocation_unit_size_sectors
+          for sectors at or after first_data_sector and a positive unit size.
         - 'type_color_map': (Optional) Dict[str, str] (maps type string to color)
 
         Returns:
