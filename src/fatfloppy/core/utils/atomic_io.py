@@ -10,6 +10,7 @@ the target, so the original is never left in a partially written state.
 
 import contextlib
 import os
+import stat
 import tempfile
 from pathlib import Path
 
@@ -30,7 +31,9 @@ def atomic_write(file_path: str, data: bytes) -> None:
     Raises:
         OSError: If the data cannot be written or the rename fails.
     """
-    target = Path(file_path)
+    # Preserve the selected alias: replace its resolved target, including
+    # when a relative symlink chain points at a not-yet-created image.
+    target = Path(file_path).resolve()
 
     # Special files (character devices like /dev/null, FIFOs, etc.) cannot be
     # atomically replaced - a rename would swap the node for a regular file.
@@ -40,6 +43,7 @@ def atomic_write(file_path: str, data: bytes) -> None:
             f.write(data)
         return
 
+    mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else None
     fd, tmp_name = tempfile.mkstemp(
         dir=str(target.parent), prefix=f".{target.name}.", suffix=".tmp"
     )
@@ -48,6 +52,8 @@ def atomic_write(file_path: str, data: bytes) -> None:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
             f.flush()
+            if mode is not None:
+                tmp_path.chmod(mode)
             os.fsync(f.fileno())
         tmp_path.replace(target)
     except BaseException:
