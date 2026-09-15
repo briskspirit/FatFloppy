@@ -94,6 +94,15 @@ SOURCE_APPLESAUCE = 4
 logger = get_logger("H17ImageDriver")
 
 
+def _data_checksum(data: bytes) -> int:
+    """Heath H17 checksum: XOR each byte, then rotate the accumulator left."""
+    value = 0
+    for byte in data:
+        value ^= byte
+        value = ((value << 1) | (value >> 7)) & 0xFF
+    return value
+
+
 @dataclass
 class H17SectorMetadata:
     """
@@ -230,6 +239,7 @@ class H17ImageDriver(DiskIODriver):
         self.h8d_block_offset: int = 0
         self.h8d_block_length: int = 0
         self._inferred_addresses: bool = False
+        self._data_checksum_offsets: dict[tuple[int, int, int], int] = {}
         self.file_version: str = "2.0.0"  # Track which version we're reading
 
         self.sector_cache: dict[tuple[int, int, int], bytes] = {}
@@ -342,6 +352,8 @@ class H17ImageDriver(DiskIODriver):
         self.logger.info(f"Flushing H17 image to {self.file_path}")
 
         try:
+            pending_file = bytearray(self.file_data)
+            checksums = {}
             for sector_key, data in self.modified_sectors.items():
                 cylinder, head, sector = sector_key
                 meta = self.sector_metadata.get(sector_key)
@@ -358,9 +370,24 @@ class H17ImageDriver(DiskIODriver):
                         f"Refusing to write sector C:{cylinder} H:{head} S:{sector}: "
                         f"data offset {offset} is out of range"
                     )
-                self.file_data[offset : offset + H17_BYTES_PER_SECTOR] = data
+                pending_file[offset : offset + H17_BYTES_PER_SECTOR] = data
+                checksum = _data_checksum(data)
+                # Capture status and header fields describe the original
+                # imaging. Preserve that history while updating the checksum
+                # for the deliberately edited payload.
+                checksum_offset = self._data_checksum_offsets.get(sector_key)
+                if checksum_offset is not None:
+                    if not 0 <= checksum_offset < len(pending_file):
+                        raise OSError(f"Invalid checksum location for {sector_key}")
+                    pending_file[checksum_offset] = checksum
+                elif not self._inferred_addresses:
+                    raise OSError(f"No checksum location for sector {sector_key}")
+                checksums[sector_key] = checksum
 
-            atomic_write(self.file_path, bytes(self.file_data))
+            atomic_write(self.file_path, bytes(pending_file))
+            self.file_data = pending_file
+            for sector_key, checksum in checksums.items():
+                self.sector_metadata[sector_key].data_checksum = checksum
 
             flushed_count = len(self.modified_sectors)
             self.modified_sectors.clear()
@@ -836,6 +863,7 @@ class H17ImageDriver(DiskIODriver):
             hdos_volume: Volume number for HDOS tracks.
         """
         self.file_data = bytearray()
+        self._data_checksum_offsets.clear()
 
         # Write header for version 2.0.0
         self.file_data.extend(H17_MAGIC)
@@ -875,11 +903,18 @@ class H17ImageDriver(DiskIODriver):
         if self.metadata.comment:
             self._write_block_v2(BLOCK_COMMENT, self.metadata.comment.encode("utf-8"))
 
-        secm_data = self._build_sector_metadata(sides, tracks, scheme, hdos_volume)
+        secm_data = self._build_sector_metadata(
+            sides, tracks, scheme, hdos_volume, metadata_offset=len(self.file_data) + 8
+        )
         self._write_block_v2(BLOCK_SECTOR_META, secm_data)
 
     def _build_sector_metadata(
-        self, sides: int, tracks: int, scheme: str, hdos_volume: int
+        self,
+        sides: int,
+        tracks: int,
+        scheme: str,
+        hdos_volume: int,
+        metadata_offset: Optional[int] = None,
     ) -> bytes:
         """
         Builds the SecM block data with appropriate volume numbers.
@@ -889,6 +924,7 @@ class H17ImageDriver(DiskIODriver):
             tracks: Number of tracks.
             scheme: Volume scheme ("cpm" or "hdos").
             hdos_volume: Volume number for HDOS tracks.
+            metadata_offset: File location of serialized SecM data, if present.
 
         Returns:
             The sector metadata block bytes.
@@ -908,13 +944,23 @@ class H17ImageDriver(DiskIODriver):
                         volume=volume,
                         track=cylinder,
                         sector=sector,
-                        header_checksum=0,
+                        header_checksum=_data_checksum(
+                            bytes([volume, cylinder, sector])
+                        ),
                         data_sync=H17_DATA_SYNC,
-                        data_checksum=0,
+                        data_checksum=_data_checksum(
+                            self.file_data[
+                                data_offset : data_offset + H17_BYTES_PER_SECTOR
+                            ]
+                        ),
                         valid_bytes=H17_BYTES_PER_SECTOR,
                     )
 
                     self.sector_metadata[(cylinder, head, sector)] = meta
+                    if metadata_offset is not None:
+                        self._data_checksum_offsets[(cylinder, head, sector)] = (
+                            metadata_offset + len(metadata) + 11
+                        )
 
                     metadata.extend(struct.pack(">I", meta.offset_to_data))
                     metadata.append(meta.status)
@@ -1128,7 +1174,7 @@ class H17ImageDriver(DiskIODriver):
                     f"H8D block found at offset {self.h8d_block_offset}, length {block_length}"
                 )
             elif block_id == BLOCK_SECTOR_META:
-                self._parse_sector_metadata_block(block_data)
+                self._parse_sector_metadata_block(block_data, offset + 8)
             elif block_id == BLOCK_PADDING:
                 pass
             else:
@@ -1290,6 +1336,7 @@ class H17ImageDriver(DiskIODriver):
 
                     # Search for header sync (first 0xFD)
                     header_sync_pos = sector_data.find(b"\xfd")
+                    checksum_offset = None
 
                     if header_sync_pos >= 0 and header_sync_pos + 5 < sector_length:
                         # Extract header information
@@ -1322,6 +1369,10 @@ class H17ImageDriver(DiskIODriver):
                                 < sector_length
                                 else 0
                             )
+                            if user_data_offset + H17_BYTES_PER_SECTOR < sector_length:
+                                checksum_offset = (
+                                    user_data_file_offset + H17_BYTES_PER_SECTOR
+                                )
 
                             if track == 0 and (
                                 logical_sector_num == 9 or logical_sector_num <= 2
@@ -1381,6 +1432,13 @@ class H17ImageDriver(DiskIODriver):
                     physical_sector = logical_sector_num
 
                     self.sector_metadata[(track, head, physical_sector)] = meta
+                    self._data_checksum_offsets.pop(
+                        (track, head, physical_sector), None
+                    )
+                    if checksum_offset is not None:
+                        self._data_checksum_offsets[(track, head, physical_sector)] = (
+                            checksum_offset
+                        )
 
                     self.logger.debug(
                         f"Parsed sector T:{track} H:{head} S:{logical_sector_num} "
@@ -1427,12 +1485,13 @@ class H17ImageDriver(DiskIODriver):
             f"source={self.parameters.source_of_headers}"
         )
 
-    def _parse_sector_metadata_block(self, data: bytes) -> None:
+    def _parse_sector_metadata_block(self, data: bytes, data_offset: int) -> None:
         """
         Parses the SecM block and builds sector metadata map (v2.0 only).
 
         Args:
             data: The block data bytes.
+            data_offset: Absolute file offset of the SecM block data.
 
         Raises:
             ValueError: If the DskF block has not been parsed yet.
@@ -1489,6 +1548,7 @@ class H17ImageDriver(DiskIODriver):
                     if key in self.sector_metadata:
                         raise ValueError("Duplicate H17 metadata data offset")
                     self.sector_metadata[key] = meta
+                    self._data_checksum_offsets[key] = data_offset + offset + 11
 
                     offset += SECTOR_METADATA_SIZE
                     sector_index += 1

@@ -85,3 +85,41 @@ def read_all(driver, tracks=40, sides=1):
         for head in range(sides)
         for sector in range(10)
     )
+
+
+def make_draft(include_checksum=True):
+    """Independent draft framing: physical records include sync and checksums.
+
+    Sector subheaders carry ID, physical position, error byte and BE data size.
+    The leading gap deliberately allows the existing draft parser's tolerant
+    sync search; payload/checksum offsets are taken from the bytes we construct.
+    """
+    payload = payload_for()
+    prefix = b"H17D\x01\x00\x00" + b"\x00\x80\x00\x00\x00\x02\x01\x28"
+    track_data = bytearray()
+    offsets = {}
+    sector_size = 350 if include_checksum else 276
+    for cylinder in range(40):
+        track_data += bytes([0x11, 0, cylinder]) + struct.pack(
+            ">H", 10 * (5 + sector_size)
+        )
+        for position, sector in enumerate(ORDER):
+            data = payload[
+                (cylinder * 10 + sector) * 256 : (cylinder * 10 + sector + 1) * 256
+            ]
+            header = bytes([0, cylinder, sector])
+            physical = bytes(8) + b"\xfd" + header + bytes([checksum(header)])
+            physical += bytes(6) + b"\xfd"
+            offsets[(cylinder, 0, sector)] = (
+                len(prefix) + 6 + len(track_data) + 5 + len(physical)
+            )
+            physical += data
+            if include_checksum:
+                physical += bytes([checksum(data)])
+            physical = physical.ljust(sector_size, b"\x00")
+            track_data += (
+                bytes([0x12, position, 0]) + struct.pack(">H", len(physical)) + physical
+            )
+    image = prefix + b"\x10\x80" + struct.pack(">I", len(track_data)) + track_data
+    image += b"\x7e\x00\x00\x00\x00\x07" + b"UNKNOWN"
+    return bytes(image), offsets
