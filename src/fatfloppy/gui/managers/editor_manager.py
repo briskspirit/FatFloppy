@@ -4,13 +4,12 @@ Manages text and hex editor operations for viewing and editing files.
 """
 
 import logging
-from pathlib import Path
 from typing import Optional
 
 from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtWidgets import QMainWindow, QMessageBox
 
-from .file_manager import _node_source_path
+from .file_manager import _node_source_path, _source_display_name
 
 
 class EditorManager(QObject):
@@ -90,7 +89,7 @@ class EditorManager(QObject):
                 self.parent.discard_button.setEnabled(False)
                 self.modified_changed.emit(False)
                 self.parent.statusBar().showMessage(
-                    f"Changes to {Path(self.current_file_path).name} discarded."
+                    f"Changes to {_source_display_name(self.parent.controller, self.current_file_path)} discarded."
                 )
                 self.logger.info(
                     f"Changes to {self.current_file_path} successfully discarded."
@@ -123,7 +122,9 @@ class EditorManager(QObject):
         if not self.has_unsaved_changes():
             return True
         name = (
-            Path(self.current_file_path).name if self.current_file_path else "this file"
+            _source_display_name(self.parent.controller, self.current_file_path)
+            if self.current_file_path
+            else "this file"
         )
         reply = QMessageBox.question(
             self.parent,
@@ -234,7 +235,7 @@ class EditorManager(QObject):
     def _refresh_saved_hex(self, file_path: str) -> None:
         """Read committed bytes without leaving an obsolete preview on failure."""
         controller = self.parent.controller
-        filename = Path(file_path).name
+        filename = _source_display_name(controller, file_path)
         self.clear_hex_viewer_state()
 
         def read_saved():

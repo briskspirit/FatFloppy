@@ -37,6 +37,17 @@ def _active_filesystem(manager):
     return getattr(controller, "filesystem", None)
 
 
+def _source_display_name(controller, path: str) -> str:
+    """Keep filesystem operation addresses out of labels and host filenames."""
+    filesystem = getattr(controller, "filesystem", None)
+    formatter = getattr(filesystem, "display_name", None)
+    if formatter is not None:
+        name = formatter(path)
+        if isinstance(name, str):
+            return name
+    return Path(path).name
+
+
 def _unique_host_name(name: str, used: set[str]) -> str:
     """
     Uniquifies a host filename within a batch.
@@ -273,12 +284,15 @@ class FileManager(QObject):
             _node_source_path(self.parent.current_path, item.node)
             for item in selected_items
         ]
+        display_names = dict(
+            zip(paths_to_delete, (item.node.name for item in selected_items))
+        )
         self.logger.info(
             f"Attempting to delete {len(paths_to_delete)} item(s): {paths_to_delete}"
         )
 
         if len(paths_to_delete) == 1:
-            msg = f"Are you sure you want to delete '{paths_to_delete[0]}'?"
+            msg = f"Are you sure you want to delete '{display_names[paths_to_delete[0]]}'?"
         else:
             msg = f"Are you sure you want to delete {len(paths_to_delete)} items?"
 
@@ -306,7 +320,9 @@ class FileManager(QObject):
 
                 for idx, path in enumerate(paths_to_delete):
                     if progress_callback:
-                        progress_callback(idx, total, f"Deleting {Path(path).name}...")
+                        progress_callback(
+                            idx, total, f"Deleting {display_names[path]}..."
+                        )
 
                     try:
                         success = self.parent.controller.delete_item_recursive(path)
@@ -334,7 +350,9 @@ class FileManager(QObject):
                         f"Successfully deleted {len(paths_to_delete)} item(s)."
                     )
                 else:
-                    failed_msg = "Failed to delete:\n" + "\n".join(failed_paths)
+                    failed_msg = "Failed to delete:\n" + "\n".join(
+                        display_names[path] for path in failed_paths
+                    )
                     QMessageBox.warning(self.parent, "Deletion Failed", failed_msg)
                     self.operation_complete.emit(
                         f"Deleted {len(paths_to_delete) - len(failed_paths)} "
@@ -370,7 +388,9 @@ class FileManager(QObject):
                     f"Successfully deleted {len(paths_to_delete)} item(s)."
                 )
             else:
-                failed_msg = "Failed to delete:\n" + "\n".join(failed_paths)
+                failed_msg = "Failed to delete:\n" + "\n".join(
+                    display_names[path] for path in failed_paths
+                )
                 QMessageBox.warning(self.parent, "Deletion Failed", failed_msg)
                 self.operation_complete.emit(
                     f"Deleted {len(paths_to_delete) - len(failed_paths)} "
@@ -726,6 +746,8 @@ class FileManager(QObject):
             on_success: Callback to handle successful read (receives content bytes).
         """
 
+        filename = _source_display_name(self.parent.controller, path)
+
         def operation():
             return self.parent.controller.read_file(path)
 
@@ -734,12 +756,12 @@ class FileManager(QObject):
                 on_success(content)
             else:
                 QMessageBox.warning(
-                    self.parent, "Warning", f"Could not read file: {path}"
+                    self.parent, "Warning", f"Could not read file: {filename}"
                 )
 
         self.parent._run_threaded_operation(
             operation,
-            f"Reading {Path(path).name}",
+            f"Reading {filename}",
             on_success=success_handler,
             cancelable=False,
         )
@@ -764,6 +786,7 @@ class FileManager(QObject):
             True only after the write succeeds and its completion callback runs.
             False if the controller or background operation reports failure.
         """
+        filename = _source_display_name(self.parent.controller, file_path)
         is_physical = (
             self.parent.controller.driver
             and self.parent.controller.driver.driver_category == "physical"
@@ -780,7 +803,7 @@ class FileManager(QObject):
 
             def on_save_success(saved_text):
                 nonlocal saved
-                self.operation_complete.emit(f"Saved changes to {Path(file_path).name}")
+                self.operation_complete.emit(f"Saved changes to {filename}")
                 on_success(saved_text)
                 saved = True
 
@@ -794,7 +817,7 @@ class FileManager(QObject):
 
             self.parent._run_threaded_operation(
                 save_op,
-                f"Saving {Path(file_path).name}",
+                f"Saving {filename}",
                 on_success=on_save_success,
                 on_error=on_save_error,
                 cancelable=False,
@@ -802,7 +825,7 @@ class FileManager(QObject):
             return saved
         else:
             if self.parent.controller.save_file_to_image(file_path, content_bytes):
-                self.operation_complete.emit(f"Saved changes to {Path(file_path).name}")
+                self.operation_complete.emit(f"Saved changes to {filename}")
                 on_success(original_text)
                 self.logger.info(f"Successfully saved {file_path}")
                 return True
@@ -810,7 +833,7 @@ class FileManager(QObject):
                 QMessageBox.warning(
                     self.parent,
                     "Save Failed",
-                    f"Could not write changes to {file_path}",
+                    f"Could not write changes to {filename}",
                 )
                 self.logger.warning(f"Failed to write file data for {file_path}")
                 return False
@@ -833,7 +856,7 @@ class FileManager(QObject):
 
         self.parent._run_threaded_operation(
             operation,
-            f"Writing {Path(path).name}",
+            f"Writing {_source_display_name(self.parent.controller, path)}",
             on_success=on_success,
             cancelable=False,
         )
@@ -1049,7 +1072,7 @@ class FileManager(QObject):
             if file_data is not None:
                 Path(local_path).write_bytes(file_data)
                 self.operation_complete.emit(
-                    f"Extracted {Path(source_path).name} to {Path(local_path).name}"
+                    f"Extracted {_source_display_name(self.parent.controller, source_path)} to {Path(local_path).name}"
                 )
                 self.logger.info(f"Successfully extracted file {source_path}.")
             else:
@@ -1057,14 +1080,16 @@ class FileManager(QObject):
                 # the GUI only via a signal, never a direct QMessageBox (audit
                 # file_manager.py:731).
                 self.error_occurred.emit(
-                    "Warning", f"Failed to read file data for {source_path}"
+                    "Warning",
+                    f"Failed to read file data for {_source_display_name(self.parent.controller, source_path)}",
                 )
                 self.logger.warning(
                     f"Failed to read file data for extraction of {source_path}."
                 )
         except Exception as e:
             self.error_occurred.emit(
-                "Error", f"Failed to extract file {source_path}: {str(e)}"
+                "Error",
+                f"Failed to extract file {_source_display_name(self.parent.controller, source_path)}: {str(e)}",
             )
             self.logger.exception(f"Error extracting file {source_path}.")
 

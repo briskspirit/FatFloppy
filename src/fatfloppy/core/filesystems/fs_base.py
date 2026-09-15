@@ -146,6 +146,10 @@ class Filesystem(ABC):
         """
         return path
 
+    def display_name(self, path: str) -> str:
+        """Return a readable filename for an operation address."""
+        return path.rsplit("/", 1)[-1]
+
     @classmethod
     def get_format_definitions(cls) -> dict[str, "FormatProfile"]:
         """

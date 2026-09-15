@@ -16,6 +16,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from .managers.file_manager import _source_display_name
+
 logger = logging.getLogger(__name__)
 
 RESIZE_DEBOUNCE_MS = 100
@@ -137,6 +139,11 @@ class DiskMapView:
             set(selected_file_units) if selected_file_units else set()
         )
         self._selected_file_path = selected_file_path
+        self._selected_file_name = (
+            _source_display_name(controller, selected_file_path)
+            if selected_file_path
+            else None
+        )
 
         if self._selected_units and layout_info.get("legend"):
             layout_info["legend"].insert(0, ("Selected File", SELECTED_FILE_COLOR))
@@ -235,7 +242,7 @@ class DiskMapView:
                 and hasattr(self, "_selected_file_path")
                 and self._selected_file_path
             ):
-                filename = self._selected_file_path.split("/")[-1]
+                filename = self._selected_file_name
                 tooltip_parts.append(f"★ Selected File: {filename}")
 
         return "\n".join(tooltip_parts)

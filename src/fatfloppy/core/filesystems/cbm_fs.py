@@ -1146,10 +1146,10 @@ class CBMFilesystem(Filesystem):
                     raise NotADirectoryError(
                         f"{name} is a raw CBM partition, not a sub-directory"
                     )
-                return self._sub_fs(entry)._list_root()
+                return self._sub_fs(entry)._list_root(partition=entry)
         raise FileNotFoundError(f"No such directory: {path}")
 
-    def _list_root(self) -> list[FileInfo]:
+    def _list_root(self, partition: Optional[bytes] = None) -> list[FileInfo]:
         """Lists this filesystem's own directory (the disk root, or the
         partition's directory on a _sub_fs instance). Qualifying CBM
         sub-directory partitions list as directories; raw partitions stay
@@ -1164,6 +1164,7 @@ class CBMFilesystem(Filesystem):
                 info.size = 0
                 out.append(info)
                 continue
+            info.path = self._entry_address(entry, partition)
             base_type = FILE_TYPES[info.extra_data["ftype"]]
             if base_type in ("SEQ", "PRG", "USR", "REL"):
                 try:
@@ -1395,12 +1396,20 @@ class CBMFilesystem(Filesystem):
         if pieces[0] != "~CBM" or len(pieces) not in (2, 3):
             raise ValueError("Invalid CBM entry address")
         decoded = []
-        for piece in pieces[1:]:
+        for index, piece in enumerate(pieces[1:], start=1):
             try:
                 raw = bytes.fromhex(piece)
             except ValueError:
                 raise ValueError("Invalid CBM entry address") from None
-            if not 1 <= len(raw) <= 16 or raw.hex() != piece or raw.endswith(b"\xa0"):
+            # Preserve recovery access to pre-existing empty archive names.
+            # Only the leaf may be empty; creating/saving an empty name still
+            # fails the writer's ordinary filename validation.
+            minimum = 0 if index == len(pieces) - 1 else 1
+            if (
+                not minimum <= len(raw) <= 16
+                or raw.hex() != piece
+                or raw.endswith(b"\xa0")
+            ):
                 raise ValueError("Invalid CBM entry address")
             decoded.append(raw)
         return decoded
@@ -1423,6 +1432,10 @@ class CBMFilesystem(Filesystem):
                 raise
             return path
         return self._entry_address(entry, part)
+
+    def display_name(self, path: str) -> str:
+        exact = self._exact_components(path)
+        return petscii_to_unicode(exact[-1]) if exact else path.removeprefix("/")
 
     def _iter_side_sectors(self, t: int, s: int):
         """Yields every side-sector (and super side sector) T/S of a REL entry.
@@ -1801,7 +1814,7 @@ class CBMFilesystem(Filesystem):
             )
             if matches:
                 return t, s, k, entry
-        raise FileNotFoundError(f"No such file: {path}")
+        raise FileNotFoundError(f"No such file: {self.display_name(path)}")
 
     def read_file(self, path: str) -> bytes:
         part, inner = self._resolve(path)
