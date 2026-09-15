@@ -2,6 +2,7 @@ import copy
 import datetime
 import re
 import struct
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, ClassVar, Optional
 
@@ -777,7 +778,7 @@ class IMDImageDriver(DiskIODriver):
         start: int,
         end: int,
         props: tuple[str, int, int, int, int],
-        max_head_idx: int,
+        head: int,
         sector_translation_table: Optional[list[int]] = None,
     ) -> None:
         """
@@ -788,14 +789,14 @@ class IMDImageDriver(DiskIODriver):
             start: The starting cylinder for this format.
             end: The ending cylinder for this format.
             props: A tuple of (encoding, rate, spt, bps, mode).
-            max_head_idx: The maximum head index for this format range.
+            head: The head whose tracks this format describes.
             sector_translation_table: Optional sector translation table from IMD.
         """
         encoding, rate, spt, bps, _ = props
 
         if sector_translation_table:
             # The IMD numbering map records the physical (rotational) order of
-            # sector IDs. The logical-to-ID mapping every filesystem expects is
+            # sector IDs. Without an explicit filesystem profile, expose
             # ascending sector ID, so logical index n -> the n-th smallest ID.
             # Sorting here makes interleaved/skewed images read/write the correct
             # sectors (audit imd.py:587/822). For sequential images this is a
@@ -819,8 +820,8 @@ class IMDImageDriver(DiskIODriver):
         tf = TrackFormat(
             track_start=start,
             track_end=end,
-            head_start=0,
-            head_end=max_head_idx,
+            head_start=head,
+            head_end=head,
             sectors_per_track=spt,
             encoding=encoding,
             rate=rate,
@@ -834,14 +835,24 @@ class IMDImageDriver(DiskIODriver):
             cskew=None,
             hskew=None,
         )
+        # Combine identical cylinder ranges across adjacent heads, preserving
+        # the compact representation of ordinary symmetric disk geometries.
+        for existing in track_formats:
+            if (
+                existing.head_end + 1 == head
+                and replace(existing, head_start=head, head_end=head) == tf
+            ):
+                existing.head_end = head
+                return
         track_formats.append(tf)
 
     def _derive_physical_format(self, max_cyl_idx: int, max_head_idx: int) -> None:
         """
         Derives the PhysicalFormat from the parsed track data.
 
-        Groups contiguous tracks with identical properties into TrackFormat definitions.
-        Preserves the sector_num_map from the IMD as sector_translation_table.
+        Groups contiguous cylinders independently on every head. Only identical
+        ranges may share a TrackFormat across heads; missing tracks stay absent.
+        Rotational record order does not change the ascending logical ID map.
 
         Args:
             max_cyl_idx: The maximum cylinder index found in the image.
@@ -852,66 +863,52 @@ class IMDImageDriver(DiskIODriver):
             return
 
         track_formats: list[TrackFormat] = []
-        current_start_cyl = 0
-        prev_props = None
-        prev_sector_map = None
-
-        for cyl in range(max_cyl_idx + 1):
-            key = (cyl, 0)
-            track_info = self.tracks.get(key)
-
-            if not track_info:
+        for head in range(max_head_idx + 1):
+            current_start_cyl = 0
+            prev_props = None
+            prev_sector_map = None
+            # The final sentinel closes this head's last contiguous range.
+            for cyl in range(max_cyl_idx + 2):
+                track_info = self.tracks.get((cyl, head))
+                current_props = None
+                current_sector_map = None
+                if track_info:
+                    rate, encoding, _ = IMD_MODE_MAP.get(
+                        track_info.mode, (250, "MFM", "DD")
+                    )
+                    current_sector_map = sorted(track_info.sector_num_map)
+                    bps = (
+                        track_info.get_sector_size(current_sector_map[0])
+                        if track_info.sector_size_code == IMD_VARIABLE_SIZE_CODE
+                        and current_sector_map
+                        else track_info.sector_size
+                    )
+                    current_props = (
+                        encoding,
+                        rate,
+                        track_info.num_sectors,
+                        bps,
+                        track_info.mode,
+                    )
+                if (
+                    current_props == prev_props
+                    and current_sector_map == prev_sector_map
+                ):
+                    continue
                 if prev_props is not None:
                     self._add_track_format(
                         track_formats,
                         current_start_cyl,
                         cyl - 1,
                         prev_props,
-                        max_head_idx,
+                        head,
                         prev_sector_map,
                     )
-                current_start_cyl = cyl + 1
-                prev_props = None
-                prev_sector_map = None
-                continue
-
-            rate, encoding, _ = IMD_MODE_MAP.get(track_info.mode, (250, "MFM", "DD"))
-            spt = track_info.num_sectors
-            bps = (
-                track_info.get_sector_size(track_info.sector_num_map[0])
-                if track_info.sector_size_code == IMD_VARIABLE_SIZE_CODE
-                and track_info.sector_num_map
-                else track_info.sector_size
-            )
-
-            current_props = (encoding, rate, spt, bps, track_info.mode)
-            current_sector_map = track_info.sector_num_map
-
-            if prev_props is not None and (
-                current_props != prev_props or current_sector_map != prev_sector_map
-            ):
-                self._add_track_format(
-                    track_formats,
-                    current_start_cyl,
-                    cyl - 1,
-                    prev_props,
-                    max_head_idx,
-                    prev_sector_map,
-                )
                 current_start_cyl = cyl
+                prev_props = current_props
+                prev_sector_map = current_sector_map
 
-            prev_props = current_props
-            prev_sector_map = current_sector_map
-
-        if prev_props is not None:
-            self._add_track_format(
-                track_formats,
-                current_start_cyl,
-                max_cyl_idx,
-                prev_props,
-                max_head_idx,
-                prev_sector_map,
-            )
+        track_formats.sort(key=lambda tf: (tf.track_start, tf.head_start, tf.track_end))
 
         ref_ti = self.tracks.get((0, 0)) or self.tracks[min(self.tracks.keys())]
         ref_rate, ref_encoding, _ = IMD_MODE_MAP.get(ref_ti.mode, (500, "MFM", ""))
