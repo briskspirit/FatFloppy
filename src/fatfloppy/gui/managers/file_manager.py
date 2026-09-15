@@ -773,7 +773,8 @@ class FileManager(QObject):
             saved = False
 
             def save_op():
-                if not self.parent.controller.write_file(file_path, content_bytes):
+                path = self.parent.controller.filesystem.resolve_save_path(file_path)
+                if not self.parent.controller.write_file(path, content_bytes):
                     raise OSError("Write operation failed")
                 return original_text
 

@@ -138,6 +138,14 @@ class Filesystem(ABC):
         self.disk = disk
         self.config = config
 
+    def resolve_save_path(self, path: str) -> str:
+        """Resolve an existing file before interpreting creation-name syntax.
+
+        Most filesystems use the same path for both operations. Filesystems
+        with filename command syntax may return an exact entry address instead.
+        """
+        return path
+
     @classmethod
     def get_format_definitions(cls) -> dict[str, "FormatProfile"]:
         """

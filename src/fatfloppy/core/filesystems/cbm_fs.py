@@ -1355,6 +1355,16 @@ class CBMFilesystem(Filesystem):
         1581 disks but are not traversable here."""
         self._initialize()
         name = path.removeprefix("/")
+        exact = self._exact_components(path)
+        if exact is not None:
+            if len(exact) == 1:
+                return None, name
+            if self.layout.variant != "1581":
+                raise NotADirectoryError("This disk does not support partitions")
+            _t, _s, _k, entry = self._find_entry("/~CBM/" + exact[0].hex())
+            if entry[2] & 0x0F != 5 or not self._is_subdirectory(entry):
+                raise NotADirectoryError("The addressed entry is not a sub-directory")
+            return entry, "~CBM/" + exact[1].hex()
         if self.layout.variant == "1581" and "/" in name:
             comp0, _slash, rest = name.partition("/")
             entry = self._find_root_type5(comp0)
@@ -1369,6 +1379,50 @@ class CBMFilesystem(Filesystem):
                     )
                 return entry, rest
         return None, name
+
+    @staticmethod
+    def _exact_components(path: str) -> Optional[list[bytes]]:
+        """Decode an exact address, without accepting aliases or path syntax.
+
+        The uppercase '~C' introducer cannot occur in canonical PETSCII names:
+        byte escapes use lowercase hex and a literal tilde is shown as '~7e'.
+        Hex components preserve otherwise ambiguous slashes and type suffixes.
+        """
+        name = path.removeprefix("/")
+        if not name.startswith("~CBM"):
+            return None
+        pieces = name.split("/")
+        if pieces[0] != "~CBM" or len(pieces) not in (2, 3):
+            raise ValueError("Invalid CBM entry address")
+        decoded = []
+        for piece in pieces[1:]:
+            try:
+                raw = bytes.fromhex(piece)
+            except ValueError:
+                raise ValueError("Invalid CBM entry address") from None
+            if not 1 <= len(raw) <= 16 or raw.hex() != piece or raw.endswith(b"\xa0"):
+                raise ValueError("Invalid CBM entry address")
+            decoded.append(raw)
+        return decoded
+
+    @staticmethod
+    def _entry_address(entry: bytes, partition: Optional[bytes] = None) -> str:
+        entries = [partition, entry] if partition is not None else [entry]
+        return "/~CBM/" + "/".join(
+            item[5:0x15].rstrip(bytes([PETSCII_PAD])).hex() for item in entries
+        )
+
+    def resolve_save_path(self, path: str) -> str:
+        """Save an existing exact name before considering creation type suffixes."""
+        part, inner = self._resolve(path)
+        fs = self._sub_fs(part) if part is not None else self
+        try:
+            _t, _s, _k, entry = fs._find_entry("/" + inner)
+        except FileNotFoundError:
+            if self._exact_components(path) is not None:
+                raise
+            return path
+        return self._entry_address(entry, part)
 
     def _iter_side_sectors(self, t: int, s: int):
         """Yields every side-sector (and super side sector) T/S of a REL entry.
@@ -1671,17 +1725,18 @@ class CBMFilesystem(Filesystem):
         self._bam.flush()
         self.disk.flush()
 
-    def _scratch_existing(self, base: str) -> None:
+    def _scratch_existing(self, base: str, exact_path: Optional[str] = None) -> None:
         """Scratch-and-replace prelude: deletes an existing entry named
         `base`, refusing to clobber a CBM partition (real DOS refuses to
         overwrite a CBM type with a file)."""
+        path = exact_path if exact_path is not None else "/" + base
         try:
-            _t, _s, _k, entry = self._find_entry("/" + base)
+            _t, _s, _k, entry = self._find_entry(path)
         except FileNotFoundError:
             return
         if entry[2] & 0x0F == 5:
             raise ValueError("Cannot overwrite a partition with a file")
-        self.delete("/" + base)
+        self.delete(path)
 
     def _claim_dir_slot(self) -> tuple[int, int, int]:
         """Returns (track, sector, slot) of a free directory slot, reusing a
@@ -1731,12 +1786,20 @@ class CBMFilesystem(Filesystem):
         """
         self._initialize()
         name = path.removeprefix("/")  # names may legally start with '/'
+        exact = self._exact_components(path)
+        if exact is not None and len(exact) != 1:
+            raise ValueError("Expected an entry in the current directory")
         for t, s, k, entry in self._iter_entries():
             # Same visibility rule as _entry_to_fileinfo: scratched slots and
             # DEL placeholders (type nibble 0) are not addressable.
             if entry[2] == 0x00 or entry[2] & 0x0F == 0:
                 continue
-            if petscii_to_unicode(entry[5:0x15]) == name:
+            matches = (
+                entry[5:0x15].rstrip(bytes([PETSCII_PAD])) == exact[0]
+                if exact is not None
+                else petscii_to_unicode(entry[5:0x15]) == name
+            )
+            if matches:
                 return t, s, k, entry
         raise FileNotFoundError(f"No such file: {path}")
 
@@ -1784,8 +1847,14 @@ class CBMFilesystem(Filesystem):
         part, inner = self._resolve(path)
         if part is not None:
             return self._sub_fs(part).write_file("/" + inner, data)
-        base, ftype, reclen = self._split_type_suffix(inner)
-        raw_name = unicode_to_petscii(base)
+        exact = self._exact_components(path)
+        if exact is not None:
+            _t, _s, _k, entry = self._find_entry(path)
+            raw_name = entry[5:0x15].rstrip(bytes([PETSCII_PAD]))
+            base, ftype, reclen = petscii_to_unicode(raw_name), 2, 0
+        else:
+            base, ftype, reclen = self._split_type_suffix(inner)
+            raw_name = unicode_to_petscii(base)
         if not raw_name or len(raw_name) > 16:
             raise ValueError(f"Invalid CBM filename {base!r} (1-16 PETSCII chars)")
         if petscii_to_unicode(raw_name) != base:
@@ -1798,7 +1867,7 @@ class CBMFilesystem(Filesystem):
             )
         if ftype == 4:
             return self._write_rel_file(base, raw_name, data, reclen)
-        self._scratch_existing(base)
+        self._scratch_existing(base, path if exact is not None else None)
         chunks = [data[i : i + PAYLOAD] for i in range(0, len(data), PAYLOAD)] or [b""]
         chain = self._write_chain(chunks)
         try:

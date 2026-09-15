@@ -824,6 +824,7 @@ class DiskController:
         original_path = getattr(self.driver, "file_path", None)
         if not original_path:
             raise ValueError("The image driver has no destination path")
+        path = self.filesystem.resolve_save_path(path)
         # Follow a selected symlink without replacing the link itself; retain
         # the original spelling in the adopted driver and the window title.
         target = Path(original_path).resolve()
