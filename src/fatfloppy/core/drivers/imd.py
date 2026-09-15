@@ -1112,10 +1112,10 @@ class IMDImageDriver(DiskIODriver):
                 map_data = struct.unpack_from(
                     f"<{num_sectors}B", self.image_data, offset
                 )
-                track_info.sector_head_map = {
-                    num: val & IMD_HEAD_FLAG_HEAD_MASK
-                    for num, val in zip(track_info.sector_num_map, map_data)
-                }
+                # These are full logical ID bytes, not physical head flags.
+                track_info.sector_head_map = dict(
+                    zip(track_info.sector_num_map, map_data)
+                )
                 offset += num_sectors
 
             if track_info.sector_size_code == IMD_VARIABLE_SIZE_CODE:
