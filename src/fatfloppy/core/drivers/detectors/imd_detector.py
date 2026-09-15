@@ -1,6 +1,7 @@
 from typing import Any, Optional
 
-from ...filesystem_factory import create_filesystem
+from ...filesystem_factory import create_filesystem, get_filesystem_class_by_type
+from ...filesystems.cpm_fs import CPMDiskParameterBlock
 from ...format_detection import MetadataBasedDetector
 from ...physical_format import PhysicalFormat
 
@@ -24,9 +25,8 @@ class IMDFormatDetector(MetadataBasedDetector):
         """
         Detects the format of an IMD file.
 
-        First tries filesystem parsing with the derived geometry. If that fails,
-        attempts lenient geometry matching to find the best known format, then
-        re-validates with that format's config.
+        Checks boot-supported profiles with their complete layouts before trying
+        generic filesystem inference on the metadata-derived geometry.
 
         Returns:
             Tuple of (format_name, filesystem_config, physical_format).
@@ -37,6 +37,15 @@ class IMDFormatDetector(MetadataBasedDetector):
 
         physical_format = self.driver.physical_format
         self.disk.set_geometry(physical_format)
+
+        # IMD records physical IDs, not the filesystem's logical translation.
+        # A generic CP/M scan can find a plausible scalar skew even when a known
+        # layout changes translation between system and data tracks (MITS).
+        # Require boot evidence as well as a valid directory: a directory alone
+        # can look plausible under several different translations.
+        profiled = self._detect_with_profile(physical_format)
+        if profiled:
+            return profiled
 
         # Try parsing filesystem with detected geometry
         parsed_fs_config = self._parse_filesystem()
@@ -90,6 +99,101 @@ class IMDFormatDetector(MetadataBasedDetector):
             )
 
         return None, None, physical_format
+
+    def _detect_with_profile(
+        self, physical_format: PhysicalFormat
+    ) -> Optional[tuple[str, Any, PhysicalFormat]]:
+        """Validate boot-supported CP/M layouts before scalar-skew inference."""
+        best = None
+        best_rank = (-1, False)
+        try:
+            for name, profile in self.known_formats.items():
+                candidate = profile.physical_format
+                if (
+                    not candidate
+                    or not isinstance(profile.filesystem_config, CPMDiskParameterBlock)
+                    or not self._profile_layout_fits(candidate, physical_format)
+                ):
+                    continue
+                fs_class = get_filesystem_class_by_type(profile.get_filesystem_type())
+                if not fs_class:
+                    continue
+                try:
+                    self.disk.set_geometry(candidate)
+                    if not self._has_boot_translation(
+                        candidate, profile.filesystem_config
+                    ):
+                        continue
+                    fs = fs_class(self.disk, config=profile.filesystem_config)
+                    score = fs.get_validity_score()
+                    if score < fs.validity_threshold:
+                        continue
+                    exact_rate = all(
+                        candidate.get_track_format(c, h).rate
+                        == physical_format.get_track_format(c, h).rate
+                        for c in range(candidate.cylinders)
+                        for h in range(candidate.heads)
+                    )
+                    rank = (score, exact_rate)
+                    if rank > best_rank:
+                        best_rank = rank
+                        best = (name, profile.filesystem_config, candidate)
+                except Exception as exc:
+                    self.logger.debug(f"Profile {name} did not validate: {exc}")
+        finally:
+            self.disk.set_geometry(physical_format)
+        return best
+
+    def _has_boot_translation(
+        self, physical_format: PhysicalFormat, config: CPMDiskParameterBlock
+    ) -> bool:
+        """Recognize a BIOS translation table in the reserved system tracks.
+
+        A known CP/M profile is stronger evidence than generic inference only
+        when its nonsequential translation is also present in the boot code.
+        This recognizes the MITS BIOS XLATE without depending on its load
+        address, image filename, or the IMD records' rotational order.
+        """
+        table = physical_format.get_track_format(0, 0).sector_translation_table
+        if (
+            not table
+            or table == sorted(table)
+            or not 0 < config.off <= (physical_format.cylinders * physical_format.heads)
+        ):
+            return False
+        boot = bytearray()
+        for track in range(config.off):
+            cylinder, head = divmod(track, physical_format.heads)
+            for sector in range(physical_format.get_sectors_per_track(cylinder, head)):
+                boot.extend(self.disk.read_sector(cylinder, head, sector))
+        return bytes(table) in boot
+
+    @staticmethod
+    def _profile_layout_fits(
+        candidate: PhysicalFormat, detected: PhysicalFormat
+    ) -> bool:
+        """Compare every physical track, allowing different grouping and order."""
+        if (candidate.cylinders, candidate.heads) != (
+            detected.cylinders,
+            detected.heads,
+        ):
+            return False
+        try:
+            for cylinder in range(detected.cylinders):
+                for head in range(detected.heads):
+                    expected = candidate.get_track_format(cylinder, head)
+                    actual = detected.get_track_format(cylinder, head)
+                    if (
+                        expected.sectors_per_track != actual.sectors_per_track
+                        or expected.bytes_per_sector != actual.bytes_per_sector
+                        or expected.encoding.upper() != actual.encoding.upper()
+                        or sorted(expected.sector_translation_table)
+                        != sorted(actual.sector_translation_table)
+                    ):
+                        return False
+        except ValueError:
+            return False
+        return True
 
     def _match_geometry_only(self, physical_format: PhysicalFormat) -> Optional[str]:
         """
