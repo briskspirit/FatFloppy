@@ -230,6 +230,17 @@ class TD0ImageDriver(DiskIODriver):
     # Sector I/O
     # ------------------------------------------------------------------
 
+    def get_recorded_sector_size(
+        self, cylinder: int, head: int, sector: int
+    ) -> Optional[int]:
+        if not self.physical_format:
+            return None
+        track = self.tracks.get((cylinder, head))
+        sector_id = self.physical_format.get_track_format(
+            cylinder, head
+        ).logical_to_physical_sector(sector)
+        return track.sector_sizes.get(sector_id) if track else None
+
     def read_sector(self, cylinder: int, head: int, sector: int) -> bytes:
         """Reads a single sector.
 

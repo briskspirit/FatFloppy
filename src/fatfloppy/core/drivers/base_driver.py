@@ -170,6 +170,17 @@ class DiskIODriver(ABC):
         """
         raise NotImplementedError
 
+    def get_recorded_sector_size(
+        self, _cylinder: int, _head: int, _sector: int
+    ) -> Optional[int]:
+        """Return a metadata-declared length, or None to use track geometry.
+
+        Coordinates have the same meaning as read_sector, including its
+        logical sector index. Most media use the track-wide sector length;
+        metadata containers can override it for each captured sector.
+        """
+        return None
+
     @abstractmethod
     def set_physical_format(self, physical_format: PhysicalFormat) -> None:
         """

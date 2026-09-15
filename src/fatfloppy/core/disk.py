@@ -28,6 +28,22 @@ class Disk:
         self.driver: DiskIODriver = driver
         self.physical_format: Optional[PhysicalFormat] = None
 
+    def _sector_size(self, cylinder: int, head: int, sector: int) -> int:
+        """Use a recorded sector length when the container declares one."""
+        if not self.physical_format:
+            raise ValueError("Disk geometry not set")
+        physical_head = (
+            self.physical_format.get_physical_head(head)
+            if getattr(self.driver, "uses_physical_heads", False)
+            else head
+        )
+        recorded_size = self.driver.get_recorded_sector_size(
+            cylinder, physical_head, sector
+        )
+        if recorded_size is not None:
+            return recorded_size
+        return self.physical_format.get_bytes_per_sector(cylinder, head)
+
     def flush(self) -> None:
         """
         Flushes any buffered writes in the underlying driver to the disk medium.
@@ -66,8 +82,7 @@ class Disk:
         self.logger.debug(f"Reading sector C:{cylinder} H:{head} LS:{sector}")
 
         try:
-            track_format = self.physical_format.get_track_format(cylinder, head)
-            bytes_per_sector = track_format.bytes_per_sector
+            bytes_per_sector = self._sector_size(cylinder, head, sector)
 
             physical_head = (
                 self.physical_format.get_physical_head(head)
@@ -191,8 +206,7 @@ class Disk:
 
         self.physical_format.validate_chs(cylinder, head, sector)
 
-        track_format = self.physical_format.get_track_format(cylinder, head)
-        bytes_per_sector = track_format.bytes_per_sector
+        bytes_per_sector = self._sector_size(cylinder, head, sector)
 
         if len(data) != bytes_per_sector:
             raise ValueError(f"Data size {len(data)} != sector size {bytes_per_sector}")
@@ -225,8 +239,8 @@ class Disk:
             start_cylinder: The starting cylinder number.
             start_head: The starting head number.
             start_sector: The starting logical sector index (0-based).
-            data: The byte data to write. If the data length is not a multiple
-                of the sector size, it will be padded with zeros.
+            data: The byte data to write, split by each sector's recorded or
+                track-defined size. A short final sector is padded with zeros.
 
         Raises:
             ValueError: If the disk geometry has not been set.
@@ -244,7 +258,7 @@ class Disk:
         data_pos = 0
 
         while data_pos < len(data):
-            bytes_per_sector = self.physical_format.get_bytes_per_sector(cylinder, head)
+            bytes_per_sector = self._sector_size(cylinder, head, sector)
 
             chunk = data[data_pos : data_pos + bytes_per_sector]
             if len(chunk) < bytes_per_sector:
