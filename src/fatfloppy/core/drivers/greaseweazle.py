@@ -568,7 +568,10 @@ class GreaseweazleDriver(DiskIODriver):
             sector: The 0-based logical sector index.
 
         Returns:
-            The sector data as a bytes object. Returns a zero-filled buffer on failure.
+            The recovered sector data as a bytes object.
+
+        Raises:
+            IOError: If the sector could not be recovered.
         """
         self.logger.debug(f"Reading sector C:{cylinder} H:{head} LS:{sector}")
         self.initialize()
@@ -587,12 +590,11 @@ class GreaseweazleDriver(DiskIODriver):
             self.logger.debug(f"Sector {sector_key} found in cache")
             return self.sector_cache[sector_key]
 
-        if track_id not in self.track_data:
+        if physical_id not in self.track_data.get(track_id, {}):
             try:
                 self._read_track(cylinder, head)
             except Exception as e:
-                self.logger.error(f"Failed to read track C:{cylinder} H:{head}: {e}")
-                self.track_data[track_id] = {}
+                raise OSError(f"Failed to read sector {sector_key}") from e
 
         if track_id in self.track_data and physical_id in self.track_data[track_id]:
             data = self.track_data[track_id][physical_id]
@@ -600,15 +602,7 @@ class GreaseweazleDriver(DiskIODriver):
             self.logger.debug(f"Sector {sector_key} cached")
             return data
 
-        bytes_per_sector = (
-            self.physical_format.get_bytes_per_sector(cylinder, head)
-            if self.physical_format
-            else DEFAULT_BPS
-        )
-        self.logger.warning(
-            f"Returning default zero-filled data for unreadable sector {sector_key}"
-        )
-        return b"\x00" * bytes_per_sector
+        raise OSError(f"Unreadable sector {sector_key} (physical ID {physical_id})")
 
     def set_physical_format(self, physical_format: PhysicalFormat) -> None:
         """
@@ -883,6 +877,7 @@ class GreaseweazleDriver(DiskIODriver):
                 return None
 
         args = types.SimpleNamespace(
+            format=format_name,
             revs=DEFAULT_REVS,
             raw=False,
             fmt_cls=fmt_cls,
@@ -893,6 +888,7 @@ class GreaseweazleDriver(DiskIODriver):
             adjust_speed=None,
             fake_index=None,
             hard_sectors=False,
+            gen_tg43=False,
             drive=self.drive_obj,
             ticks=0,
             drive_ticks_per_rev=self.drive_ticks_per_rev,

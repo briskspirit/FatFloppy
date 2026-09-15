@@ -411,13 +411,11 @@ def test_physical_read_sector_success(
 def test_physical_read_sector_not_found(
     mocked_controller: tuple[DiskController, dict[str, MagicMock]],
 ) -> None:
-    """Tests reading a sector that is not found on the track, expecting zeroed data."""
+    """An unreadable sector must not masquerade as successful zero-filled data."""
     controller, mocks_bundle = mocked_controller
     mock_read_with_retry = mocks_bundle["mock_read_with_retry"]
     test_format = FMT_144
     open_disk_for_rw_tests(controller, mocks_bundle, test_format=test_format)
-    bps = test_format.physical_format.bytes_per_sector
-
     mock_dat_empty = MagicMock()
     mock_dat_empty.sectors = []
     mock_dat_empty.track = MagicMock()
@@ -425,9 +423,8 @@ def test_physical_read_sector_not_found(
     mock_dat_empty.track.clock = 1.0 / (500 * 2000)
     mock_read_with_retry.return_value = (create_mock_flux(), mock_dat_empty)
 
-    data = controller.disk.read_sector(0, 0, 1)
-
-    assert data == b"\x00" * bps
+    with pytest.raises(OSError):
+        controller.disk.read_sector(0, 0, 1)
 
 
 def test_physical_write_sector_and_flush_success(
@@ -617,7 +614,9 @@ def test_cache_invalidation(
         final_read_call_count += 1
         fmt_name_attempted = fmt_tuple[0]
         if fmt_name_attempted == "custom":
-            return {1: bytes(final_read_data.sectors[0].dam.data)}
+            data = {s.idam.r: bytes(s.dam.data) for s in final_read_data.sectors}
+            controller.driver.track_data[(_cyl, _head)] = data
+            return data
         pytest.fail(f"Unexpected format '{fmt_name_attempted}' tried during final read")
         return None
 
@@ -626,7 +625,9 @@ def test_cache_invalidation(
         "_read_track_with_format",
         side_effect=final_read_mock_wrapper,
     ) as mock_final_read:
-        controller.disk.read_sector(0, 0, 1)
+        assert controller.disk.read_sector(0, 0, 1) == bytes(
+            final_read_data.sectors[1].dam.data
+        )
 
         mock_final_read.assert_called_once_with(0, 0, ("custom", None))
         assert final_read_call_count == 1
