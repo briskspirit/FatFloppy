@@ -657,6 +657,13 @@ class FileBrowserApp(QMainWindow):
             curr = curr.parent
         return "/" + "/".join(path_parts) if path_parts else "/"
 
+    @pyqtSlot(str, str)
+    def _show_operation_error(self, title: str, message: str) -> None:
+        """Keep a failed transfer visible after the details dialog is dismissed."""
+        summary = message.partition("\n")[0]
+        self.statusBar().showMessage(f"{title} — {summary}")
+        QMessageBox.critical(self, title, message)
+
     def _connect_manager_signals(self) -> None:
         """Connects manager signals to UI updates."""
         self.disk_manager.disk_opened.connect(self._on_disk_opened)
@@ -664,26 +671,20 @@ class FileBrowserApp(QMainWindow):
         self.disk_manager.status_message.connect(
             lambda msg: self.statusBar().showMessage(msg)
         )
-        self.disk_manager.error_occurred.connect(
-            lambda title, msg: QMessageBox.critical(self, title, msg)
-        )
+        self.disk_manager.error_occurred.connect(self._show_operation_error)
         self.disk_manager.map_update_needed.connect(self.draw_disk_map)
 
         self.file_manager.operation_complete.connect(
             lambda msg: self.statusBar().showMessage(msg)
         )
         self.file_manager.refresh_needed.connect(self.refresh_filesystem_ui)
-        self.file_manager.error_occurred.connect(
-            lambda title, msg: QMessageBox.critical(self, title, msg)
-        )
+        self.file_manager.error_occurred.connect(self._show_operation_error)
 
         self.editor_manager.modified_changed.connect(self.save_action.setEnabled)
         self.editor_manager.modified_changed.connect(self.save_copy_action.setEnabled)
         self.save_copy_action.triggered.connect(self.editor_manager.save_copy)
         self.editor_manager.refresh_needed.connect(self.refresh_filesystem_ui)
-        self.editor_manager.error_occurred.connect(
-            lambda title, msg: QMessageBox.critical(self, title, msg)
-        )
+        self.editor_manager.error_occurred.connect(self._show_operation_error)
 
         self.settings_manager.recent_files_changed.connect(
             lambda: self.settings_manager.update_recent_files_menu(

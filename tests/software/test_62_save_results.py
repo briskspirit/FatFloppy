@@ -543,3 +543,14 @@ def test_image_batch_transfers_finish_on_gui_thread(
     ui_thread = QApplication.instance().thread()
     assert len(operations) == 2 and all(thread != ui_thread for thread in operations)
     assert finished == [ui_thread, ui_thread]
+
+
+def test_transfer_error_remains_visible_after_dialog(editor_window):
+    window, _, warnings = editor_window
+    window.file_manager.operation_complete.emit("Previous copy succeeded")
+    message = "1 copied, 0 partial, 0 skipped, 1 failed.\nBAD.TXT could not be read"
+    window.file_manager.error_occurred.emit("Extraction incomplete", message)
+    assert warnings[-1][-1] == message
+    assert window.statusBar().currentMessage() == (
+        "Extraction incomplete — 1 copied, 0 partial, 0 skipped, 1 failed."
+    )
