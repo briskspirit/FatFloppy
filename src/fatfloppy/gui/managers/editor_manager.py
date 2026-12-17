@@ -65,6 +65,7 @@ class EditorManager(QObject):
         self.text_editor_modified = False
         self.parent.save_button.setEnabled(False)
         self.parent.discard_button.setEnabled(False)
+        self.modified_changed.emit(False)
         self.parent.text_viewer_dock.setWindowTitle("Text Viewer")
         self.logger.debug("Text viewer state cleared.")
 
@@ -528,6 +529,7 @@ class EditorManager(QObject):
             else:
                 self.original_text_content = displayed_text
                 self.parent.text_viewer_dock.setWindowTitle(f"Text Editor - {filename}")
+            self.modified_changed.emit(False)
             self._original_bytes = content_bytes
             self.current_file_path = file_path
             self.text_editor_modified = False

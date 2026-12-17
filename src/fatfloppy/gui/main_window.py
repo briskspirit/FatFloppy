@@ -19,7 +19,9 @@ from PyQt6.QtGui import (
     QFont,
     QFontDatabase,
     QIcon,
+    QKeySequence,
     QPalette,
+    QShortcut,
 )
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -675,6 +677,7 @@ class FileBrowserApp(QMainWindow):
             lambda title, msg: QMessageBox.critical(self, title, msg)
         )
 
+        self.editor_manager.modified_changed.connect(self.save_action.setEnabled)
         self.editor_manager.refresh_needed.connect(self.refresh_filesystem_ui)
         self.editor_manager.error_occurred.connect(
             lambda title, msg: QMessageBox.critical(self, title, msg)
@@ -801,6 +804,15 @@ class FileBrowserApp(QMainWindow):
         self._create_hex_viewer_dock()
         self.logger.debug("Docks created.")
 
+    def _activate_current_entry(self) -> None:
+        item = self.file_list.currentItem()
+        if item and item.isSelected():
+            self._on_file_double_clicked(item, 0)
+
+    def _go_to_parent(self) -> None:
+        if self.current_path != "/":
+            self._navigate_to_path(posixpath.dirname(self.current_path) or "/")
+
     def _create_file_list_dock(self) -> None:
         """Creates file list dock."""
         self.file_list_dock = QDockWidget("Files", self)
@@ -810,6 +822,15 @@ class FileBrowserApp(QMainWindow):
         self.file_list.itemDoubleClicked.connect(self._on_file_double_clicked)
         self.file_list.setHeaderLabels(["Name", "Size", "Date/Time", "Attr"])
         self.file_list.setRootIsDecorated(False)
+        for key, handler in (
+            ("Return", self._activate_current_entry),
+            ("F3", self.view_file_content),
+            ("Alt+Up", self._go_to_parent),
+            ("Backspace", self._go_to_parent),
+        ):
+            shortcut = QShortcut(QKeySequence(key), self.file_list)
+            shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+            shortcut.activated.connect(handler)
         for column, label in enumerate(("Size", "Date/Time", "Attributes"), start=1):
             action = self.columns_menu.addAction(label)
             action.setCheckable(True)
@@ -865,7 +886,13 @@ class FileBrowserApp(QMainWindow):
         open_image_action = QAction("Open Disk Image File", self)
         open_image_action.setToolTip("Open a disk image file (.ima, .img, .imd)")
         open_image_action.triggered.connect(self.open_disk_image_file)
+        open_image_action.setShortcut(QKeySequence.StandardKey.Open)
         file_menu.addAction(open_image_action)
+        save_action = file_menu.addAction("Save File Changes")
+        save_action.setShortcut(QKeySequence.StandardKey.Save)
+        save_action.triggered.connect(self.save_file)
+        save_action.setEnabled(False)
+        self.save_action = save_action
 
         self.recent_files_menu = QMenu("Recent Files", self)
         file_menu.addMenu(self.recent_files_menu)
@@ -875,6 +902,7 @@ class FileBrowserApp(QMainWindow):
             "Save current disk image to a different format or location"
         )
         save_as_action.triggered.connect(self.save_as_disk_image)
+        save_as_action.setShortcut(QKeySequence.StandardKey.SaveAs)
         file_menu.addAction(save_as_action)
         self.save_as_action = save_as_action
         self.choose_profile_action = QAction("Reopen with profile…", self)

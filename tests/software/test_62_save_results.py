@@ -347,3 +347,31 @@ def test_disk_map_has_contrasting_text_in_both_themes(editor_window, dark):
     ink = window.palette().color(QPalette.ColorRole.WindowText).lightness()
     background = window.disk_map_view.palette().base().color().lightness()
     assert abs(ink - background) > 125
+
+
+def test_keyboard_navigation_and_save_follow_the_active_editor(editor_window):
+    from PyQt6.QtGui import QKeySequence
+    from PyQt6.QtTest import QTest
+
+    w, _path, _warnings = editor_window
+    assert w.controller.create_directory("/SUB")
+    w.refresh_filesystem_ui()
+    w.show()
+    w.file_list.setFocus()
+    QApplication.processEvents()
+
+    def enter(name):
+        row = w.file_list.findItems(name, QtCore.Qt.MatchFlag.MatchExactly)[0]
+        w.file_list.setCurrentItem(row)
+        QTest.keyClick(w.file_list, QtCore.Qt.Key.Key_Return)
+
+    enter("SUB")
+    assert w.current_path == "/SUB"
+    QTest.keyClick(w.file_list, QtCore.Qt.Key.Key_Backspace)
+    assert w.current_path == "/"
+    enter("NOTE.TXT")
+    edit(w)
+    assert w.save_action.isEnabled()
+    QTest.keySequence(w.text_viewer, QKeySequence(QKeySequence.StandardKey.Save))
+    assert not w.save_action.isEnabled()
+    assert w.controller.read_file("/NOTE.TXT") == b"valuable unsaved edit"
