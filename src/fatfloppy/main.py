@@ -18,6 +18,13 @@ logger: Logger = get_logger()
 
 def main() -> None:
     """Initializes and starts the FatFloppy application."""
+    if len(sys.argv) == 3 and sys.argv[1] == "--check-bundle":
+        from pathlib import Path
+
+        from fatfloppy.bundle_check import run_check
+
+        sys.exit(run_check(Path(sys.argv[2])))
+
     setup_logger()
     logger.info("Starting FatFloppy application")
     try:

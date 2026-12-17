@@ -38,6 +38,9 @@ jobs:
         run: |
           python -m PyInstaller packaging/windows/FatFloppy.spec
 
+      - name: Verify frozen plugins and reference image reads
+        run: python packaging/check_bundle.py dist/FatFloppy/FatFloppy.exe
+
       - name: Get version
         id: version
         run: |
@@ -143,6 +146,9 @@ jobs:
             packaging/macos/build_macos.sh
           fi
 
+      - name: Verify frozen plugins and reference image reads
+        run: ./${{ matrix.venv }}/bin/python packaging/check_bundle.py dist/FatFloppy.app/Contents/MacOS/FatFloppy
+
       - name: Upload DMG artifact
         uses: actions/upload-artifact@v4
         with:
@@ -205,6 +211,9 @@ jobs:
         run: |
           chmod +x packaging/linux/build_appimage.sh
           bash packaging/linux/build_appimage.sh
+
+      - name: Verify frozen plugins and reference image reads
+        run: python packaging/check_bundle.py dist/fatfloppy/fatfloppy
 
       - name: Upload AppImage artifact
         uses: actions/upload-artifact@v4
