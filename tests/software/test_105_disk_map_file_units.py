@@ -352,3 +352,53 @@ def test_selection_reuses_polygons_and_matches_complete_redraw(window, tmp_path)
     assert all("H:1 " in item.toolTip() for item in polygons().values())
     window.file_list.clearSelection()
     assert not _selected_lbas(window)
+
+
+def test_damage_and_selection_hatches_survive_highlight_changes(app):
+    del app
+    layout = layout_base()
+    layout["type_color_map"]["damaged"] = "#CC4444"
+    layout["legend"].append(("Damaged", "#CC4444"))
+    layout["get_sector_type"] = lambda lba: "damaged" if lba == 1 else "data"
+    geometry = PhysicalFormat(
+        1, 1, 300, False, 128, [TrackFormat(0, 0, 0, 0, 4, "FM", 250)]
+    )
+    controller = SimpleNamespace(
+        disk=object(),
+        physical_format=geometry,
+        filesystem=SimpleNamespace(get_disk_map_layout=lambda: layout),
+    )
+    parent = QWidget()
+    view = DiskMapView(parent)
+    rendered_sectors(view, controller, units=[0], path="/SELECTED")
+    items = {
+        int(item.toolTip().splitlines()[0].split()[-1]): item
+        for item in view.scene.items()
+        if item.toolTip().startswith("LBA:")
+    }
+
+    def hatch(lba):
+        image = items[lba].brush().texture().toImage()
+        return {
+            (x, y)
+            for x in range(image.width())
+            for y in range(image.height())
+            if image.pixelColor(x, y).name() == "#000000"
+        }
+
+    selected, damaged = hatch(0), hatch(1)
+    assert selected and selected < damaged
+    assert not hatch(2)
+    assert "Type: Damaged" in items[1].toolTip()
+
+    view._highlight_units({1}, "OTHER")
+    assert not hatch(0)
+    assert hatch(1) == damaged
+    assert "Selected File: OTHER" in items[1].toolTip()
+    assert "Type: Damaged" in items[1].toolTip()
+
+    view._highlight_units(set(), None)
+    assert hatch(1) == damaged
+    assert items[1].brush().color().name() == "#cc4444"
+    assert "Selected File" not in items[1].toolTip()
+    assert len(layout["legend"]) == 2

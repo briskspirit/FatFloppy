@@ -4,7 +4,16 @@ import math
 from typing import Any, Optional
 
 from PyQt6.QtCore import QPointF, Qt, QTimer
-from PyQt6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPolygonF, QResizeEvent
+from PyQt6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QPainter,
+    QPen,
+    QPixmap,
+    QPolygonF,
+    QResizeEvent,
+)
 from PyQt6.QtWidgets import (
     QGraphicsEllipseItem,
     QGraphicsLineItem,
@@ -94,6 +103,7 @@ class DiskMapView:
         self.view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._unit_items: dict[int, list[tuple[QGraphicsPolygonItem, QBrush, str]]] = {}
         self._selected_units: set[int] = set()
+        self._hatches: dict[tuple[str, bool], QBrush] = {}
         self._selection_legend = ()
         self._scene_key = None
 
@@ -178,6 +188,23 @@ class DiskMapView:
         )
         self._highlight_units(set(selected_file_units or ()), name)
 
+    def _hatched_brush(self, color: str, *, damaged: bool = False) -> QBrush:
+        """Use a single diagonal for selection and a crosshatch for damage."""
+        key = (color, damaged)
+        if key not in self._hatches:
+            tile = QPixmap(6, 6)
+            tile.fill(QColor(color))
+            painter = QPainter(tile)
+            painter.setPen(QColor("black"))
+            painter.drawLine(0, 5, 5, 0)
+            if damaged:
+                painter.drawLine(0, 0, 5, 5)
+            painter.end()
+            brush = QBrush(QColor(color))
+            brush.setTexture(tile)
+            self._hatches[key] = brush
+        return self._hatches[key]
+
     def _highlight_units(self, units: set[int], name: Optional[str]) -> None:
         """Update the old and new file's polygons without rebuilding the disk."""
         for unit in self._selected_units - units:
@@ -185,10 +212,15 @@ class DiskMapView:
                 polygon.setBrush(brush)
                 polygon.setToolTip(tooltip)
 
-        highlight = QBrush(QColor(SELECTED_FILE_COLOR))
+        highlight = self._hatched_brush(SELECTED_FILE_COLOR)
         for unit in units:
-            for polygon, _, tooltip in self._unit_items.get(unit, ()):
-                polygon.setBrush(highlight)
+            for polygon, brush, tooltip in self._unit_items.get(unit, ()):
+                damaged = brush.style() == Qt.BrushStyle.TexturePattern
+                polygon.setBrush(
+                    self._hatched_brush(SELECTED_FILE_COLOR, damaged=True)
+                    if damaged
+                    else highlight
+                )
                 polygon.setToolTip(
                     f"{tooltip}\n★ Selected File: {name}" if name else tooltip
                 )
@@ -239,10 +271,12 @@ class DiskMapView:
         """Resolve the base appearance once, independently of the selection."""
         color = DEFAULT_COLOR
         description = "Unknown"
+        damaged = False
         get_type = layout_info.get("get_sector_type")
         if get_type:
             try:
                 sector_type = get_type(lba)
+                damaged = sector_type == "damaged"
                 color = layout_info.get("type_color_map", {}).get(
                     sector_type, DEFAULT_COLOR
                 )
@@ -255,6 +289,7 @@ class DiskMapView:
                     "Error getting sector type for LBA %d: %s", lba, exc
                 )
                 color = ERROR_COLOR
+                damaged = True
                 description = "Unavailable"
 
         unit = self._get_allocation_unit(lba, layout_info)
@@ -265,7 +300,12 @@ class DiskMapView:
         )
         if unit is not None:
             tooltip += f"\nUnit: {unit}"
-        return unit, QBrush(QColor(color)), tooltip
+        brush = (
+            self._hatched_brush(color, damaged=True)
+            if damaged
+            else QBrush(QColor(color))
+        )
+        return unit, brush, tooltip
 
     def _draw_legend(
         self, layout_info: dict[str, Any], font: QFont, color: QColor
@@ -291,7 +331,8 @@ class DiskMapView:
 
         # Keep the selection swatch separate from filesystem type lookup.
         # FAT1 and the selected file may share the same base color.
-        legend_items.append(("Selected File", SELECTED_FILE_COLOR))
+        legend_items.append(("★ Selected File", SELECTED_FILE_COLOR))
+        damage_color = layout_info.get("type_color_map", {}).get("damaged")
         for i, (label, color_hex) in enumerate(legend_items):
             rect_y = LEGEND_Y + i * LEGEND_VERTICAL_SPACING
             rect_item = QGraphicsPolygonItem(
@@ -306,7 +347,12 @@ class DiskMapView:
                     ]
                 )
             )
-            rect_item.setBrush(QBrush(QColor(color_hex)))
+            if i == len(legend_items) - 1:
+                rect_item.setBrush(self._hatched_brush(SELECTED_FILE_COLOR))
+            elif color_hex == damage_color:
+                rect_item.setBrush(self._hatched_brush(color_hex, damaged=True))
+            else:
+                rect_item.setBrush(QBrush(QColor(color_hex)))
             rect_item.setPen(QPen(Qt.GlobalColor.black, 0.5))
             self.scene.addItem(rect_item)
 
