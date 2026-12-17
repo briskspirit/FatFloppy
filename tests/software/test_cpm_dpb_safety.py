@@ -229,3 +229,76 @@ def test_extent_consistency_rechecked_after_scoring(
             fs.delete("/BIG.BIN")
     fs.disk.flush()
     assert path.read_bytes() == before
+
+
+def test_inferred_720k_requires_a_choice_before_mutation(tmp_path):
+    path = tmp_path / "ambiguous.img"
+    before = _raw_720(path)
+    controller = DiskController()
+    try:
+        assert controller.open_disk(str(path))
+        fs = controller.filesystem
+        choices = fs.inferred_layouts
+        assert len(choices) > 1
+        assert choices[0] == fs.dpb
+        assert (fs.dpb.bsh, fs.dpb.drm, fs.dpb.skew) == (4, 127, 1)
+        assert all(candidate.bsh == 4 for candidate in choices)
+        assert any(candidate.skew != 1 for candidate in choices)
+        assert controller.list_directory()[0]["size"] == 16384
+        assert controller.read_file("/BIG.BIN") == before[13312:29696]
+        with pytest.raises(OSError, match="(?i)ambiguous"):
+            controller.save_file_to_image("/NEW.BIN", b"X" * 2048)
+        with pytest.raises(OSError, match="(?i)ambiguous"):
+            fs.write_file("/BIG.BIN", b"X" * 2048)
+        with pytest.raises(OSError, match="(?i)ambiguous"):
+            fs.delete("/BIG.BIN")
+    finally:
+        controller.close_disk()
+    assert path.read_bytes() == before
+
+    selection = {"physical_format": _geometry(), "filesystem_config": choices[0]}
+    try:
+        assert controller.open_disk(str(path), format_info=selection)
+        assert not controller.filesystem.inferred_layouts
+        assert controller.save_file_to_image("/NEW.BIN", b"X" * 2048)
+    finally:
+        controller.close_disk()
+    after = path.read_bytes()
+    assert after[13312:29696] == before[13312:29696]
+    assert after[29696:31744] == b"X" * 2048
+
+
+def test_inferred_layouts_survive_detector_handoff(tmp_path):
+    path = tmp_path / "handoff.img"
+    before = _raw_720(path)
+    fs = _open(path, _geometry())
+    assert fs.get_validity_score() >= fs.validity_threshold
+    rebuilt = _open(path, _geometry(), fs.get_specific_config())
+    assert rebuilt.inferred_layouts == fs.inferred_layouts
+    with pytest.raises(OSError, match="Ambiguous"):
+        rebuilt.write_file("/NEW.BIN", b"X" * 2048)
+    assert path.read_bytes() == before
+
+
+def test_inference_collapses_identical_skew_permutations(tmp_path):
+    # One sector per track means all six skew values address identical bytes.
+    geometry = PhysicalFormat(
+        cylinders=100,
+        heads=1,
+        rpm=300,
+        heads_inverted=False,
+        bytes_per_sector=1024,
+        track_formats=[TrackFormat(0, 99, 0, 0, 1, "MFM", 250, 1, 1024)],
+    )
+    raw = bytearray(geometry.total_bytes)
+    raw[2048:3072] = b"\xe5" * 1024
+    raw[2048:2080] = b"\x00BIG     BIN" + bytes([0, 0, 0, 16, 1, 2]) + bytes(14)
+    raw[3072:5120] = b"A" * 2048
+    path = tmp_path / "unique.img"
+    path.write_bytes(raw)
+    fs = _open(path, geometry)
+    assert fs.get_validity_score() >= fs.validity_threshold
+    assert fs.inferred_layouts == (fs.dpb,)
+    assert fs.read_file("/BIG.BIN") == b"A" * 2048
+    fs.write_file("/NEW.BIN", b"N" * 128)
+    assert fs.read_file("/NEW.BIN") == b"N" * 128

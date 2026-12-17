@@ -2,7 +2,7 @@ import datetime
 import struct
 from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, ClassVar, Optional
 
 from ..disk import Disk
@@ -72,6 +72,11 @@ class CPMDiskParameterBlock:
     cks: int = 0
     off: int = 0
     skew: int = 1
+    # Detectors return a config and discard the scoring filesystem. Carry
+    # inference through that handoff, keeping each selectable candidate clean.
+    _inferred_layouts: tuple["CPMDiskParameterBlock", ...] = field(
+        default=(), compare=False, repr=False
+    )
 
     @property
     def block_size(self) -> int:
@@ -263,7 +268,12 @@ class CPMFilesystem(Filesystem):
         self._cached_directory: Optional[list[CPMDirectoryEntry]] = None
         self._cached_allocation_map: Optional[set[int]] = None
         self._cached_validity_score: Optional[int] = None
-        self._skew_table_cache: dict[int, list[int]] = {}
+        self._skew_table_cache: dict[tuple[int, int], list[int]] = {}
+        # Inferred layouts are ordered by inspection preference. Only a
+        # single mapping, or an explicit DPB, can authorize modification.
+        self.inferred_layouts = config._inferred_layouts if config else ()
+        if self.inferred_layouts:
+            self.dpb = replace(config, _inferred_layouts=())
 
         if self.disk and self.disk.physical_format:
             if self.dpb:
@@ -529,6 +539,7 @@ class CPMFilesystem(Filesystem):
                 f"Failed to re-initialize parameters with new DPB for format: {e}"
             ) from e
 
+        self.inferred_layouts = ()
         self.logger.info(f"Formatting disk with CP/M profile: {profile.name}")
 
         num_reserved_cpm_tracks = self.dpb.off
@@ -833,6 +844,8 @@ class CPMFilesystem(Filesystem):
         Returns:
             The CPMDiskParameterBlock object, or None if not initialized.
         """
+        if self.dpb and self.inferred_layouts:
+            return replace(self.dpb, _inferred_layouts=self.inferred_layouts)
         return self.dpb
 
     def get_validity_score(self) -> int:
@@ -845,7 +858,6 @@ class CPMFilesystem(Filesystem):
         if self._cached_validity_score is not None:
             return self._cached_validity_score
 
-        score = 0
         if not self.disk or not self.disk.physical_format:
             self.logger.debug("Score: 0 (No disk or physical format for validation.)")
             return 0
@@ -859,9 +871,15 @@ class CPMFilesystem(Filesystem):
                 return 0
             self.dpb = inferred
 
+        return self._score_layout()
+
+    def _score_layout(
+        self, probe_cache: Optional[dict[tuple[int, int, int], bytes]] = None
+    ) -> int:
+        """Score one DPB. Share physical sector reads only during one inference."""
         try:
             self._initialize_parameters()
-            score += 5
+            score = 5
 
             dir_logical_sectors = ((self.dpb.drm + 1) * 32) // CPM_SECTOR_SIZE
             current_cpm_track = self.dpb.off
@@ -871,9 +889,16 @@ class CPMFilesystem(Filesystem):
 
             for _ in range(dir_logical_sectors):
                 try:
-                    sector_data = self._read_logical_sector(
-                        current_cpm_track, logical_sector_idx
-                    )
+                    if probe_cache is None:
+                        sector_data = self._read_logical_sector(
+                            current_cpm_track, logical_sector_idx
+                        )
+                    else:
+                        sector_data = self._read_logical_sector(
+                            current_cpm_track,
+                            logical_sector_idx,
+                            probe_cache=probe_cache,
+                        )
                     all_dir_bytes.extend(sector_data)
 
                     logical_spt = self._get_logical_spt(current_cpm_track)
@@ -1075,6 +1100,15 @@ class CPMFilesystem(Filesystem):
             self.logger.info(
                 f"CP/M validation score: {final_score} ({valid_filenames_count} valid files)"
             )
+            if (
+                probe_cache is not None
+                and complete_directory
+                and final_score >= self.validity_threshold
+            ):
+                self._cached_directory = [
+                    self._parse_directory_entry(all_dir_bytes[i : i + 32])
+                    for i in range(0, len(all_dir_bytes), 32)
+                ]
             self._cached_validity_score = final_score
             return final_score
 
@@ -1091,7 +1125,7 @@ class CPMFilesystem(Filesystem):
         this tries plausible combinations of reserved tracks (off), block size
         (bsh), directory size (drm) and software sector skew, scores each with
         the normal CP/M validator (which rejects any garbage directory entry),
-        and keeps the best layout that also lists at least one real file with
+        and keeps every credible layout listing at least one real file with
         a plausible CP/M filename (_plausible_inferred_filename). Requiring a
         plausibly-named listed file prevents an all-deleted/empty region - or
         one printable-garbage slot in game data - on a non-CP/M disk from
@@ -1102,7 +1136,8 @@ class CPMFilesystem(Filesystem):
         tried first, so disks that need no skew behave exactly as before.
 
         Returns:
-            The inferred DPB, or None if the disk does not look like CP/M.
+            The preferred inspection DPB, or None if CP/M is implausible.
+            All credible mappings are exposed through inferred_layouts.
         """
         pf = self.disk.physical_format
         if pf.has_variable_bps or pf.bytes_per_sector % CPM_SECTOR_SIZE != 0:
@@ -1116,39 +1151,53 @@ class CPMFilesystem(Filesystem):
             )
             return None
 
-        best_score = 0
-        best_dpb: Optional[CPMDiskParameterBlock] = None
-        # off: reserved system tracks; bsh: block shift (1K/2K/4K/8K);
-        # drm: directory entries - 1 (64/128/256/32); skew: soft interleave
-        # (1 = none, tried first; 4 = Heath/Zenith H17).
+        # Distinct skew numbers may yield exactly the same permutation.
+        # Compare every track shape, including sectors outside the directory.
+        sector_counts = sorted({tf.sectors_per_track for tf in pf.track_formats})
+        skews = {}
+        for skew in (1, 4, 2, 3, 5, 6):
+            mapping = tuple(tuple(self._skew_table(n, skew)) for n in sector_counts)
+            skews.setdefault(mapping, skew)
+
+        # A shorter directory can hide later files, and a wrong skew can
+        # recover a perfect-looking directory but scramble the data. Rank
+        # for inspection, while retaining every credible mapping for review.
+        ranked = []
+        recovery = []
+        probe_cache = {}
         for off in (2, 1, 3, 0, 4):
-            for bsh in (3, 4, 5, 6):
+            for bsh in range(3, 8):
                 for drm in (63, 127, 255, 31):
-                    for skew in (1, 4, 2, 3, 5, 6):
+                    for skew in skews.values():
                         dpb = self.create_config_from_params(
                             {"off": off, "bsh": bsh, "drm": drm, "skew": skew}, pf
                         )
-                        if dpb is None or dpb.dsm < 1 or dpb.spt < 1:
+                        if dpb is None:
                             continue
                         probe = CPMFilesystem(self.disk, config=dpb)
+                        score = probe._score_layout(probe_cache)
+                        entries = probe._cached_directory
+                        if not entries:
+                            continue
+                        files = sum(
+                            self._plausible_inferred_filename(group[0].get_filename())
+                            for (user, _), group in probe._group_extents(
+                                entries
+                            ).items()
+                            if 0 <= user <= 15
+                        )
+                        if not files:
+                            continue
+                        candidate = ((score, files, drm), dpb)
                         try:
-                            s = probe.get_validity_score()
-                            files = (
-                                sum(
-                                    1
-                                    for f in probe.list_directory("/")
-                                    if self._plausible_inferred_filename(f.name)
-                                )
-                                if s >= self.validity_threshold
-                                else 0
-                            )
-                        except Exception:
-                            s, files = 0, 0
-                        if files >= 1 and s > best_score:
-                            best_score, best_dpb = s, dpb
-                            if best_score >= 95:
-                                return best_dpb
-        return best_dpb
+                            probe._validate_mutation_allocation(entries)
+                        except OSError:
+                            recovery.append(candidate)
+                        else:
+                            ranked.append(candidate)
+        layouts = sorted(ranked or recovery, key=lambda item: item[0], reverse=True)
+        self.inferred_layouts = tuple(dpb for _, dpb in layouts)
+        return self.inferred_layouts[0] if self.inferred_layouts else None
 
     def _image_is_pure_text(self) -> bool:
         """True if the image is a text file: every readable byte is ASCII
@@ -1757,6 +1806,8 @@ class CPMFilesystem(Filesystem):
         Callers supply a fresh complete directory. Read-only recovery remains
         lenient, but no mutation may turn ambiguous ownership into data loss.
         """
+        if len(self.inferred_layouts) > 1:
+            raise OSError("Ambiguous CP/M layout. Select a disk layout before editing.")
         try:
             self.dpb.validate(self.disk.physical_format)
         except ValueError as exc:
@@ -1946,10 +1997,11 @@ class CPMFilesystem(Filesystem):
         Returns:
             The logical -> physical sector translation table.
         """
-        table = self._skew_table_cache.get(num_sectors)
+        key = (num_sectors, skew)
+        table = self._skew_table_cache.get(key)
         if table is None:
             table = self._build_skew_table(num_sectors, skew)
-            self._skew_table_cache[num_sectors] = table
+            self._skew_table_cache[key] = table
         return table
 
     @staticmethod
@@ -2227,7 +2279,11 @@ class CPMFilesystem(Filesystem):
         return entries
 
     def _read_logical_sector(
-        self, cpm_track: int, logical_sector_on_track: int
+        self,
+        cpm_track: int,
+        logical_sector_on_track: int,
+        *,
+        probe_cache: Optional[dict[tuple[int, int, int], bytes]] = None,
     ) -> bytes:
         """
         Reads a single 128-byte logical sector from the disk.
@@ -2235,6 +2291,7 @@ class CPMFilesystem(Filesystem):
         Args:
             cpm_track: The CP/M track number.
             logical_sector_on_track: The logical sector number on the track.
+            probe_cache: Optional physical-sector cache scoped to one layout scan.
 
         Returns:
             The 128-byte sector data.
@@ -2253,9 +2310,13 @@ class CPMFilesystem(Filesystem):
         phys_cyl, phys_head, logical_sector_index, offset_in_sector = (
             self._map_logical_to_sector_location(cpm_track, logical_sector_on_track)
         )
-        phys_sector_data = self.disk.read_sector(
-            phys_cyl, phys_head, logical_sector_index
-        )
+        location = (phys_cyl, phys_head, logical_sector_index)
+        if probe_cache is None:
+            phys_sector_data = self.disk.read_sector(*location)
+        else:
+            if location not in probe_cache:
+                probe_cache[location] = self.disk.read_sector(*location)
+            phys_sector_data = probe_cache[location]
 
         return phys_sector_data[offset_in_sector : offset_in_sector + CPM_SECTOR_SIZE]
 
