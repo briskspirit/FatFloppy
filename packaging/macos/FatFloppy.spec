@@ -7,8 +7,6 @@ Uses onedir mode with proper code signing for macOS compatibility.
 import sys
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_submodules
-
 # Get project root (spec is in packaging/macos/, project root is ../..)
 project_root = Path(SPECPATH).parent.parent
 version_file = project_root / "src" / "fatfloppy" / "_version.py"
@@ -48,13 +46,11 @@ a = Analysis(
         'fatfloppy.core.filesystem_registry',
         'fatfloppy.core.detector_registry',
         'fatfloppy.core.format_detection',
-        # Dynamically-discovered plugins: collect every submodule so adding a new
-        # filesystem/driver/detector can never silently drop it from the frozen
-        # app (previously a hand-maintained list that drifted out of sync).
-        *collect_submodules('fatfloppy.core.filesystems'),
-        *collect_submodules('fatfloppy.core.drivers'),
     ],
-    hookspath=[str(Path(SPECPATH) / "hooks")],
+    hookspath=[
+        str(project_root / "packaging" / "hooks"),
+        str(Path(SPECPATH) / "hooks"),
+    ],
     hooksconfig={},
     runtime_hooks=[str(Path(SPECPATH) / "hooks" / "rthook_pyqt6.py")],
     excludes=[

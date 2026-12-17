@@ -39,30 +39,6 @@ a = Analysis(
         # FatFloppy core modules
         "fatfloppy.core",
         "fatfloppy.gui",
-        # Filesystem plugins (dynamically discovered)
-        "fatfloppy.core.filesystems.fat12_fs",
-        "fatfloppy.core.filesystems.cpm_fs",
-        "fatfloppy.core.filesystems.hdos_fs",
-        "fatfloppy.core.filesystems.fs_base",
-        # Filesystem format definitions
-        "fatfloppy.core.filesystems.formats",
-        "fatfloppy.core.filesystems.formats.fat12_formats",
-        "fatfloppy.core.filesystems.formats.cpm_formats",
-        "fatfloppy.core.filesystems.formats.hdos_formats",
-        # Driver plugins (dynamically discovered)
-        "fatfloppy.core.drivers.img",
-        "fatfloppy.core.drivers.imd",
-        "fatfloppy.core.drivers.h17",
-        "fatfloppy.core.drivers.mits_dsk",
-        "fatfloppy.core.drivers.greaseweazle",
-        "fatfloppy.core.drivers.base_driver",
-        # Detector plugins (dynamically discovered)
-        "fatfloppy.core.drivers.detectors",
-        "fatfloppy.core.drivers.detectors.img_detector",
-        "fatfloppy.core.drivers.detectors.imd_detector",
-        "fatfloppy.core.drivers.detectors.h17_detector",
-        "fatfloppy.core.drivers.detectors.mits_dsk_detector",
-        "fatfloppy.core.drivers.detectors.greaseweazle_detector",
         # Plugin discovery system
         "fatfloppy.core.plugin_scanner",
         "fatfloppy.core.driver_factory",
@@ -70,7 +46,10 @@ a = Analysis(
         "fatfloppy.core.detector_registry",
         "fatfloppy.core.format_detection",
     ],
-    hookspath=[str(Path(SPECPATH) / "hooks")],
+    hookspath=[
+        str(project_root / "packaging" / "hooks"),
+        str(Path(SPECPATH) / "hooks"),
+    ],
     hooksconfig={},
     runtime_hooks=[str(Path(SPECPATH) / "hooks" / "rthook_pyqt6.py")],
     excludes=[
