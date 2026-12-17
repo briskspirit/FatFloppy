@@ -193,6 +193,8 @@ def test_same_geometry_without_boot_translation_keeps_ascending_id_layout(tmp_pa
         "mits/lifeboat_cpm22_8inch.dsk",
         "mits/cpm22at11_mini_5inch.dsk",
         "CPM/disk17.imd",
+        "cpm_extra/cpm85_z100.imd",
+        "cpm_extra/kaypro2_cpm22.imd",
         "HDOS/HDOS_2-0_TEST.h17disk",
         "cpm_h17/cpm22_h17_disk_i.h17disk",
         "dec_rainbow/msdos205_rainbow_400k.imd",

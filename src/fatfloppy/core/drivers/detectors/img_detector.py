@@ -99,6 +99,30 @@ class IMGFormatDetector(FormatDetector):
             logger.info(f"Phase 2 succeeded: {result[0] or 'filesystem detected'}")
             return result
 
+        # Unlabelled 40-track CP/M images need an exact track size to
+        # interpret reserved tracks. A generic 1.44 MB fallback moves the
+        # data start and can put valid extents outside the host file.
+        size = len(self.driver.image_data)
+        for heads, sectors in ((1, 10), (2, 8)):
+            if size != 40 * heads * sectors * 512:
+                continue
+            pf = PhysicalFormat(
+                40,
+                heads,
+                300,
+                False,
+                512,
+                [
+                    TrackFormat(
+                        0, 39, 0, heads - 1, sectors, "MFM", 250, bytes_per_sector=512
+                    )
+                ],
+            )
+            self.disk.set_geometry(pf)
+            config = self._parse_filesystem()
+            if config is not None:
+                return None, config, pf
+
         logger.debug("Phase 3: Generic fallback")
         result = self._apply_generic_fallback(initial_format)
         logger.warning(f"Using fallback: {result[0] or 'generic geometry'}")
