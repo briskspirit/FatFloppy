@@ -446,51 +446,33 @@ class DiskManager(QObject):
                 self.logger.debug("Save As cancelled - user declined overwrite.")
                 return
 
-        volume_label = None
-        if self.parent.controller.filesystem:
-            try:
-                volume_label = self.parent.controller.filesystem.get_volume_label()
-                self.logger.debug(f"Current volume label: {volume_label}")
-            except Exception as e:
-                self.logger.warning(f"Could not get volume label: {e}")
+        controller = self.parent.controller
 
-        try:
-            self.status_message.emit(
-                f"Saving disk image as {target_driver_type}: "
-                f"{Path(target_path).name}..."
-            )
+        def export(progress_callback=None):
+            if progress_callback:
+                progress_callback(0, 0, "Copying and verifying disk contents…")
+            if not controller.export_disk(target_path, target_driver_type):
+                raise OSError("The disk could not be saved.")
+            return target_path
 
-            success = self.parent.controller.export_disk(
-                target_path=target_path,
-                target_disk_type=target_driver_type,
-                volume_label=volume_label,
-            )
+        def finish(path):
+            self.parent.editor_manager.clear_text_viewer_state()
+            self.parent.editor_manager.clear_hex_viewer_state()
+            self._finalize_disk_open(path, is_image=True)
+            self.status_message.emit(f"Saved as {Path(path).name}")
 
-            if success:
-                self.logger.info(f"Successfully saved disk image to: {target_path}")
-                self.status_message.emit(f"Saved as: {Path(target_path).name}")
-                QMessageBox.information(
-                    self.parent,
-                    "Success",
-                    f"Disk image successfully saved as:\n{target_path}",
-                )
-                self.parent.editor_manager.clear_text_viewer_state()
-                self.parent.editor_manager.clear_hex_viewer_state()
-                self.parent.settings_manager.add_to_recent_files(target_path)
-                self._finalize_disk_open(target_path, is_image=True)
-            else:
-                self.error_occurred.emit(
-                    "Error",
-                    "Failed to save disk image. Check logs for details.",
-                )
-                self.logger.error(f"Failed to save disk image to: {target_path}")
+        def failed(error):
+            message = f"Could not save {Path(target_path).name}.\n{error}"
+            self.status_message.emit(message.splitlines()[0])
+            self.error_occurred.emit("Save As failed", message)
 
-        except Exception as e:
-            self.error_occurred.emit(
-                "Error",
-                f"An error occurred while saving disk image:\n{str(e)}",
-            )
-            self.logger.exception("Error during Save As operation.")
+        self.parent._run_threaded_operation(
+            export,
+            f"Saving {Path(target_path).name}",
+            on_success=finish,
+            on_error=failed,
+            cancelable=False,
+        )
 
     def toggle_head(self) -> None:
         """

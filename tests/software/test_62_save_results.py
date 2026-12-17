@@ -375,3 +375,43 @@ def test_keyboard_navigation_and_save_follow_the_active_editor(editor_window):
     QTest.keySequence(w.text_viewer, QKeySequence(QKeySequence.StandardKey.Save))
     assert not w.save_action.isEnabled()
     assert w.controller.read_file("/NOTE.TXT") == b"valuable unsaved edit"
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_save_as_verifies_in_worker_and_finishes_on_gui_thread(
+    editor_window, monkeypatch, fail
+):
+    from unittest.mock import MagicMock
+
+    w, source, warnings = editor_window
+    dest = source.with_suffix(".imd")
+    dialog = MagicMock()
+    dialog.exec.return_value = True
+    dialog.get_selection.return_value = (str(dest), "IMD")
+    monkeypatch.setattr(
+        "fatfloppy.gui.managers.disk_manager.SaveAsDialog", lambda *_: dialog
+    )
+    threads = []
+    original = w.controller.export_disk
+
+    def convert(*args, **kwargs):
+        threads.append(QThread.currentThread())
+        if fail:
+            raise OSError("verification failed")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(w.controller, "export_disk", convert)
+    w.disk_manager.disk_opened.connect(
+        lambda _: threads.append(QThread.currentThread())
+    )
+    w.save_as_disk_image()
+    assert threads[0] != QApplication.instance().thread()
+    if fail:
+        assert not dest.exists() and warnings and len(threads) == 1
+        assert w.controller.driver.file_path == str(source)
+    else:
+        assert threads[1] == QApplication.instance().thread()
+        assert dest.name in w.media_label.text()
+        assert w.controller.driver.file_path == str(dest)
+        assert not warnings
+    assert w.controller.read_file("/NOTE.TXT") == b"original"
