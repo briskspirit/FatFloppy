@@ -769,13 +769,20 @@ class IMDImageDriver(DiskIODriver):
         """Only a byte-for-byte archive copy preserves all duplicate records."""
         self._require_unambiguous_records()
 
-    def _require_unambiguous_records(self) -> None:
+    @property
+    def write_block_reason(self) -> Optional[str]:
         """The keyed model cannot safely rebuild duplicate captured records."""
         if self._has_duplicate_records:
-            raise OSError(
+            return (
                 "Cannot modify or convert an IMD archive with duplicate sector or track "
                 "identities. Recovery reads and unchanged image copies remain available."
             )
+
+        return None
+
+    def _require_unambiguous_records(self) -> None:
+        if self.write_block_reason:
+            raise OSError(self.write_block_reason)
 
     def write_sector(self, cylinder: int, head: int, sector: int, data: bytes) -> None:
         """

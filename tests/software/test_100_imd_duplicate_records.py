@@ -92,13 +92,15 @@ def test_staged_file_save_refuses_ambiguous_archive_but_clean_copy_is_exact(
         assert controller.open_disk(str(source))
         state = (controller.driver, controller.disk, controller.filesystem)
         if duplicate:
-            with pytest.raises(OSError):
+            assert "duplicate" in controller.write_block_reason
+            with pytest.raises(PermissionError, match="duplicate"):
                 controller.save_file_to_image("KEEP.TXT", b"updated keep")
             assert (controller.driver, controller.disk, controller.filesystem) == state
             assert not controller.driver.dirty
             assert controller.read_file("KEEP.TXT") == b"stable keep"
             assert source.read_bytes() == original
         else:
+            assert controller.write_block_reason is None
             assert controller.save_file_to_image("KEEP.TXT", b"updated keep")
             assert decode_imd(source.read_bytes())[-1] == decode_imd(original)[-1]
             assert controller.read_file("KEEP.TXT") == b"updated keep"
