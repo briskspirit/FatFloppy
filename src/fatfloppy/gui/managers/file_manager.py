@@ -390,21 +390,35 @@ class FileManager(QObject):
             self.error_occurred.emit("Extraction stopped", str(exc))
             return
 
-        def extract(progress_callback=None):
-            return self._transfer(outputs, progress_callback)
+        runner = getattr(self.parent, "_run_threaded_operation", None)
+        physical = controller.driver and controller.driver.driver_category == "physical"
+        interactive = getattr(controller.filesystem, "supports_volume_attach", False)
+        # Apollo backup sets may prompt for another volume while reading.
+        if runner and (physical or (not single and not interactive)):
+            plan = tuple(outputs)
 
-        if controller.driver and controller.driver.driver_category == "physical":
-            self.parent._run_threaded_operation(
-                extract, f"Extracting {len(nodes)} item(s)", cancelable=False
+            def extract(progress_callback=None):
+                return Extraction(controller).run(plan, progress_callback)
+
+            runner(
+                extract,
+                f"Extracting {len(nodes)} item(s)",
+                on_success=lambda result: self._report_transfer(
+                    controller, plan, result
+                ),
+                cancelable=False,
             )
         else:
-            extract()
+            self._transfer(outputs)
 
     def _transfer(self, outputs, progress_callback=None):
         controller = self.parent.controller
         result = Extraction(controller, self._maybe_attach_volumes_for).run(
             outputs, progress_callback
         )
+        return self._report_transfer(controller, outputs, result)
+
+    def _report_transfer(self, controller, outputs, result):
         if result.errors or result.partial:
             self.error_occurred.emit("Extraction incomplete", result.summary())
             return False
@@ -517,12 +531,12 @@ class FileManager(QObject):
                 file_paths_with_names.append((str(source), new_name, directory))
                 reserved_names.add(new_name)
 
+        plan = tuple(file_paths_with_names)
+
         def transfer(progress_callback=None):
             failures = []
-            total = len(file_paths_with_names)
-            for index, (local_path, dest_name, directory) in enumerate(
-                file_paths_with_names
-            ):
+            total = len(plan)
+            for index, (local_path, dest_name, directory) in enumerate(plan):
                 if progress_callback:
                     progress_callback(index, total, f"Importing {dest_name}...")
                 try:
@@ -549,10 +563,12 @@ class FileManager(QObject):
                 )
             self.operation_complete.emit(status)
 
-        if controller.driver and controller.driver.driver_category == "physical":
-            self.parent._run_threaded_operation(
+        runner = getattr(self.parent, "_run_threaded_operation", None)
+        physical = controller.driver and controller.driver.driver_category == "physical"
+        if runner and plan and (physical or len(plan) > 1 or plan[0][2]):
+            runner(
                 transfer,
-                f"Importing {len(file_paths_with_names)} item(s)",
+                f"Importing {len(plan)} item(s)",
                 on_success=finish,
                 cancelable=False,
             )

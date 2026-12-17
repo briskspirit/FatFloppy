@@ -87,7 +87,7 @@ def test_batch_import_preserves_colliding_inputs(
         } == expected_payloads
         assert controller.read_file("/" + existing_name) == original_payload
         assert statuses == ["Imported 3 items to '/'"]
-        assert len(operations) == int(physical)
+        assert len(operations) == 1
     finally:
         controller.driver.driver_category = original_category
         controller.close_disk()

@@ -89,7 +89,7 @@ def test_directory_import_preserves_hierarchy_and_planned_top_level_names(
         created = [call.args[0] for call in controller.create_directory.call_args_list]
         assert len(created) == len(set(created)) == 6
         assert statuses[-1] == f"Imported 2 items to '{target}'"
-        assert len(operations) == int(physical)
+        assert len(operations) == 1
 
         # Verify the resulting structure survives a fresh image open.
         controller.driver.driver_category = original_category

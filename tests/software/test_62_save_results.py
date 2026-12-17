@@ -495,3 +495,51 @@ def test_rescue_pending_edits_after_another_session_saved(
         assert not warnings
     else:
         assert "open disk image" in warnings[-1][-1]
+
+
+def test_image_batch_transfers_finish_on_gui_thread(
+    editor_window, monkeypatch, tmp_path
+):
+    from PyQt6.QtWidgets import QFileDialog
+
+    from fatfloppy.gui.extraction import Extraction
+
+    window, _, warnings = editor_window
+    window.refresh_filesystem_ui()
+    folder = tmp_path / "DOCS"
+    folder.mkdir()
+    (folder / "FIRST.TXT").write_bytes(b"one")
+    (folder / "NEXT.TXT").write_bytes(b"two")
+    operations, finished = [], []
+    window.file_manager.operation_complete.connect(
+        lambda _msg: finished.append(QThread.currentThread())
+    )
+
+    def capture(original):
+        def run(*args, **kwargs):
+            operations.append(QThread.currentThread())
+            return original(*args, **kwargs)
+
+        return run
+
+    monkeypatch.setattr(
+        window.controller,
+        "import_directory",
+        capture(window.controller.import_directory),
+    )
+    monkeypatch.setattr(Extraction, "run", capture(Extraction.run))
+    window.file_manager.import_multiple_paths([str(folder)], "/")
+    destination = tmp_path / "out"
+    destination.mkdir()
+    monkeypatch.setattr(
+        QFileDialog, "getExistingDirectory", lambda *_args: str(destination)
+    )
+    window.file_list.selectAll()
+    window.extract_selected_items()
+    assert not warnings
+    assert (destination / "DOCS" / "FIRST.TXT").read_bytes() == b"one"
+    assert (destination / "DOCS" / "NEXT.TXT").read_bytes() == b"two"
+    assert (destination / "NOTE.TXT").read_bytes() == b"original"
+    ui_thread = QApplication.instance().thread()
+    assert len(operations) == 2 and all(thread != ui_thread for thread in operations)
+    assert finished == [ui_thread, ui_thread]
