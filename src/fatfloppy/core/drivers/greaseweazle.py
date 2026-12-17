@@ -103,15 +103,13 @@ def create_greaseweazle_diskdef(
             elif tf.encoding == ENCODING_FM:
                 format_name = FORMAT_IBM_FM
             else:
-                logger_instance.warning(
-                    f"Unsupported encoding '{tf.encoding}', defaulting to '{FORMAT_IBM_MFM}'"
-                )
-                format_name = FORMAT_IBM_MFM
+                raise ValueError(f"Unsupported encoding '{tf.encoding}'")
 
             track_def = ibm.IBMTrack_FixedDef(format_name)
             track_def.add_param("secs", str(tf.sectors_per_track))
             track_def.add_param("bps", str(tf.bytes_per_sector))
             track_def.add_param("rate", str(tf.rate))
+            track_def.add_param("rpm", str(physical_format.rpm))
             track_def.add_param("interleave", str(tf.interleave))
             track_def.add_param("id", str(tf.id_start))
             track_def.add_param("iam", "yes" if tf.iam_present else "no")
@@ -127,6 +125,18 @@ def create_greaseweazle_diskdef(
             if tf.hskew is not None:
                 track_def.add_param("hskew", str(tf.hskew))
 
+            # A gap that fits 18 sectors can overrun a 21-sector track.
+            # Greaseweazle otherwise increases the bit rate to squeeze it in.
+            layout = ibm.IBMTrack_Fixed.from_config(
+                track_def, tf.track_start, tf.head_start, warn_on_oversize=False
+            )
+            if layout.oversized and tf.gap3_bytes is not None:
+                track_def.add_param("gap3", "auto")
+                layout = ibm.IBMTrack_Fixed.from_config(
+                    track_def, tf.track_start, tf.head_start, warn_on_oversize=False
+                )
+            if layout.oversized:
+                raise ValueError("Track does not fit the specified RPM and bit rate")
             track_def.finalise()
 
             for c in range(tf.track_start, tf.track_end + 1):
