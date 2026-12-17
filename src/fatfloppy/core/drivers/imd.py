@@ -49,8 +49,10 @@ IMD_VARIABLE_SIZE_CODE = 0xFF
 IMD_DEFAULT_FILL_BYTE = 0xE5
 IMD_DEFAULT_BPS = 512
 IMD_FALLBACK_BPS = 128
-IMD_MODE_INVALID = -1
-IMD_SIZE_CODE_INVALID = -1
+IMD_MODE_CODES = {
+    (rate, encoding): code for code, (rate, encoding, _) in IMD_MODE_MAP.items()
+}
+IMD_SIZE_CODES = {size: code for code, size in IMD_SECTOR_SIZE_MAP.items()}
 
 IMD_HEAD_FLAG_CYLINDER_MAP = 0x80
 IMD_HEAD_FLAG_HEAD_MAP = 0x40
@@ -263,21 +265,29 @@ class IMDImageDriver(DiskIODriver):
 
     @classmethod
     def creation_extensions(cls, geometry: PhysicalFormat) -> list[str]:
-        modes = {(rate, encoding) for rate, encoding, _ in IMD_MODE_MAP.values()}
-        if (
-            geometry.cylinders <= 256
-            and geometry.heads <= 2
-            and all(
-                (tf.rate, tf.encoding) in modes
-                and tf.bytes_per_sector in IMD_SECTOR_SIZE_MAP.values()
-                and 1 <= tf.sectors_per_track <= 255
-                and all(0 <= n <= 255 for n in tf.sector_translation_table)
-                and len(set(tf.sector_translation_table)) == tf.sectors_per_track
-                for tf in geometry.track_formats
-            )
-        ):
-            return list(cls.driver_file_extensions)
-        return []
+        if not (1 <= geometry.cylinders <= 256 and 1 <= geometry.heads <= 2):
+            return []
+        missing = {
+            (c, h) for c in range(geometry.cylinders) for h in range(geometry.heads)
+        }
+        for tf in geometry.track_formats:
+            ids = tf.sector_translation_table
+            if (
+                (tf.rate, tf.encoding) not in IMD_MODE_CODES
+                or tf.bytes_per_sector not in IMD_SIZE_CODES
+                or not 1 <= tf.sectors_per_track <= 255
+                or not ids
+                or len(ids) != tf.sectors_per_track
+                or len(set(ids)) != len(ids)
+                or not all(0 <= n <= 255 for n in ids)
+            ):
+                return []
+            for c in range(tf.track_start, tf.track_end + 1):
+                for h in range(tf.head_start, tf.head_end + 1):
+                    if (c, h) not in missing:
+                        return []
+                    missing.remove((c, h))
+        return [] if missing else list(cls.driver_file_extensions)
 
     def _header_bytes(self) -> bytes:
         """Preserve spacing, timestamp and original encoding on sector edits."""
@@ -489,6 +499,8 @@ class IMDImageDriver(DiskIODriver):
         self.logger.info(f"Formatting IMD with profile: {profile.name}")
         if not profile.physical_format:
             raise ValueError("Physical format required for formatting")
+        if not self.creation_extensions(profile.physical_format):
+            raise ValueError("IMD cannot represent all tracks in this disk layout")
 
         self.physical_format = copy.deepcopy(profile.physical_format)
         self.tracks, self.image_data, self.modified_sector_data = {}, bytearray(), {}
@@ -503,29 +515,8 @@ class IMDImageDriver(DiskIODriver):
         for cyl in range(self.physical_format.cylinders):
             for head in range(self.physical_format.heads):
                 track_format = self.physical_format.get_track_format(cyl, head)
-                mode = next(
-                    (
-                        m
-                        for m, (r, e, _) in IMD_MODE_MAP.items()
-                        if r == track_format.rate and e == track_format.encoding
-                    ),
-                    IMD_MODE_INVALID,
-                )
-                size_code = next(
-                    (
-                        c
-                        for c, s in IMD_SECTOR_SIZE_MAP.items()
-                        if s == track_format.bytes_per_sector
-                    ),
-                    IMD_SIZE_CODE_INVALID,
-                )
-
-                if mode == IMD_MODE_INVALID or size_code == IMD_SIZE_CODE_INVALID:
-                    self.logger.error(
-                        f"Unsupported format for C:{cyl} H:{head}, skipping track."
-                    )
-                    continue
-
+                mode = IMD_MODE_CODES[track_format.rate, track_format.encoding]
+                size_code = IMD_SIZE_CODES[track_format.bytes_per_sector]
                 spt = track_format.sectors_per_track
                 sector_num_map = track_format.sector_translation_table
                 track_info = IMDTrackInfo(
