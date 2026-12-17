@@ -188,6 +188,7 @@ class IMDImageDriver(DiskIODriver):
         self.physical_format: Optional[PhysicalFormat] = None
         self.comment: str = ""
         self.imd_version: str = ""
+        self._original_header: Optional[tuple[str, str, bytes]] = None
         self.creation_date: Optional[datetime.datetime] = None
         self.tracks: dict[tuple[int, int], IMDTrackInfo] = {}
         self.image_data: bytearray = bytearray()
@@ -270,6 +271,17 @@ class IMDImageDriver(DiskIODriver):
         """
         return True
 
+    def _header_bytes(self) -> bytes:
+        """Preserve spacing, timestamp and original encoding on sector edits."""
+        if self._original_header:
+            version, comment, header = self._original_header
+            if (version, comment) == (self.imd_version, self.comment):
+                return header
+        text = f"{self.imd_version}: {self.comment}".encode("cp437")
+        if IMD_HEADER_TERMINATOR in text:
+            raise ValueError("IMD header cannot contain its terminator.")
+        return text + IMD_HEADER_TERMINATOR
+
     def flush(self) -> None:
         """
         Writes all modified data to the IMD file.
@@ -293,10 +305,7 @@ class IMDImageDriver(DiskIODriver):
             return
 
         self.logger.info(f"Flushing IMD to {self.file_path}")
-        new_data = bytearray(
-            f"{self.imd_version}: {self.comment}".encode("ascii", errors="ignore")
-            + IMD_HEADER_TERMINATOR
-        )
+        new_data = bytearray(self._header_bytes())
         new_tracks: dict[tuple[int, int], IMDTrackInfo] = {}
 
         for track_key in sorted(self.tracks.keys()):
@@ -481,10 +490,7 @@ class IMDImageDriver(DiskIODriver):
         self.file_loaded = False
         self.last_format_fill_byte = fill_byte
 
-        self.image_data.extend(
-            f"{self.imd_version}: {self.comment}".encode("ascii", errors="ignore")
-            + IMD_HEADER_TERMINATOR
-        )
+        self.image_data.extend(self._header_bytes())
 
         for cyl in range(self.physical_format.cylinders):
             for head in range(self.physical_format.heads):
@@ -1052,6 +1058,11 @@ class IMDImageDriver(DiskIODriver):
             self.comment = ""
 
         offset = header_end_pos + 1
+        self._original_header = (
+            self.imd_version,
+            self.comment,
+            bytes(self.image_data[:offset]),
+        )
         max_cyl, max_head, parsed_track_count = -1, -1, 0
 
         while offset < len(self.image_data):
