@@ -2,6 +2,7 @@ import contextlib
 import copy
 import logging
 import types
+from dataclasses import dataclass
 from typing import Any, ClassVar, Optional
 
 from ..drivers.base_driver import DiskIODriver
@@ -31,7 +32,6 @@ DEFAULT_BPS = 512
 DEFAULT_CYLINDERS = 80
 DEFAULT_HEADS = 2
 DEFAULT_RPM = 300
-DEFAULT_GAP3 = 84
 DEFAULT_INTERLEAVE = 1
 
 MAX_CYLINDERS_3_5 = 84
@@ -54,15 +54,107 @@ FORMAT_IBM_FM = "ibm.fm"
 FORMAT_IBM_SCAN = "ibm.scan"
 FORMAT_CUSTOM = "custom"
 
-IBM_MFM_MODE = "IBM MFM"
-MFM_CLOCK_DIVISOR = 2000
-FM_CLOCK_DIVISOR = 1000
 DEFAULT_RATE_MFM = 500
 
 RPM_MEASUREMENT_CYLINDER = 2
 
 
 logger = get_logger("GreaseweazleDriver")
+
+
+@dataclass(frozen=True)
+class ScannedLayout:
+    """Geometry observed before any fixed decoder can filter sectors."""
+
+    encoding: str
+    rate: int
+    rpm: int
+    id_start: int
+    count: int
+    size: int
+
+    @classmethod
+    def from_track(cls, track, cylinder: int, head: int) -> "ScannedLayout":
+        mode = str(track.mode)
+        if mode not in ("IBM FM", "IBM MFM") or not track.sectors:
+            raise OSError("No IBM sector layout found")
+        ids = set()
+        size = len(track.sectors[0].dam.data)
+        for sector in track.sectors:
+            address = sector.idam
+            if (
+                address.crc != 0
+                or (address.c, address.h) != (cylinder, head)
+                or not 0 <= address.n <= 6
+                or 128 << address.n != size
+                or len(sector.dam.data) != size
+                or sector.dam.mark not in (ibm.Mark.DAM, ibm.Mark.DDAM)
+                or address.r in ids
+            ):
+                raise OSError("Unexpected or damaged IBM sector address, mark or size")
+            ids.add(address.r)
+        first = min(ids)
+        if ids != set(range(first, first + len(ids))):
+            raise OSError("Noncontiguous IBM sector IDs")
+        # Both IBM encodings use Greaseweazle's half-bit clock.
+        return cls(
+            mode.removeprefix("IBM "),
+            round(0.0005 / track.clock),
+            round(60 / track.time_per_rev),
+            first,
+            len(ids),
+            size,
+        )
+
+    def matches(self, pf: PhysicalFormat, cylinder: int, head: int) -> bool:
+        tf = pf.get_track_format(cylinder, head)
+        return self == ScannedLayout(
+            tf.encoding,
+            tf.rate,
+            pf.rpm,
+            tf.id_start,
+            tf.sectors_per_track,
+            tf.bytes_per_sector,
+        )
+
+    def geometry(self, cylinders: int, heads: int) -> PhysicalFormat:
+        tf = TrackFormat(
+            0,
+            cylinders - 1,
+            0,
+            heads - 1,
+            self.count,
+            self.encoding,
+            self.rate,
+            bytes_per_sector=self.size,
+            id_start=self.id_start,
+        )
+        return PhysicalFormat(cylinders, heads, self.rpm, False, self.size, [tf])
+
+
+class _ScanDecoder:
+    """A fresh IBM scan independent of the selected profile and its sector IDs."""
+
+    def __init__(self, rpm: Optional[int]):
+        self.rpm = rpm
+
+    def decode_flux(self, cylinder, head, flux):
+        definition = ibm.IBMTrack_ScanDef(FORMAT_IBM_SCAN)
+        definition.rpm = self.rpm
+        scan = definition.mk_track(cylinder, head)
+        # The default scan omits the extended-density rate.
+        scan.RATES = [*scan.RATES, 1000]
+        scan.decode_flux(flux)
+        return scan
+
+
+def _recovered(sector) -> bool:
+    # Fixed codecs retain missing sectors as CRC-bad filler.
+    return (
+        getattr(sector, "crc", None) == 0
+        and getattr(sector.idam, "crc", None) == 0
+        and getattr(sector.dam, "crc", None) == 0
+    )
 
 
 def create_greaseweazle_diskdef(
@@ -197,6 +289,7 @@ class GreaseweazleDriver(DiskIODriver):
         self.drive_size: str = drive_size
         self.physical_format: Optional[PhysicalFormat] = None
         self.read_only = False
+        self.write_block_reason: Optional[str] = None
         self.verify_writes: bool = True
         self.uses_physical_heads: bool = True
 
@@ -210,8 +303,8 @@ class GreaseweazleDriver(DiskIODriver):
         self.drive_obj: Optional[Any] = None
         self.fmt_cls: Optional[codec.DiskDef] = None
         self.drive_ticks_per_rev: Optional[float] = None
+        self.measured_rpm: Optional[int] = None
         self.using_custom_diskdef: bool = False
-        self.scan_track_object: Optional[Any] = None
         self._probe_cache: Optional[dict[tuple, dict[int, bytes]]] = None
 
     def close(self) -> None:
@@ -303,6 +396,8 @@ class GreaseweazleDriver(DiskIODriver):
         """
         if self.dirty_tracks and self.read_only:
             raise PermissionError("Physical drive opened read-only")
+        if self.dirty_tracks and self.write_block_reason:
+            raise PermissionError(self.write_block_reason)
         if not self.initialized or not self.dirty_tracks:
             self.logger.debug("Nothing to flush: not initialized or no dirty tracks")
             return
@@ -460,6 +555,11 @@ class GreaseweazleDriver(DiskIODriver):
             def measure_rpm():
                 flux = self.usb.read_track(RPM_MEASUREMENT_CYLINDER)
                 self.drive_ticks_per_rev = flux.ticks_per_rev
+                rpm = self.usb.sample_freq * 60 / self.drive_ticks_per_rev
+                for nominal in (300, 360):
+                    if abs(rpm - nominal) <= nominal * 0.05:
+                        self.measured_rpm = nominal
+                        break
 
             util.with_drive_selected(measure_rpm, self.usb, self.drive_obj)
             self.logger.debug(f"RPM measured: ticks_per_rev={self.drive_ticks_per_rev}")
@@ -724,6 +824,8 @@ class GreaseweazleDriver(DiskIODriver):
         """
         if self.read_only:
             raise PermissionError("Physical drive opened read-only")
+        if self.write_block_reason:
+            raise PermissionError(self.write_block_reason)
         self.logger.debug(
             f"Writing sector C:{cylinder} H:{head} LS:{sector}, {len(data)} bytes"
         )
@@ -845,7 +947,6 @@ class GreaseweazleDriver(DiskIODriver):
         self.initialize()
         track_id = (cylinder, head)
         self.track_data[track_id] = {}
-        self.scan_track_object = None
         if self.fmt_cls and self.using_custom_diskdef:
             fmt = (FORMAT_CUSTOM, None)
         else:
@@ -885,34 +986,8 @@ class GreaseweazleDriver(DiskIODriver):
             cache[key] = result
         return bool(result)
 
-    def _read_track_with_format(
-        self, cylinder: int, head: int, format_tuple: tuple[str, Optional[int]]
-    ) -> Optional[dict[int, bytes]]:
-        """
-        Attempts to read a track using a single, specified Greaseweazle format.
-
-        Args:
-            cylinder: The cylinder number.
-            head: The head number.
-            format_tuple: A tuple of (format_name, rate) to use for the read attempt.
-
-        Returns:
-            A dictionary of {sector_number: sector_data} on success, otherwise None.
-        """
-        self.logger.debug(
-            f"Reading track C:{cylinder} H:{head} with format {format_tuple}"
-        )
-        format_name, _ = format_tuple
-        fmt_cls = self.fmt_cls if format_name == FORMAT_CUSTOM else None
-        if not fmt_cls:
-            try:
-                fmt_cls = codec.get_diskdef(format_name)
-            except Exception as e:
-                self.logger.error(
-                    f"Failed to get disk definition for {format_name}: {e}"
-                )
-                return None
-
+    def _decode_track(self, cylinder: int, head: int, format_name: str, fmt_cls):
+        self.initialize()
         args = types.SimpleNamespace(
             format=format_name,
             revs=DEFAULT_REVS,
@@ -930,116 +1005,67 @@ class GreaseweazleDriver(DiskIODriver):
             ticks=0,
             drive_ticks_per_rev=self.drive_ticks_per_rev,
         )
-        success = False
+        result = None
 
         def read_track_wrapper():
-            nonlocal success
-            try:
-                track_iter = util.TrackSet.TrackIter(args.tracks)
-                next(track_iter)
-                _, dat = read.read_with_retry(self.usb, args, track_iter)
-                if dat and (
-                    sectors := getattr(getattr(dat, "track", None), "sectors", None)
-                    or getattr(dat, "sectors", None)
-                ):
-                    self.scan_track_object = dat
-                    sector_data = {
-                        s.idam.r: bytes(s.dam.data)
-                        for s in sectors
-                        if hasattr(s, "idam")
-                        and hasattr(s, "dam")
-                        and hasattr(s.dam, "data")
-                        # Fixed codecs retain missing sectors as CRC-bad
-                        # placeholders containing filler. Only recovered bytes
-                        # may satisfy preservation or write verification.
-                        and getattr(s, "crc", None) == 0
-                        and getattr(s.idam, "crc", None) == 0
-                        and getattr(s.dam, "crc", None) == 0
-                    }
-                    if format_name == FORMAT_IBM_SCAN and len(sector_data) != len(
-                        sectors
-                    ):
-                        # An incomplete scan cannot establish safe geometry:
-                        # counting only recovered sectors would make a later
-                        # write erase the unread part of the track.
-                        self.logger.warning(
-                            "Incomplete track scan; geometry not adopted"
-                        )
-                        return
-                    if sector_data:
-                        self.logger.debug(f"Read sectors: {list(sector_data.keys())}")
-                        self.track_data[(cylinder, head)] = sector_data
-                        self.fmt_cls = fmt_cls
-                        if format_tuple[0] == FORMAT_IBM_SCAN:
-                            self._update_physical_format(dat, len(sector_data))
-                            self._create_and_set_custom_diskdef()
-                        success = True
-            except Exception as e:
-                self.logger.warning(f"Track read error with format {format_tuple}: {e}")
+            nonlocal result
+            track_iter = util.TrackSet.TrackIter(args.tracks)
+            next(track_iter)
+            _, result = read.read_with_retry(self.usb, args, track_iter)
 
         util.with_drive_selected(read_track_wrapper, self.usb, self.drive_obj)
-        if success:
-            self.logger.debug(f"Track C:{cylinder} H:{head} read successfully")
-            return self.track_data.get((cylinder, head))
+        return result
+
+    def scan_track(self, cylinder: int, head: int):
+        """Read fresh sector addresses, marks and payloads without adopting geometry."""
+        self.initialize()
+        decoded = self._decode_track(
+            cylinder, head, FORMAT_IBM_SCAN, _ScanDecoder(self.measured_rpm)
+        )
+        if decoded is None:
+            raise OSError("No track scan returned")
+        return decoded.track
+
+    def _read_track_with_format(
+        self, cylinder: int, head: int, format_tuple: tuple[str, Optional[int]]
+    ) -> Optional[dict[int, bytes]]:
+        """Recover sectors using the selected codec, keeping bad CRCs out of caches."""
+        format_name, _ = format_tuple
+        try:
+            if format_name == FORMAT_IBM_SCAN:
+                decoded = self._decode_track(
+                    cylinder, head, format_name, _ScanDecoder(self.measured_rpm)
+                )
+                track = decoded.track
+                ScannedLayout.from_track(track, cylinder, head)
+                if not all(_recovered(s) for s in track.sectors):
+                    return None
+                if not self.physical_format:
+                    self._update_physical_format(decoded, len(track.sectors))
+                    self._create_and_set_custom_diskdef()
+            else:
+                fmt_cls = (
+                    self.fmt_cls
+                    if format_name == FORMAT_CUSTOM
+                    else codec.get_diskdef(format_name)
+                )
+                track = self._decode_track(cylinder, head, format_name, fmt_cls)
+            data = {s.idam.r: bytes(s.dam.data) for s in track.sectors if _recovered(s)}
+            if data:
+                self.track_data[(cylinder, head)] = data
+                return data
+        except Exception as e:
+            self.logger.warning(f"Track read error with format {format_tuple}: {e}")
         return None
 
     def _update_physical_format(self, dat: Any, num_sectors: int) -> None:
-        """
-        Updates the driver's physical_format based on a successful 'ibm.scan'.
-
-        Only the track-level fields the scan actually measured (encoding, rate,
-        sector count) are updated; the overall disk geometry (cylinders, heads,
-        rpm, sector size) is preserved from the existing format or the drive-size
-        defaults so a single-track scan cannot inflate the geometry.
-
-        Args:
-            dat: The data object returned from a successful Greaseweazle read.
-            num_sectors: The number of sectors found on the track.
-        """
+        """Use a complete scan as a provisional layout for unconfigured reads."""
         if (
             not hasattr(dat, "track")
             or not hasattr(dat.track, "mode")
             or not hasattr(dat.track, "clock")
+            or len(dat.track.sectors) != num_sectors
         ):
-            self.logger.debug("Insufficient data to update physical format")
             return
-
-        mode = dat.track.mode
-        encoding = ENCODING_MFM if str(mode) == IBM_MFM_MODE else ENCODING_FM
-        rate = int(
-            1.0
-            / (
-                dat.track.clock
-                * (MFM_CLOCK_DIVISOR if encoding == ENCODING_MFM else FM_CLOCK_DIVISOR)
-            )
-        )
-        self.logger.debug(
-            f"Updating format: encoding={encoding}, rate={rate}, sectors={num_sectors}"
-        )
-
-        existing = self.physical_format
-        cylinders = existing.cylinders if existing else DEFAULT_CYLINDERS
-        heads = existing.heads if existing else DEFAULT_HEADS
-        rpm = existing.rpm if existing else DEFAULT_RPM
-        heads_inverted = existing.heads_inverted if existing else False
-        bytes_per_sector = existing.bytes_per_sector if existing else DEFAULT_BPS
-
-        track_format = TrackFormat(
-            track_start=0,
-            track_end=cylinders - 1,
-            head_start=0,
-            head_end=heads - 1,
-            sectors_per_track=num_sectors,
-            encoding=encoding,
-            rate=rate,
-            gap3_bytes=DEFAULT_GAP3,
-            interleave=DEFAULT_INTERLEAVE,
-        )
-        self.physical_format = PhysicalFormat(
-            cylinders=cylinders,
-            heads=heads,
-            rpm=rpm,
-            heads_inverted=heads_inverted,
-            bytes_per_sector=bytes_per_sector,
-            track_formats=[track_format],
-        )
+        layout = ScannedLayout.from_track(dat.track, dat.track.cyl, dat.track.head)
+        self.physical_format = layout.geometry(DEFAULT_CYLINDERS, DEFAULT_HEADS)
