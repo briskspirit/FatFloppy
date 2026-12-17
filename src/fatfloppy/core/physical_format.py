@@ -12,8 +12,10 @@ Classes:
 """
 
 import logging
+from bisect import bisect_right
 from dataclasses import dataclass, field
-from typing import Optional
+from functools import lru_cache
+from typing import NamedTuple, Optional
 
 
 @dataclass
@@ -148,6 +150,35 @@ class TrackFormat:
         return order
 
 
+class _TrackIndex(NamedTuple):
+    """Prefix sums in cylinder/head order, with a final end sentinel."""
+
+    sectors: tuple[int, ...]
+    offsets: tuple[int, ...]
+
+
+@lru_cache(maxsize=64)
+def _index_tracks(
+    cylinders: int,
+    heads: int,
+    ranges: tuple[tuple[int, int, int, int, int, int], ...],
+) -> _TrackIndex:
+    """Share immutable indexes between identical geometries, including IMG copies."""
+    sectors = [0]
+    offsets = [0]
+    for cylinder in range(cylinders):
+        for head in range(heads):
+            for c0, c1, h0, h1, count, size in ranges:
+                if c0 <= cylinder <= c1 and h0 <= head <= h1:
+                    sectors.append(sectors[-1] + count)
+                    offsets.append(offsets[-1] + count * size)
+                    break  # Same first-match rule as get_track_format().
+            else:
+                # Allow recovery reads up to the first gap in an incomplete disk.
+                return _TrackIndex(tuple(sectors), tuple(offsets))
+    return _TrackIndex(tuple(sectors), tuple(offsets))
+
+
 @dataclass
 class PhysicalFormat:
     """
@@ -205,44 +236,38 @@ class PhysicalFormat:
         first_bps = self.track_formats[0].bytes_per_sector
         return any(tf.bytes_per_sector != first_bps for tf in self.track_formats)
 
+    def _track_index(self, through: Optional[int] = None) -> _TrackIndex:
+        # Formats and their track descriptors are mutable. Key the cache by
+        # values that determine the track starts, including in-place changes.
+        # The current sector translation table is always read at lookup time.
+        ranges = tuple(
+            (
+                tf.track_start,
+                tf.track_end,
+                tf.head_start,
+                tf.head_end,
+                tf.sectors_per_track,
+                tf.bytes_per_sector,
+            )
+            for tf in self.track_formats
+        )
+        index = _index_tracks(self.cylinders, self.heads, ranges)
+        required = self.cylinders * self.heads if through is None else through + 1
+        covered = len(index.sectors) - 1
+        if covered < required:
+            cylinder, head = divmod(covered, self.heads)
+            raise ValueError(f"No TrackFormat for cylinder {cylinder}, head {head}")
+        return index
+
     @property
     def total_bytes(self) -> int:
-        """
-        Calculates the total storage capacity of the disk in bytes.
-
-        Handles both uniform and variable sector sizes.
-
-        Returns:
-            The total capacity in bytes.
-        """
-        if self.has_variable_bps:
-            total = 0
-            for c in range(self.cylinders):
-                for h in range(self.heads):
-                    track_format = self.get_track_format(c, h)
-                    total += (
-                        track_format.sectors_per_track * track_format.bytes_per_sector
-                    )
-            return total
-        # Uniform sector size: use the track formats' actual bps, which may
-        # differ from the disk-level default (audit physical_format.py:216).
-        if self.track_formats:
-            return self.total_sectors * self.track_formats[0].bytes_per_sector
-        return self.total_sectors * self.bytes_per_sector
+        """Return storage capacity using each track's actual sector size."""
+        return self._track_index().offsets[-1]
 
     @property
     def total_sectors(self) -> int:
-        """
-        Calculates the total number of sectors on the disk.
-
-        Returns:
-            The total sector count.
-        """
-        total = 0
-        for c in range(self.cylinders):
-            for h in range(self.heads):
-                total += self.get_sectors_per_track(c, h)
-        return total
+        """Return the number of sectors across all tracks."""
+        return self._track_index().sectors[-1]
 
     @classmethod
     def create_default(cls) -> "PhysicalFormat":
@@ -286,27 +311,11 @@ class PhysicalFormat:
             The calculated byte offset.
         """
         self.validate_chs(cylinder, head, sector)
-        byte_offset = 0
-
-        for c_iter in range(cylinder):
-            for h_iter in range(self.heads):
-                tf = self.get_track_format(c_iter, h_iter)
-                byte_offset += tf.sectors_per_track * tf.bytes_per_sector
-
-        for h_iter in range(head):
-            tf = self.get_track_format(cylinder, h_iter)
-            byte_offset += tf.sectors_per_track * tf.bytes_per_sector
-
+        track = cylinder * self.heads + head
+        byte_offset = self._track_index(through=track).offsets[track]
         tf = self.get_track_format(cylinder, head)
-
-        if tf.sector_translation_table is None:
-            tf.sector_translation_table = tf._build_translation_table()
-
-        physical_sector_id = tf.sector_translation_table[sector]
-        file_position = physical_sector_id - tf.id_start
-
-        byte_offset += file_position * tf.bytes_per_sector
-        return byte_offset
+        position = tf.logical_to_physical_sector(sector) - tf.id_start
+        return byte_offset + position * tf.bytes_per_sector
 
     def get_bytes_per_sector(self, cylinder: int, head: int) -> int:
         """
@@ -384,19 +393,12 @@ class PhysicalFormat:
             raise NotImplementedError(
                 "LBA to CHS is not supported for variable sector sizes."
             )
-        if not (0 <= lba < self.total_sectors):
-            raise ValueError(f"LBA {lba} exceeds total sectors {self.total_sectors}")
-
-        sector_count = 0
-        for c in range(self.cylinders):
-            for h in range(self.heads):
-                tf = self.get_track_format(c, h)
-                spt = tf.sectors_per_track
-                if sector_count + spt > lba:
-                    sector_offset = lba - sector_count
-                    return c, h, sector_offset
-                sector_count += spt
-        raise ValueError("LBA conversion failed unexpectedly.")
+        starts = self._track_index().sectors
+        if not 0 <= lba < starts[-1]:
+            raise ValueError(f"LBA {lba} exceeds total sectors {starts[-1]}")
+        track = bisect_right(starts, lba) - 1
+        cylinder, head = divmod(track, self.heads)
+        return cylinder, head, lba - starts[track]
 
     def validate_chs(self, cylinder: int, head: int, sector: int) -> None:
         """
