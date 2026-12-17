@@ -570,16 +570,23 @@ class DiskController:
             List of dictionaries containing file/directory information.
         """
         try:
-            return self.list_directory_strict(path)
+            return self._list_directory(path, strict=False)
         except Exception as e:
             self.logger.error(f"Error listing directory {path}: {e}")
             return []
 
     def list_directory_strict(self, path: str = "/") -> list[dict[str, Any]]:
         """List for transfers, distinguishing empty directories from errors."""
+        return self._list_directory(path, strict=True)
+
+    def _list_directory(self, path: str, *, strict: bool) -> list[dict[str, Any]]:
         if not self.filesystem:
             raise OSError("No filesystem mounted")
-        items = self.filesystem.list_directory(path)
+        items = (
+            self.filesystem.list_directory_strict(path)
+            if strict
+            else self.filesystem.list_directory(path)
+        )
         self.logger.debug(f"Listed directory {path} with {len(items)} items")
         return [
             {

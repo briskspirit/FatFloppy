@@ -366,6 +366,10 @@ class Filesystem(ABC):
         """
         raise NotImplementedError
 
+    def list_directory_strict(self, path: str) -> list[FileInfo]:
+        """List for transfers. Recovery filesystems must reject incomplete scans."""
+        return self.list_directory(path)
+
     @abstractmethod
     def read_file(self, path: str) -> bytes:
         """

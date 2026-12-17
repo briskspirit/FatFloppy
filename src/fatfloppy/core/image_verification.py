@@ -12,7 +12,7 @@ def inventory(filesystem):
         folder, depth = pending.pop()
         if depth > 128:
             raise OSError(f"Recursive or excessively deep directory at {folder}")
-        for entry in filesystem.list_directory(folder):
+        for entry in filesystem.list_directory_strict(folder):
             if entry.is_dir and entry.name in (".", ".."):
                 continue
             address = entry.path or folder.rstrip("/") + "/" + entry.name

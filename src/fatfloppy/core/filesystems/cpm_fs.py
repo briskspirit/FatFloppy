@@ -1306,13 +1306,23 @@ class CPMFilesystem(Filesystem):
             IOError: If the filesystem is not valid.
             NotImplementedError: If a path other than "/" is provided.
         """
+        return self._list_directory(path, require_complete=False)
+
+    def list_directory_strict(self, path: str) -> list[FileInfo]:
+        """Rescan every directory sector before transferring any files."""
+        return self._list_directory(path, require_complete=True)
+
+    def _list_directory(self, path: str, *, require_complete: bool) -> list[FileInfo]:
         if self.get_validity_score() < self.validity_threshold:
             raise OSError("Filesystem is not valid or not recognized as CP/M.")
         if path != "/":
             raise NotImplementedError("Subdirectories not supported in CP/M")
 
-        if self._cached_directory is None:
-            self._cached_directory = self._read_directory_entries()
+        if require_complete or self._cached_directory is None:
+            self._cached_directory = self._read_directory_entries(
+                require_complete=require_complete
+            )
+            self._cached_allocation_map = None
 
         file_groups = defaultdict(list)
         for entry in self._cached_directory:
@@ -2309,7 +2319,7 @@ class CPMFilesystem(Filesystem):
                     f"logical sector {logical_sector_idx}: {e}"
                 )
                 if require_complete:
-                    raise OSError("Cannot modify an incomplete CP/M directory.") from e
+                    raise OSError("Could not read the complete CP/M directory.") from e
                 break
 
             logical_spt = self._get_logical_spt(current_cpm_track)
@@ -2321,7 +2331,7 @@ class CPMFilesystem(Filesystem):
             else:
                 break
         if require_complete and len(entries) != self.dpb.drm + 1:
-            raise OSError("Cannot modify an incomplete CP/M directory.")
+            raise OSError("Could not read the complete CP/M directory.")
         return entries
 
     def _read_logical_sector(
