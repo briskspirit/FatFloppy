@@ -437,6 +437,13 @@ def test_protected_entry_on_writable_volume(
     item = window.file_list.topLevelItem(0)
     window.file_list.setCurrentItem(item)
     monkeypatch.setattr(window.controller.filesystem, "filesystem_type", kind)
+    if kind == "HDOS":
+        # Simulate the full stored sector supplied by the HDOS reader.
+        monkeypatch.setattr(
+            window.controller,
+            "read_stored_file",
+            lambda _: b"original".ljust(256, b"\x00"),
+        )
     item.node.attributes = flags
     window.view_file_content()
     assert window.text_viewer.isReadOnly() == protected

@@ -10,6 +10,8 @@ from typing import Optional
 from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtWidgets import QFileDialog, QMainWindow, QMessageBox
 
+from fatfloppy.core.filesystems.hdos_fs import HDOS_BYTES_PER_SECTOR
+
 from ..extraction import Extraction, _sanitize_local_name
 from ..hex_viewer import HexViewer, format_hex_dump
 from .file_manager import _node_source_path, _source_display_name
@@ -44,6 +46,7 @@ class EditorManager(QObject):
         self._line_ending = "\r\n"
         self._cpm_padding = b""
         self._cpm_record_padded = False
+        self._hdos_sector_padded = False
 
     def clear_hex_viewer_state(self) -> None:
         """Clears the hex viewer content and resets its state."""
@@ -311,12 +314,27 @@ class EditorManager(QObject):
     def _encode_text(self, text: str) -> bytes:
         """Restore the reversible presentation choices recorded when loading."""
         data = text.replace("\n", self._line_ending).encode(self._text_encoding)
+        if self._hdos_sector_padded:
+            # HDOS stores a sector count. Rebuild only the padding required
+            # by the new length, just as the filesystem writer does.
+            return data + bytes(-len(data) % HDOS_BYTES_PER_SECTOR)
         if self._cpm_record_padded:
             # CP/M text ends in SUB padding up to a 128-byte record. Recompute
             # that padding after edits rather than appending the old byte count.
             size = ((max(1, len(data)) + 127) // 128) * 128
             return data.ljust(size, b"\x1a")
         return data + self._cpm_padding
+
+    def _text_payload(self, data: bytes) -> bytes:
+        """Hide record padding in text only. Edits require an exact round trip."""
+        if self._is_hdos():
+            # An all-zero sector still belongs in the binary preview.
+            return data.rstrip(b"\x00") or data
+        return data.rstrip(b"\x1a") if self._is_cpm() else data
+
+    def _is_hdos(self) -> bool:
+        fs = getattr(self.parent.controller, "filesystem", None)
+        return getattr(fs, "filesystem_type", None) == "HDOS"
 
     def _is_cpm(self) -> bool:
         filesystem = getattr(self.parent.controller, "filesystem", None)
@@ -403,7 +421,7 @@ class EditorManager(QObject):
 
         Binary-guessed files use a read-only text preview. Text-guessed files
         are editable only if the rendered text can recreate the original
-        bytes, including line endings and CP/M record padding. The hex viewer
+        bytes, including line endings and CP/M or HDOS padding. The hex viewer
         is always read-only.
 
         Args:
@@ -411,8 +429,7 @@ class EditorManager(QObject):
             filename: Display name of the file.
             content_bytes: File content as bytes.
         """
-        sample = content_bytes.rstrip(b"\x1a") if self._is_cpm() else content_bytes
-        is_text = self._is_text_file(sample)
+        is_text = self._is_text_file(self._text_payload(content_bytes))
         self._load_hex_viewer(
             file_path, filename, content_bytes, raise_dock=not is_text
         )
@@ -520,8 +537,9 @@ class EditorManager(QObject):
         try:
             is_cpm = self._is_cpm()
             self._text_encoding = "ascii" if is_cpm else "cp437"
-            text_bytes = content_bytes.rstrip(b"\x1a") if is_cpm else content_bytes
-            self._cpm_padding = content_bytes[len(text_bytes) :]
+            text_bytes = self._text_payload(content_bytes)
+            self._hdos_sector_padded = self._is_hdos()
+            self._cpm_padding = content_bytes[len(text_bytes) :] if is_cpm else b""
             self._cpm_record_padded = bool(
                 self._cpm_padding and len(content_bytes) % 128 == 0
             )

@@ -11,6 +11,7 @@ from PyQt6.QtGui import QTextCursor  # noqa: E402
 from PyQt6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
 from fatfloppy.core.controller import DiskController  # noqa: E402
+from fatfloppy.gui.hex_viewer import format_hex_dump  # noqa: E402
 from fatfloppy.gui.main_window import FileBrowserApp  # noqa: E402
 
 
@@ -214,3 +215,85 @@ def test_gui_inserted_nbsp_is_tracked_and_encoded_without_normalization(editor, 
         window.text_viewer.redo()
         assert not window.editor_manager.has_unsaved_changes()
         assert errors == []
+
+
+def _open_hdos(editor, payload):
+    window, path, _errors = editor
+    controller = window.controller
+    assert controller.format_disk_media("hdos_5.25_100k", file_path=str(path))
+    assert controller.import_file("/", "NOTE.TXT", payload)
+    window.refresh_filesystem_ui()
+    item = next(
+        window.file_list.topLevelItem(i)
+        for i in range(window.file_list.topLevelItemCount())
+        if window.file_list.topLevelItem(i).text(0) == "NOTE.TXT"
+    )
+    window.file_list.setCurrentItem(item)
+    window.view_file_content()
+
+
+@pytest.mark.parametrize("length", [10, 246, 255, 256])
+def test_hdos_text_edits_preserve_sector_padding_and_raw_views(editor, length):
+    window, path, errors = editor
+    payload = b"A" * (length - 2) + b"\r\n"
+    _open_hdos(editor, payload)
+    assert not window.text_viewer.isReadOnly()
+    assert window.text_viewer.toPlainText() == "A" * (length - 2) + "\n"
+    assert window.hex_viewer.toPlainText() == format_hex_dump(
+        payload.ljust(256, b"\x00")
+    )
+
+    for byte in (b"X", b"Y"):
+        _append(window, byte.decode())
+        assert window.editor_manager.save_file()
+        payload += byte
+        raw = payload.ljust(((len(payload) + 255) // 256) * 256, b"\x00")
+        assert window.controller.read_stored_file("/NOTE.TXT") == raw
+        assert window.hex_viewer.toPlainText() == format_hex_dump(raw)
+        window.view_file_content()
+        assert not window.text_viewer.isReadOnly()
+        assert window.text_viewer.toPlainText().endswith(byte.decode())
+
+    extracted = path.with_name("extracted.txt")
+    window.file_manager._extract_file("/NOTE.TXT", str(extracted))
+    assert extracted.read_bytes() == raw
+    assert errors == []
+
+
+@pytest.mark.parametrize(
+    "payload", [bytes(256), b"hello" + bytes(507), b"one\r\ntwo\n"]
+)
+def test_hdos_nonreversible_preview_is_read_only(editor, payload):
+    window, path, errors = editor
+    _open_hdos(editor, payload)
+    before = path.read_bytes()
+    raw = payload.ljust(256, b"\x00")
+    assert window.text_viewer.isReadOnly()
+    assert window.hex_viewer.toPlainText() == format_hex_dump(raw)
+    window.text_viewer.setPlainText("not an edit")
+    assert not window.editor_manager.has_unsaved_changes()
+    assert path.read_bytes() == before
+    assert errors == []
+
+
+def test_hdos_preserves_embedded_nuls_and_nonzero_suffix(editor):
+    window, _path, errors = editor
+    payload = b"before\x00middle and after   \x1a"
+    _open_hdos(editor, payload)
+    assert not window.text_viewer.isReadOnly()
+    assert window.text_viewer.toPlainText() == payload.decode()
+    _append(window)
+    assert window.editor_manager.save_file()
+    assert window.controller.read_stored_file("/NOTE.TXT") == (payload + b"X").ljust(
+        256, b"\x00"
+    )
+    assert errors == []
+
+
+def test_hdos_short_raw_sector_is_read_only(editor):
+    window, _path, errors = editor
+    _open_hdos(editor, b"hello")
+    window.editor_manager._display_in_viewers("/NOTE.TXT", "NOTE.TXT", b"hello")
+    assert window.text_viewer.isReadOnly()
+    assert window.hex_viewer.toPlainText() == format_hex_dump(b"hello")
+    assert errors == []
