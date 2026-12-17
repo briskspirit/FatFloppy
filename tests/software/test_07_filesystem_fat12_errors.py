@@ -117,6 +117,7 @@ def mock_fs_setup() -> Generator[tuple[FATFilesystem, dict[str, Any]], None, Non
 
     fat_data = bytearray(FAT_SIZE_BYTES)
     fat_data[0:3] = bytes([0xF9, 0xFF, 0xFF])
+    fat_data *= NUM_FATS
 
     root_dir_data = bytearray(ROOT_DIR_SIZE_BYTES)
     written_lba_data: dict[int, bytes] = {}

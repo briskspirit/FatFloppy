@@ -1563,9 +1563,22 @@ class FATFilesystem(Filesystem):
         if self.fat_dirty:
             raise OSError("Cannot validate ownership with uncommitted FAT changes")
         fat = self._read_bytes(self.fat_start_offset, self.fat_size_bytes)
-        last_offset = (self.num_clusters + 1) * 3 // 2
-        if len(fat) != self.fat_size_bytes or last_offset + 2 > len(fat):
+        # Include both reserved entries. An odd number of packed 12-bit
+        # entries leaves the final high nibble and subsequent bytes unused.
+        full_bytes, half_byte = divmod((self.num_clusters + 2) * 3, 2)
+        if len(fat) != self.fat_size_bytes or full_bytes + half_byte > len(fat):
             raise OSError("Incomplete FAT for allocation ownership validation")
+        for index in range(1, self.boot_sector.num_fats):
+            offset = self.fat_start_offset + index * self.fat_size_bytes
+            mirror = self._read_bytes(offset, self.fat_size_bytes)
+            if len(mirror) != self.fat_size_bytes:
+                raise OSError(f"Incomplete FAT copy {index + 1}")
+            if mirror[:full_bytes] != fat[:full_bytes] or (
+                half_byte and (mirror[full_bytes] ^ fat[full_bytes]) & 0x0F
+            ):
+                raise OSError(
+                    f"FAT copies 1 and {index + 1} disagree. Refusing to write."
+                )
         owners: dict[int, str] = {}
 
         def claim_chain(start: int, owner: str) -> list[int]:

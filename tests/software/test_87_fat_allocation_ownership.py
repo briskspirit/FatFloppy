@@ -232,7 +232,7 @@ def test_directory_ownership_and_aliases_are_checked_before_recursive_delete(
     assert not controller.driver.dirty
 
 
-@pytest.mark.parametrize("location", ["fat", "root", "nested"])
+@pytest.mark.parametrize("location", ["fat", "mirror", "root", "nested"])
 @pytest.mark.parametrize("failure", ["exception", "short"])
 def test_incomplete_ownership_read_prevents_all_writes(
     make_image, monkeypatch, location, failure
@@ -243,6 +243,7 @@ def test_incomplete_ownership_read_prevents_all_writes(
     deep = raw.starting_cluster(raw.entry("DEEP", tree))
     offset = {
         "fat": raw.fat,
+        "mirror": raw.fat + raw.fat_size,
         "root": raw.root + raw.bps,
         "nested": raw.cluster_offset(deep),
     }[location]
@@ -348,3 +349,42 @@ def test_healthy_volume_lfn_and_deleted_records_are_not_extra_owners(make_image)
     assert controller.write_file("/ALPHA.BIN", b"replacement")
     assert controller.read_file("/BETA.BIN") == b"B" * 768
     assert controller.read_file("/KEEP.BIN") == b"K" * 768
+
+
+@pytest.mark.parametrize("operation", ["replace", "create", "delete", "mkdir"])
+@pytest.mark.parametrize("copy", [0, 1])
+def test_conflicting_fat_copies_block_allocation(
+    make_image, monkeypatch, operation, copy
+):
+    def conflict(raw):
+        # Stale but internally valid FAT points ALPHA.BIN at a different tail,
+        # so one copy marks the other copy's live cluster as available.
+        assert raw.fat_count == 2
+        start = raw.starting_cluster(raw.entry("ALPHA.BIN"))
+        backup = raw.fat + (1 - copy) * raw.fat_size
+        saved = raw.data[backup : backup + raw.fat_size]
+        raw.set_fat(start, 100)
+        raw.set_fat(start + 1, 0)
+        raw.set_fat(100, 0xFFF)
+        raw.data[backup : backup + raw.fat_size] = saved
+
+    controller, image = make_image(conflict)
+    assert controller.read_file("/KEEP.BIN") == b"K" * 768
+    assert_rejected_unchanged(controller, image, monkeypatch, operation)
+
+
+@pytest.mark.parametrize("meaningful", [True, False])
+def test_compare_fat_copies_through_last_used_nibble(
+    make_image, monkeypatch, meaningful
+):
+    def change_last_byte(raw):
+        clusters = (len(raw.data) - raw.data_start) // raw.cluster_size
+        entries = clusters + 2
+        assert entries % 2
+        raw.data[raw.fat + raw.fat_size + entries * 3 // 2] ^= 1 if meaningful else 0x10
+
+    controller, image = make_image(change_last_byte)
+    if meaningful:
+        assert_rejected_unchanged(controller, image, monkeypatch, "create")
+    else:
+        assert controller.write_file("/NEW.BIN", b"new data")
