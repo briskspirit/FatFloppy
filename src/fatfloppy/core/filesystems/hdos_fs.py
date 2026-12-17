@@ -1044,8 +1044,22 @@ class HDOSFilesystem(Filesystem):
         ]
 
     def read_file(self, path: str) -> bytes:
+        """Return the legacy text view, hiding apparent NUL padding.
+
+        HDOS records sector counts only. A mostly printable binary file can
+        also end with NULs, so extraction and hex views use read_file_raw().
         """
-        Reads the complete content of a specified file.
+        data = self.read_file_raw(path)
+        text = data.rstrip(b"\x00")
+        if text and len(text) != len(data):
+            printable = sum(32 <= b < 127 or b in (9, 10, 13) for b in text)
+            if printable / len(text) > 0.9:
+                return text
+        return data
+
+    def read_file_raw(self, path: str) -> bytes:
+        """
+        Read every stored sector, including any padding in the final sector.
 
         Args:
             path: The full path to the file to read (e.g., "/MYFILE.TXT").
@@ -1123,34 +1137,7 @@ class HDOSFilesystem(Filesystem):
                 break
             current_group = self._grt[current_group]
 
-        allocated_size = self._calculate_file_size(target_entry)
-        file_data = file_data[:allocated_size]
-
-        if len(file_data) > 0:
-            last_non_null = len(file_data) - 1
-            while last_non_null >= 0 and file_data[last_non_null] == 0:
-                last_non_null -= 1
-
-            if last_non_null >= 0 and last_non_null < len(file_data) - 1:
-                non_null_portion = file_data[: last_non_null + 1]
-                text_bytes = sum(
-                    1
-                    for b in non_null_portion
-                    if b in range(32, 127) or b in (9, 10, 13)
-                )
-                text_ratio = (
-                    text_bytes / len(non_null_portion)
-                    if len(non_null_portion) > 0
-                    else 0
-                )
-
-                if text_ratio > 0.9:
-                    file_data = file_data[: last_non_null + 1]
-                    self.logger.debug(
-                        f"Trimmed trailing nulls from text file: {search_filename}"
-                    )
-
-        return bytes(file_data)
+        return bytes(file_data[: self._calculate_file_size(target_entry)])
 
     def suggest_import_name(
         self, host_name: str, existing_names: Iterable[str], is_dir: bool = False
