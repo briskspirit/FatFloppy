@@ -326,11 +326,21 @@ class EditorManager(QObject):
             and self.parent.controller.driver.driver_category == "physical"
         )
 
+        filesystem = getattr(self.parent.controller, "filesystem", None)
+        kind = getattr(filesystem, "filesystem_type", None)
+        flags = getattr(node, "attributes", "") or ""
+        protected = (
+            (kind == "FAT12" and "R" in flags)
+            or (kind == "CPM" and "R" in flags.split("-"))
+            or (kind == "HDOS" and "W" in flags)
+        )
+
+        def on_read_success(content_bytes):
+            self._display_in_viewers(
+                file_path, node.name, content_bytes, protected=protected
+            )
+
         if is_physical:
-
-            def on_read_success(content_bytes):
-                self._display_in_viewers(file_path, node.name, content_bytes)
-
             self.parent.file_manager.read_file_threaded(file_path, on_read_success)
         else:
             try:
@@ -341,12 +351,17 @@ class EditorManager(QObject):
                     )
                     return
 
-                self._display_in_viewers(file_path, node.name, content_bytes)
+                on_read_success(content_bytes)
             except Exception as e:
                 self.error_occurred.emit("Error", f"Error reading file: {str(e)}")
 
     def _display_in_viewers(
-        self, file_path: str, filename: str, content_bytes: bytes
+        self,
+        file_path: str,
+        filename: str,
+        content_bytes: bytes,
+        *,
+        protected: bool = False,
     ) -> None:
         """
         Loads the file into BOTH the text and hex viewers.
@@ -376,6 +391,7 @@ class EditorManager(QObject):
             filename,
             content_bytes,
             read_only=not is_text,
+            protected=protected,
             raise_dock=is_text,
         )
 
@@ -457,6 +473,7 @@ class EditorManager(QObject):
         content_bytes: bytes,
         read_only: bool = False,
         raise_dock: bool = True,
+        protected: bool = False,
     ) -> None:
         """
         Loads file content into the text editor.
@@ -512,6 +529,8 @@ class EditorManager(QObject):
             displayed_text = self.parent.text_viewer.toPlainText()
             if not reason and self._encode_text(displayed_text) != content_bytes:
                 reason = "The text display changes original bytes; use the hex viewer."
+            if protected:
+                reason = "This file is write-protected by its directory attributes."
             block_reason = getattr(self.parent.controller, "write_block_reason", None)
             if isinstance(block_reason, str) and block_reason:
                 reason = block_reason

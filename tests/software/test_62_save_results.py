@@ -415,3 +415,31 @@ def test_save_as_verifies_in_worker_and_finishes_on_gui_thread(
         assert w.controller.driver.file_path == str(dest)
         assert not warnings
     assert w.controller.read_file("/NOTE.TXT") == b"original"
+
+
+@pytest.mark.parametrize(
+    "kind,flags,protected",
+    [
+        ("FAT12", "RHS", True),
+        ("CPM", "U0-R-S-A", True),
+        ("HDOS", "SLWC", True),
+        ("FAT12", "A", False),
+        ("CPM", "U0-S-A", False),
+        ("HDOS", "SLC", False),
+        ("CBM", "PRG", False),
+    ],
+)
+def test_protected_entry_on_writable_volume(
+    editor_window, monkeypatch, kind, flags, protected
+):
+    window, _, _ = editor_window
+    window.refresh_filesystem_ui()
+    item = window.file_list.topLevelItem(0)
+    window.file_list.setCurrentItem(item)
+    monkeypatch.setattr(window.controller.filesystem, "filesystem_type", kind)
+    item.node.attributes = flags
+    window.view_file_content()
+    assert window.text_viewer.isReadOnly() == protected
+    assert ("write-protected" in window.text_viewer.toolTip()) == protected
+    assert window.text_viewer.toPlainText() == "original"
+    assert not window.save_button.isEnabled()
