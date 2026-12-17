@@ -1,0 +1,171 @@
+"""Independent CP/M geometry, extent and allocation checks."""
+
+import hashlib
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from fatfloppy.core.controller import DiskController
+from fatfloppy.core.disk import Disk
+from fatfloppy.core.drivers.img import IMGImageDriver
+from fatfloppy.core.filesystems.cpm_fs import CPMDirectoryEntry, CPMFilesystem
+from fatfloppy.core.format_profile import FormatProfile
+from fatfloppy.core.physical_format import PhysicalFormat, TrackFormat
+
+
+def _geometry(cylinders=80):
+    return PhysicalFormat(
+        cylinders=cylinders,
+        heads=2,
+        rpm=300,
+        heads_inverted=False,
+        bytes_per_sector=512,
+        track_formats=[TrackFormat(0, cylinders - 1, 0, 1, 9, "MFM", 250, 1, 512)],
+    )
+
+
+def _open(path, geometry, config=None):
+    disk = Disk(IMGImageDriver(str(path)))
+    disk.set_geometry(geometry)
+    return CPMFilesystem(disk, config)
+
+
+@pytest.mark.parametrize(
+    "cylinders,params,bsh,dsm,exm",
+    [
+        (28, {}, 3, 242, 0),  # sixteen 1 KiB blocks per entry
+        (40, {}, 4, 174, 1),  # sixteen 2 KiB blocks per entry
+        (80, {}, 4, 354, 0),  # eight 2 KiB blocks per entry
+        (80, {"bsh": 5}, 5, 176, 3),
+        (160, {"bsh": 5}, 5, 356, 1),
+    ],
+)
+def test_default_layout_fits_the_allocation_vector(cylinders, params, bsh, dsm, exm):
+    dpb = CPMFilesystem.create_config_from_params(params, _geometry(cylinders))
+    assert (dpb.bsh, dpb.dsm, dpb.exm) == (bsh, dsm, exm)
+    assert (dpb.exm + 1) * 16384 == dpb.block_size * (16 if dsm <= 255 else 8)
+
+
+def test_custom_720k_retains_every_record_across_reopen(tmp_path, monkeypatch):
+    controller = DiskController()
+    profile = controller.create_custom_profile(
+        {
+            "base_profile_name": "cpm_5.25_100k",
+            "cylinders": 80,
+            "heads": 2,
+            "sectors_per_track": 9,
+            "bytes_per_sector": 512,
+            "interleave": 1,
+            "encoding": "MFM",
+        }
+    )
+    monkeypatch.setitem(controller.known_formats, profile.name, profile)
+    path = tmp_path / "custom.img"
+    data = b"".join(bytes([i]) * 128 for i in range(129))
+    try:
+        assert controller.format_disk_media(profile.name, file_path=str(path))
+        assert controller.save_file_to_image("/BIG.BIN", data)
+        assert controller.read_file("/BIG.BIN") == data
+    finally:
+        controller.close_disk()
+    raw = path.read_bytes()
+    directory = 2 * 9 * 512
+    assert raw[directory + 15] == 128
+    assert raw[directory + 16 : directory + 32] == bytes.fromhex(
+        "01 00 02 00 03 00 04 00 05 00 06 00 07 00 08 00"
+    )
+    assert raw[directory + 44 : directory + 50] == bytes([1, 0, 0, 1, 9, 0])
+    assert raw[directory + 2048 : directory + 2048 + len(data)] == data
+    assert (
+        _open(path, _geometry(), profile.filesystem_config).read_file("/BIG.BIN")
+        == data
+    )
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"bsh": 3},  # only eight pointers for sixteen required 1 KiB blocks
+        {"bsh": 2},
+        {"bsh": 8},
+        {"blm": 7},
+        {"exm": 1},
+        {"bsh": 5, "exm": 2},
+        {"off": -1},
+        {"off": 160},
+        {"spt": 72},
+        {"dsm": 355},
+        {"drm": 2047},
+    ],
+)
+def test_custom_layout_rejects_impossible_parameters(params):
+    assert CPMFilesystem.create_config_from_params(params, _geometry()) is None
+
+
+def test_impossible_dpb_cannot_score_or_clear_a_disk(tmp_path):
+    geometry = _geometry()
+    path = tmp_path / "unsafe.img"
+    before = b"Q" * 9216 + b"\xe5" * (geometry.total_bytes - 9216)
+    path.write_bytes(before)
+    dpb = CPMFilesystem.create_config_from_params({}, geometry)
+    unsafe = replace(dpb, bsh=3, blm=7, dsm=710)
+    fs = _open(path, geometry, unsafe)
+    assert fs.get_validity_score() == 0
+    with pytest.raises(ValueError, match="DPB"):
+        fs.format_fs(FormatProfile("unsafe", "unsafe", geometry, unsafe))
+    with pytest.raises(OSError):
+        fs.write_file("/TEST.BIN", b"A" * 16384)
+    fs.disk.flush()
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("cylinders,count", [(28, 16), (80, 8)])
+def test_directory_serializer_cannot_discard_excess_pointers(
+    tmp_path, cylinders, count
+):
+    geometry = _geometry(cylinders)
+    path = tmp_path / "pointers.img"
+    path.write_bytes(bytes(geometry.total_bytes))
+    dpb = CPMFilesystem.create_config_from_params({}, geometry)
+    fs = _open(path, geometry, dpb)
+    entry = CPMDirectoryEntry(name="BIG", ext="BIN", blks=list(range(2, 3 + count)))
+    with pytest.raises(ValueError, match="pointer"):
+        fs._format_entry_to_bytes(entry)
+
+
+def test_zenith_z100_infers_packed_extents(tmp_path):
+    fixture = Path(__file__).parents[1] / "resources/cpm_extra/cpm85_z100.imd"
+    path = tmp_path / "z100.imd"
+    path.write_bytes(fixture.read_bytes())
+    # Independently expanded IMD sectors in ascending CHS order. OFFSET=8192.
+    # FORMAT.ASM spans blocks 64–99 (EX 1/3/4, RC 128/128/49), plus slack.
+    expected = {
+        "BACKUP.COM": (
+            22272,
+            "5c63bc834584471d34793ee0986356e286e341d53a93f0fcdeddb9aebc1489a6",
+        ),
+        "CONFIGUR.COM": (
+            34816,
+            "1c155951f6d4f88dde197f2f1dee1c95be64006507731a6e6de926c4f597e7d0",
+        ),
+        "FORMAT.ASM": (
+            71808,
+            "827b974c5a1dbf86ad9e15161292d36a2dcf1c4f8d7e5545d0d3ab8058f67d72",
+        ),
+        "RESTORE.COM": (
+            20992,
+            "787887236a98bbeb75c52dcadbb3e341e735e0da8bd83f7dcaa64adcb4804931",
+        ),
+    }
+    controller = DiskController()
+    try:
+        assert controller.open_disk(str(path))
+        assert controller.filesystem.dpb.exm == 1
+        sizes = {item["name"]: item["size"] for item in controller.list_directory()}
+        for name, (size, digest) in expected.items():
+            data = controller.read_file("/" + name)
+            assert sizes[name] == len(data) == size
+            assert hashlib.sha256(data).hexdigest() == digest
+    finally:
+        controller.close_disk()

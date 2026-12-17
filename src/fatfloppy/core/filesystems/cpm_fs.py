@@ -96,6 +96,57 @@ class CPMDiskParameterBlock:
         return ((self.drm + 1) * 32 + self.block_size - 1) // self.block_size
 
     @property
+    def pointer_count(self) -> int:
+        """A directory entry has exactly 16 bytes for its allocation vector."""
+        return 16 if self.dsm <= 255 else 8
+
+    @property
+    def max_extent_mask(self) -> int:
+        """Largest packed extent the allocation vector can address."""
+        return self.pointer_count * self.block_size // CPM_EXTENT_SIZE - 1
+
+    @staticmethod
+    def data_geometry(pf: PhysicalFormat, off: int) -> tuple[int, int]:
+        """Return SPT and usable records, allowing mixed-density system tracks."""
+        tracks = pf.cylinders * pf.heads
+        if not 0 <= off < tracks:
+            raise ValueError("Invalid CP/M system track count.")
+        if any(
+            tf.bytes_per_sector < CPM_SECTOR_SIZE
+            or tf.bytes_per_sector % CPM_SECTOR_SIZE
+            for tf in pf.track_formats
+        ):
+            raise ValueError("CP/M requires whole 128-byte records per sector.")
+
+        def records(track: int) -> int:
+            tf = pf.get_track_format(*divmod(track, pf.heads))
+            return tf.sectors_per_track * (tf.bytes_per_sector // CPM_SECTOR_SIZE)
+
+        spt = records(off)
+        if len(pf.track_formats) == 1:
+            return spt, (tracks - off) * spt
+        return spt, sum(records(track) for track in range(off, tracks))
+
+    def validate(self, pf: PhysicalFormat) -> None:
+        """Reject unrepresentable allocations before recognition or formatting."""
+        spt, data_records = self.data_geometry(pf, self.off)
+        if self.spt != spt or spt <= 0 or self.skew < 1:
+            raise ValueError("Invalid CP/M track layout.")
+        if not 3 <= self.bsh <= 7 or self.blm != (1 << self.bsh) - 1:
+            raise ValueError("Invalid CP/M block shift or block mask.")
+        if not 1 <= self.dsm <= 0xFFFF or (self.dsm + 1) << self.bsh > data_records:
+            raise ValueError("CP/M allocation blocks exceed the data area.")
+        if (
+            self.drm < 0
+            or (self.drm + 1) % CPM_DIRECTORY_ENTRIES_PER_SECTOR
+            or self.directory_blocks > min(16, self.dsm)
+        ):
+            raise ValueError("Invalid CP/M directory size.")
+        # Some named legacy profiles intentionally leave unused pointers.
+        if self.exm not in (0, 1, 3, 7, 15) or self.exm > self.max_extent_mask:
+            raise ValueError("CP/M extent exceeds the available block pointers.")
+
+    @property
     def max_file_size(self) -> int:
         """
         Calculates the maximum theoretical file size for this disk geometry.
@@ -292,6 +343,8 @@ class CPMFilesystem(Filesystem):
             config1.spt == config2.spt
             and config1.bsh == config2.bsh
             and config1.dsm == config2.dsm
+            and config1.drm == config2.drm
+            and config1.exm == config2.exm
             and config1.off == config2.off
             and config1.skew == config2.skew
         )
@@ -313,36 +366,34 @@ class CPMFilesystem(Filesystem):
         logger = get_logger("CPMFilesystem")
 
         try:
-            bsh = format_info.get("bsh", 3)
-            log_per_phys = physical_format.bytes_per_sector // 128
-            spt = format_info.get(
-                "spt",
-                physical_format.track_formats[0].sectors_per_track * log_per_phys,
-            )
             off = format_info.get("off", 2)
-            # The reserved (system) tracks are excluded from the data area; the
-            # directory lives inside the data area and still counts toward dsm.
-            # Accounting for `off` here (rather than a fixed fudge) makes the
-            # inferred geometry exact, which lets the no-DPB scan lock onto the
-            # right layout instead of a plausible-but-partial alternative.
-            total_logical = physical_format.total_sectors * log_per_phys
-            data_logical = max(0, total_logical - off * spt)
-            default_dsm = data_logical // (2**bsh) - 1
-            return CPMDiskParameterBlock(
-                spt=spt,
+            spt, data_records = CPMDiskParameterBlock.data_geometry(
+                physical_format, off
+            )
+            # A 1 KiB layout needs sixteen pointers per logical extent. Once
+            # DSM crosses 255, each pointer doubles in width and only eight fit.
+            small_dsm = format_info.get("dsm", (data_records >> 3) - 1)
+            bsh = format_info.get("bsh", 3 if small_dsm <= 255 else 4)
+            if not 3 <= bsh <= 7:
+                return None
+            dpb = CPMDiskParameterBlock(
+                spt=format_info.get("spt", spt),
                 bsh=bsh,
-                blm=format_info.get("blm", (2**bsh) - 1),
-                exm=format_info.get("exm", 0),
-                dsm=format_info.get("dsm", default_dsm),
+                blm=format_info.get("blm", (1 << bsh) - 1),
+                dsm=format_info.get("dsm", (data_records >> bsh) - 1),
                 drm=format_info.get("drm", 63),
-                al0=format_info.get("al0", 0xC0),
-                al1=format_info.get("al1", 0x00),
                 cks=format_info.get("cks", 0),
                 off=off,
                 skew=format_info.get("skew", 1),
             )
-        except Exception as e:
-            logger.error(f"Error creating CP/M config: {e}", exc_info=True)
+            dpb.exm = format_info.get("exm", dpb.max_extent_mask)
+            dpb.validate(physical_format)
+            directory_mask = (0xFFFF << (16 - dpb.directory_blocks)) & 0xFFFF
+            dpb.al0 = format_info.get("al0", directory_mask >> 8)
+            dpb.al1 = format_info.get("al1", directory_mask & 0xFF)
+            return dpb
+        except (ValueError, TypeError) as e:
+            logger.debug(f"Invalid CP/M config: {e}")
             return None
 
     def check(self) -> bool:
@@ -1466,6 +1517,8 @@ class CPMFilesystem(Filesystem):
             records_rem -= extent_records
             last_logical_in_entry = max(extent_records - 1, 0) // CPM_RECORDS_PER_EXTENT
             extent_number = i * (self.dpb.exm + 1) + last_logical_in_entry
+            if extent_number >= (1 << 11):
+                raise ValueError("File exceeds the CP/M extent number limit.")
             rc = extent_records - last_logical_in_entry * CPM_RECORDS_PER_EXTENT
 
             bytes_in_this_extent = extent_records * CPM_SECTOR_SIZE
@@ -1615,14 +1668,15 @@ class CPMFilesystem(Filesystem):
         entry_bytes[14] = entry.xh
         entry_bytes[15] = entry.rc
 
-        if self.dpb.dsm > 255:
-            for i, block_num in enumerate(entry.blks):
-                if i < 8:
-                    struct.pack_into("<H", entry_bytes, 16 + i * 2, block_num)
-        else:
-            for i, block_num in enumerate(entry.blks):
-                if i < 16:
-                    entry_bytes[16 + i] = block_num
+        if len(entry.blks) > self.dpb.pointer_count or any(
+            not 0 <= block <= self.dpb.dsm for block in entry.blks
+        ):
+            raise ValueError("Cannot encode CP/M allocation pointers.")
+        for i, block_num in enumerate(entry.blks):
+            if self.dpb.dsm > 255:
+                struct.pack_into("<H", entry_bytes, 16 + i * 2, block_num)
+            else:
+                entry_bytes[16 + i] = block_num
 
         return bytes(entry_bytes)
 
@@ -1696,6 +1750,7 @@ class CPMFilesystem(Filesystem):
         """
         if not self.dpb:
             raise ValueError("DPB not set for initialization.")
+        self.dpb.validate(self.disk.physical_format)
 
     def _validate_mutation_allocation(
         self, entries: list[CPMDirectoryEntry]
