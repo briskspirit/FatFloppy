@@ -81,6 +81,7 @@ def _logical_base(total_blocks: int) -> PhysicalFormat:
 RT11_FORMATS: dict[str, FormatProfile] = {
     "rt11_rx01": FormatProfile(
         name="rt11_rx01",
+        media_sizes=("8",),
         description='8" RX01 RT-11 (77x26x128 raw, 494 blocks)',
         physical_format=create_8inch_sssd_base(),
         filesystem_config=RT11Config(
@@ -93,6 +94,7 @@ RT11_FORMATS: dict[str, FormatProfile] = {
     ),
     "rt11_rx02": FormatProfile(
         name="rt11_rx02",
+        media_sizes=("8",),
         description='8" RX02 RT-11 (77x26x256 raw, 988 blocks)',
         physical_format=create_8inch_ssdd_base(),
         filesystem_config=RT11Config(
@@ -106,6 +108,7 @@ RT11_FORMATS: dict[str, FormatProfile] = {
     ),
     "rt11_rx50": FormatProfile(
         name="rt11_rx50",
+        media_sizes=("5.25",),
         description='5.25" RX50 RT-11 (80x10x512 raw, 800 blocks)',
         physical_format=_rx50_base(),
         filesystem_config=RT11Config(
@@ -118,6 +121,7 @@ RT11_FORMATS: dict[str, FormatProfile] = {
     ),
     "rt11_logical_494": FormatProfile(
         name="rt11_logical_494",
+        media_sizes=("logical",),
         description="RT-11 logical block image, 494 blocks (RX01 sans track 0)",
         physical_format=_logical_base(494),
         filesystem_config=RT11Config(view="logical", total_blocks=494),
@@ -128,6 +132,7 @@ RT11_FORMATS: dict[str, FormatProfile] = {
     ),
     "rt11_logical_500": FormatProfile(
         name="rt11_logical_500",
+        media_sizes=("logical",),
         description="RT-11 logical block image, 500 blocks (RX01 incl. track 0)",
         physical_format=_logical_base(500),
         filesystem_config=RT11Config(view="logical", total_blocks=500),
@@ -139,6 +144,7 @@ RT11_FORMATS: dict[str, FormatProfile] = {
     ),
     "rt11_logical_800": FormatProfile(
         name="rt11_logical_800",
+        media_sizes=("logical",),
         description="RT-11 logical block image, 800 blocks (RX50)",
         physical_format=_logical_base(800),
         filesystem_config=RT11Config(view="logical", total_blocks=800),
@@ -150,6 +156,7 @@ RT11_FORMATS: dict[str, FormatProfile] = {
     ),
     "rt11_logical_988": FormatProfile(
         name="rt11_logical_988",
+        media_sizes=("logical",),
         description="RT-11 logical block image, 988 blocks (RX02 sans track 0)",
         physical_format=_logical_base(988),
         filesystem_config=RT11Config(view="logical", total_blocks=988),

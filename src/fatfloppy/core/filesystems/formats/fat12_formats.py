@@ -48,6 +48,7 @@ FAT12_FORMATS: dict[str, FormatProfile] = {}
 pf_144 = create_35_dshd_base(sectors_per_track=18)
 FAT12_FORMATS["ibm_3.5_1.44m"] = FormatProfile(
     name="ibm_3.5_1.44m",
+    media_sizes=("3.5",),
     description='3.5" HD 1.44MB (80 tracks, 2 heads, 18 sectors)',
     physical_format=pf_144,
     filesystem_config=FATVolumeInfo(
@@ -65,6 +66,7 @@ FAT12_FORMATS["ibm_3.5_1.44m"] = FormatProfile(
 pf_720 = create_35_dsdd_base(sectors_per_track=9)
 FAT12_FORMATS["ibm_3.5_720k"] = FormatProfile(
     name="ibm_3.5_720k",
+    media_sizes=("3.5",),
     description='3.5" DD 720KB (80 tracks, 2 heads, 9 sectors)',
     physical_format=pf_720,
     filesystem_config=FATVolumeInfo(
@@ -82,6 +84,7 @@ FAT12_FORMATS["ibm_3.5_720k"] = FormatProfile(
 pf_35_320 = create_35_ssdd_base(sectors_per_track=8)
 FAT12_FORMATS["ibm_3.5_320k"] = FormatProfile(
     name="ibm_3.5_320k",
+    media_sizes=("3.5",),
     description='3.5" DD 320KB (80 tracks, 1 head, 8 sectors)',
     physical_format=pf_35_320,
     filesystem_config=FATVolumeInfo(
@@ -99,6 +102,7 @@ FAT12_FORMATS["ibm_3.5_320k"] = FormatProfile(
 pf_35_360 = create_35_ssdd_base(sectors_per_track=9)
 FAT12_FORMATS["ibm_3.5_360k"] = FormatProfile(
     name="ibm_3.5_360k",
+    media_sizes=("3.5",),
     description='3.5" DD 360KB (80 tracks, 1 head, 9 sectors)',
     physical_format=pf_35_360,
     filesystem_config=FATVolumeInfo(
@@ -116,6 +120,7 @@ FAT12_FORMATS["ibm_3.5_360k"] = FormatProfile(
 pf_35_640 = create_35_dsdd_base(sectors_per_track=8)
 FAT12_FORMATS["ibm_3.5_640k"] = FormatProfile(
     name="ibm_3.5_640k",
+    media_sizes=("3.5",),
     description='3.5" DD 640KB (80 tracks, 2 heads, 8 sectors)',
     physical_format=pf_35_640,
     filesystem_config=FATVolumeInfo(
@@ -133,6 +138,7 @@ FAT12_FORMATS["ibm_3.5_640k"] = FormatProfile(
 pf_35_800 = create_35_dsdd_base(sectors_per_track=10)
 FAT12_FORMATS["ibm_3.5_800k"] = FormatProfile(
     name="ibm_3.5_800k",
+    media_sizes=("3.5",),
     description='3.5" DD 800KB (80 tracks, 2 heads, 10 sectors)',
     physical_format=pf_35_800,
     filesystem_config=FATVolumeInfo(
@@ -151,6 +157,7 @@ pf_35_168 = create_35_dshd_base(sectors_per_track=21)
 pf_35_168.track_formats = [replace(pf_35_168.track_formats[0], interleave=INTERLEAVE_2)]
 FAT12_FORMATS["ibm_3.5_1.68m"] = FormatProfile(
     name="ibm_3.5_1.68m",
+    media_sizes=("3.5",),
     description='3.5" HD 1.68MB (80 tracks, 2 heads, 21 sectors)',
     physical_format=pf_35_168,
     filesystem_config=FATVolumeInfo(
@@ -169,6 +176,7 @@ pf_35_172 = create_35_dshd_base(sectors_per_track=21, cylinders=CYLINDERS_35_EXT
 pf_35_172.track_formats = [replace(pf_35_172.track_formats[0], interleave=INTERLEAVE_2)]
 FAT12_FORMATS["ibm_3.5_1.72m"] = FormatProfile(
     name="ibm_3.5_1.72m",
+    media_sizes=("3.5",),
     description='3.5" HD 1.72MB (82 tracks, 2 heads, 21 sectors)',
     physical_format=pf_35_172,
     filesystem_config=FATVolumeInfo(
@@ -186,6 +194,7 @@ FAT12_FORMATS["ibm_3.5_1.72m"] = FormatProfile(
 pf_288 = create_35_dsed_base(sectors_per_track=36)
 FAT12_FORMATS["ibm_3.5_2.88m"] = FormatProfile(
     name="ibm_3.5_2.88m",
+    media_sizes=("3.5",),
     description='3.5" ED 2.88MB (80 tracks, 2 heads, 36 sectors)',
     physical_format=pf_288,
     filesystem_config=FATVolumeInfo(
@@ -204,6 +213,7 @@ FAT12_FORMATS["ibm_3.5_2.88m"] = FormatProfile(
 pf_525_160 = create_525_ssdd_base(sectors_per_track=8)
 FAT12_FORMATS["ibm_5.25_160k"] = FormatProfile(
     name="ibm_5.25_160k",
+    media_sizes=("5.25",),
     description='5.25" DD 160KB (40 tracks, 1 head, 8 sectors)',
     physical_format=pf_525_160,
     filesystem_config=FATVolumeInfo(
@@ -221,6 +231,7 @@ FAT12_FORMATS["ibm_5.25_160k"] = FormatProfile(
 pf_525_180 = create_525_ssdd_base(sectors_per_track=9)
 FAT12_FORMATS["ibm_5.25_180k"] = FormatProfile(
     name="ibm_5.25_180k",
+    media_sizes=("5.25",),
     description='5.25" DD 180KB (40 tracks, 1 head, 9 sectors)',
     physical_format=pf_525_180,
     filesystem_config=FATVolumeInfo(
@@ -238,6 +249,7 @@ FAT12_FORMATS["ibm_5.25_180k"] = FormatProfile(
 pf_525_320 = create_525_dsdd_base(sectors_per_track=8)
 FAT12_FORMATS["ibm_5.25_320k"] = FormatProfile(
     name="ibm_5.25_320k",
+    media_sizes=("5.25",),
     description='5.25" DD 320KB (40 tracks, 2 heads, 8 sectors)',
     physical_format=pf_525_320,
     filesystem_config=FATVolumeInfo(
@@ -255,6 +267,7 @@ FAT12_FORMATS["ibm_5.25_320k"] = FormatProfile(
 pf_525_360 = create_525_dsdd_base(sectors_per_track=9)
 FAT12_FORMATS["ibm_5.25_360k"] = FormatProfile(
     name="ibm_5.25_360k",
+    media_sizes=("5.25",),
     description='5.25" DD 360KB (40 tracks, 2 heads, 9 sectors)',
     physical_format=pf_525_360,
     filesystem_config=FATVolumeInfo(
@@ -272,6 +285,7 @@ FAT12_FORMATS["ibm_5.25_360k"] = FormatProfile(
 pf_12 = create_525_dshd_base(sectors_per_track=15)
 FAT12_FORMATS["ibm_5.25_1.2m"] = FormatProfile(
     name="ibm_5.25_1.2m",
+    media_sizes=("5.25",),
     description='5.25" HD 1.2MB (80 tracks, 2 heads, 15 sectors)',
     physical_format=pf_12,
     filesystem_config=FATVolumeInfo(
@@ -289,6 +303,7 @@ FAT12_FORMATS["ibm_5.25_1.2m"] = FormatProfile(
 pf_8_250 = create_8inch_sssd_base()
 FAT12_FORMATS["ibm_8_250k"] = FormatProfile(
     name="ibm_8_250k",
+    media_sizes=("8",),
     description='8" SD 250KB (77 tracks, 1 head, 26 sectors)',
     physical_format=pf_8_250,
     filesystem_config=FATVolumeInfo(
@@ -308,6 +323,7 @@ pf_8_298 = create_8inch_sssd_base(
 )
 FAT12_FORMATS["ibm_8_298k"] = FormatProfile(
     name="ibm_8_298k",
+    media_sizes=("8",),
     description='8" SD 298KB (77 tracks, 1 head, 15 sectors)',
     physical_format=pf_8_298,
     filesystem_config=FATVolumeInfo(
@@ -327,6 +343,7 @@ pf_8_315 = create_8inch_sssd_base(
 )
 FAT12_FORMATS["ibm_8_315k"] = FormatProfile(
     name="ibm_8_315k",
+    media_sizes=("8",),
     description='8" SD 315KB (77 tracks, 1 head, 8 sectors)',
     physical_format=pf_8_315,
     filesystem_config=FATVolumeInfo(
@@ -344,6 +361,7 @@ FAT12_FORMATS["ibm_8_315k"] = FormatProfile(
 pf_8_500 = create_8inch_dssd_base()
 FAT12_FORMATS["ibm_8_500k"] = FormatProfile(
     name="ibm_8_500k",
+    media_sizes=("8",),
     description='8" SD 500KB (77 tracks, 2 heads, 26 sectors)',
     physical_format=pf_8_500,
     filesystem_config=FATVolumeInfo(
@@ -364,6 +382,7 @@ pf_8_590 = create_8inch_dssd_base(
 )
 FAT12_FORMATS["ibm_8_590k"] = FormatProfile(
     name="ibm_8_590k",
+    media_sizes=("8",),
     description='8" SD 590KB (77 tracks, 2 heads, 15 sectors)',
     physical_format=pf_8_590,
     filesystem_config=FATVolumeInfo(
@@ -384,6 +403,7 @@ pf_8_630 = create_8inch_ssdd_base(
 )
 FAT12_FORMATS["ibm_8_630k"] = FormatProfile(
     name="ibm_8_630k",
+    media_sizes=("8",),
     description='8" DD 630KB (77 tracks, 1 head, 8 sectors)',
     physical_format=pf_8_630,
     filesystem_config=FATVolumeInfo(
@@ -401,6 +421,7 @@ FAT12_FORMATS["ibm_8_630k"] = FormatProfile(
 pf_8_1025 = create_8inch_dsdd_base()
 FAT12_FORMATS["ibm_8_1025k"] = FormatProfile(
     name="ibm_8_1025k",
+    media_sizes=("8",),
     description='8" DD 1MB (77 tracks, 2 heads, 26 sectors)',
     physical_format=pf_8_1025,
     filesystem_config=FATVolumeInfo(
@@ -420,6 +441,7 @@ pf_8_1180 = create_8inch_dsdd_base(
 )
 FAT12_FORMATS["ibm_8_1180k"] = FormatProfile(
     name="ibm_8_1180k",
+    media_sizes=("8",),
     description='8" DD 1.2MB (77 tracks, 2 heads, 15 sectors)',
     physical_format=pf_8_1180,
     filesystem_config=FATVolumeInfo(
@@ -440,6 +462,7 @@ pf_8_1260 = create_8inch_dsdd_base(
 )
 FAT12_FORMATS["ibm_8_1260k"] = FormatProfile(
     name="ibm_8_1260k",
+    media_sizes=("8",),
     description='8" DD 1.25MB (77 tracks, 2 heads, 8 sectors)',
     physical_format=pf_8_1260,
     filesystem_config=FATVolumeInfo(
@@ -485,6 +508,7 @@ pf_rainbow = PhysicalFormat(
 )
 FAT12_FORMATS["dec_rainbow_400k"] = FormatProfile(
     name="dec_rainbow_400k",
+    media_sizes=("5.25",),
     description="DEC Rainbow RX50 400KB MS-DOS (80t/1h/10s/512b, 2:1 interleave)",
     physical_format=pf_rainbow,
     filesystem_config=FATVolumeInfo(

@@ -3,6 +3,7 @@ import logging
 from pathlib import Path
 from typing import Any, Optional
 
+from PyQt6.QtCore import QSignalBlocker
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -587,12 +588,19 @@ class CreateImageDialog(QDialog):
 
     def _create_size_widgets(self, layout: QVBoxLayout) -> None:
         """Creates widgets for disk size selection."""
+        from ..core.filesystem_registry import FilesystemRegistry
+
         size_layout = QHBoxLayout()
         size_layout.addWidget(QLabel("Disk Size:"))
         self.size_combo = QComboBox()
         self.size_combo.addItem('3.5"', "3.5")
         self.size_combo.addItem('5.25"', "5.25")
         self.size_combo.addItem('8"', "8")
+        self.size_combo.addItem("Logical blocks", "logical")
+        if any(
+            not p.media_sizes for p in FilesystemRegistry.get_all_formats().values()
+        ):
+            self.size_combo.addItem("Other", "other")
         self.size_combo.currentIndexChanged.connect(self._update_format_list)
         size_layout.addWidget(self.size_combo)
         size_layout.addStretch()
@@ -620,6 +628,7 @@ class CreateImageDialog(QDialog):
         self.format_params_group, self.format_widgets = (
             _create_format_parameters_group()
         )
+        self.format_widgets["cylinders_spin"].setMaximum(1000)
         main_layout.addWidget(self.format_params_group)
 
         self._create_volume_label_widgets(main_layout)
@@ -707,7 +716,8 @@ class CreateImageDialog(QDialog):
         Based on the state of the 'Advanced Settings' checkbox.
         """
         is_checked = self.advanced_checkbox.isChecked()
-        self.format_params_group.setEnabled(is_checked)
+        self.format_params_group.setVisible(is_checked)
+        self.adjustSize()
 
     def _update_file_name(self) -> None:
         """
@@ -731,31 +741,34 @@ class CreateImageDialog(QDialog):
             self.file_name_input.setText(f"{base_name}{extension}")
 
     def _update_format_list(self) -> None:
-        """
-        Updates the list of available formats based on the selected disk size.
-        """
-        current_data = self.format_combo.currentData()
-        self.format_combo.clear()
-        drive_size = self.size_combo.currentData()
+        """List writable filesystems with declared support for this medium."""
+        from ..core.filesystem_registry import FilesystemRegistry
 
-        try:
-            from ..core.filesystem_registry import FilesystemRegistry
-
-            all_formats = FilesystemRegistry.get_all_formats()
-            for name, profile in all_formats.items():
-                if f'{drive_size}"' in profile.description:
+        size = self.size_combo.currentData()
+        defaults = {
+            "3.5": "ibm_3.5_1.44m",
+            "5.25": "ibm_5.25_360k",
+            "8": "ibm_8_250k",
+            "logical": "rt11_logical_494",
+        }
+        with QSignalBlocker(self.format_combo):
+            current = self.format_combo.currentData()
+            self.format_combo.clear()
+            for name, profile in FilesystemRegistry.get_all_formats().items():
+                if size not in (profile.media_sizes or ("other",)):
+                    continue
+                fs_type = profile.get_filesystem_type()
+                if not fs_type:
+                    continue
+                fs = FilesystemRegistry.get_by_name(fs_type)
+                if fs and getattr(fs, "read_only", False) is not True:
                     self.format_combo.addItem(f"{profile.description} ({name})", name)
 
-            if self.format_combo.count() > 0:
-                idx_to_select = 0
-                if current_data is not None:
-                    found_idx = self.format_combo.findData(current_data)
-                    if found_idx != -1:
-                        idx_to_select = found_idx
-                self.format_combo.setCurrentIndex(idx_to_select)
-        except Exception as e:
-            logger.error(f"Error loading format definitions: {e}")
-
+            for choice in (current, defaults.get(size)):
+                index = self.format_combo.findData(choice)
+                if index >= 0:
+                    self.format_combo.setCurrentIndex(index)
+                    break
         self._on_format_changed()
 
 

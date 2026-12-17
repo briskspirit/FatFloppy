@@ -292,6 +292,7 @@ for variant_name, physical_format in _create_8inch_sssd_variants():
 
     CPM_FORMATS[format_name] = FormatProfile(
         name=format_name,
+        media_sizes=("8",),
         description=f'8" SSSD 250KB CP/M with {variant_name}',
         physical_format=physical_format,
         filesystem_config=DPB_8INCH_SSSD,
@@ -301,6 +302,7 @@ CPM_FORMATS["cpm_8_sssd_250k"] = CPM_FORMATS["cpm_8_sssd_250k_interleave6"]
 
 CPM_FORMATS["cpm_8_ssdd_imsai_mixed"] = FormatProfile(
     name="cpm_8_ssdd_imsai_mixed",
+    media_sizes=("8",),
     description='8" SSDD IMSAI Mixed Density (T0 FM, T1-76 MFM, ~500KB)',
     physical_format=_create_8inch_ssdd_imsai_mixed(),
     filesystem_config=DPB_8INCH_SSDD_IMSAI,
@@ -311,6 +313,7 @@ for variant_name, physical_format in _create_mits_altair_variants():
 
     CPM_FORMATS[format_name] = FormatProfile(
         name=format_name,
+        media_sizes=("8",),
         description=f'8" SSSD MITS Altair 308KB with {variant_name}',
         physical_format=physical_format,
         filesystem_config=DPB_8INCH_MITS,
@@ -345,6 +348,7 @@ pf_mits_mini = PhysicalFormat(
 )
 CPM_FORMATS["cpm_5.25_mits_mini_70k"] = FormatProfile(
     name="cpm_5.25_mits_mini_70k",
+    media_sizes=("5.25",),
     description='MITS Altair 5.25" minifloppy CP/M (35t/1h/16s, 137-byte sectors)',
     physical_format=pf_mits_mini,
     filesystem_config=DPB_525_MITS_MINI,
@@ -366,6 +370,7 @@ pf_525.track_formats = [
 
 CPM_FORMATS["cpm_5.25_100k"] = FormatProfile(
     name="cpm_5.25_100k",
+    media_sizes=("5.25",),
     description='5.25" SSSD 100KB CP/M 2.2 (40 tracks, 1 head, 10 sectors/track)',
     physical_format=pf_525,
     filesystem_config=DPB_525_SSSD,

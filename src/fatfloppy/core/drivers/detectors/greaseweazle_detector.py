@@ -91,7 +91,7 @@ class GreaseweazleFormatDetector(FormatDetector):
         matches = []
         for profile in self.known_formats.values():
             pf = profile.physical_format
-            if not pf or f'{self.drive_size}"' not in profile.description:
+            if not pf or self.drive_size not in profile.media_sizes:
                 continue
             if pf.heads != heads or not layout.matches(pf, 0, 0):
                 continue

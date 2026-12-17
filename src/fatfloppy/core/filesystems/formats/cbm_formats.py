@@ -6,6 +6,7 @@ from ...format_profile import FormatProfile
 CBM_FORMATS: dict[str, FormatProfile] = {
     "cbm_1541_d64": FormatProfile(
         name="cbm_1541_d64",
+        media_sizes=("5.25",),
         description=(
             '5.25" Commodore 1541 D64 (35 tracks, 683 sectors, 664 blocks free)'
         ),
@@ -15,6 +16,7 @@ CBM_FORMATS: dict[str, FormatProfile] = {
     ),
     "cbm_1541_d64_40track": FormatProfile(
         name="cbm_1541_d64_40track",
+        media_sizes=("5.25",),
         description='5.25" Commodore 1541 D64 extended (40 tracks, 768 sectors)',
         physical_format=build_physical_format("D64", 40),
         filesystem_config=layout_for_variant("D64", 40),
@@ -22,6 +24,7 @@ CBM_FORMATS: dict[str, FormatProfile] = {
     ),
     "cbm_1571_d71": FormatProfile(
         name="cbm_1571_d71",
+        media_sizes=("5.25",),
         description=(
             '5.25" Commodore 1571 D71 (70 tracks, 1366 sectors, 1328 blocks free)'
         ),
@@ -30,6 +33,7 @@ CBM_FORMATS: dict[str, FormatProfile] = {
     ),
     "cbm_1581_d81": FormatProfile(
         name="cbm_1581_d81",
+        media_sizes=("3.5",),
         description=(
             '3.5" Commodore 1581 D81 (80 tracks, 3200 sectors, 3160 blocks free)'
         ),

@@ -27,6 +27,8 @@ class FormatProfile:
                            determines the filesystem type.
         is_bootable: Whether this format is typically bootable.
         notes: Optional additional notes about the format.
+        media_sizes: Applicable drive sizes in inches, or "logical" for
+                     block images independent of a physical drive.
     """
 
     name: str
@@ -35,6 +37,7 @@ class FormatProfile:
     filesystem_config: Optional[Any] = None
     is_bootable: bool = False
     notes: Optional[str] = None
+    media_sizes: tuple[str, ...] = ()
 
     def get_filesystem_type(self) -> Optional[str]:
         """

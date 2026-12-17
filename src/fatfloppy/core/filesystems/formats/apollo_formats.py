@@ -16,6 +16,7 @@ from ..apollo_wbak_fs import ApolloWbakConfig
 APOLLO_WBAK_FORMATS: dict[str, FormatProfile] = {
     "apollo_1.2m_wbak": FormatProfile(
         name="apollo_1.2m_wbak",
+        media_sizes=("5.25", "8"),
         description=(
             '5.25"/8" Apollo DOMAIN 1.2MB (77x2x8x1024), wbak backup media (read-only)'
         ),
@@ -34,6 +35,7 @@ APOLLO_WBAK_FORMATS: dict[str, FormatProfile] = {
 APOLLO_AEGIS_FORMATS: dict[str, FormatProfile] = {
     "apollo_1.2m_aegis": FormatProfile(
         name="apollo_1.2m_aegis",
+        media_sizes=("5.25", "8"),
         description=(
             '5.25"/8" Apollo DOMAIN 1.2MB (77x2x8x1024), '
             "AEGIS native volume (read-only)"

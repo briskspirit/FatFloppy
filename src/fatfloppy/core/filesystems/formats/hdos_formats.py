@@ -60,6 +60,7 @@ pf_h17.track_formats = [
 
 HDOS_FORMATS["hdos_5.25_100k"] = FormatProfile(
     name="hdos_5.25_100k",
+    media_sizes=("5.25",),
     description=(
         '5.25" SSSD 100KB HDOS 2.0 (H17 format: 40 tracks, 1 head, 10 sectors/track)'
     ),
@@ -89,6 +90,7 @@ pf_h37.track_formats = [
 
 HDOS_FORMATS["hdos_5.25_200k_dssd"] = FormatProfile(
     name="hdos_5.25_200k_dssd",
+    media_sizes=("5.25",),
     description=(
         '5.25" DSSD 200KB HDOS 3.0 (H37 format: 40 tracks, 2 heads, 10 sectors/track)'
     ),
@@ -120,6 +122,7 @@ pf_h37_96tpi.track_formats = [
 
 HDOS_FORMATS["hdos_5.25_400k_dssd"] = FormatProfile(
     name="hdos_5.25_400k_dssd",
+    media_sizes=("5.25",),
     description=(
         '5.25" DSSD 400KB HDOS 3.0 '
         "(H37 96tpi format: 80 tracks, 2 heads, 10 sectors/track)"
@@ -142,6 +145,7 @@ pf_h47.track_formats = [replace(pf_h47.track_formats[0], interleave=H47_INTERLEA
 
 HDOS_FORMATS["hdos_8_1m_dsdd"] = FormatProfile(
     name="hdos_8_1m_dsdd",
+    media_sizes=("8",),
     description=(
         '8" DSDD 1MB HDOS 3.0 (H47 format: 77 tracks, 2 heads, 26 sectors/track)'
     ),
