@@ -196,6 +196,7 @@ class GreaseweazleDriver(DiskIODriver):
         self.drive: str = drive
         self.drive_size: str = drive_size
         self.physical_format: Optional[PhysicalFormat] = None
+        self.read_only = False
         self.verify_writes: bool = True
         self.uses_physical_heads: bool = True
 
@@ -300,6 +301,8 @@ class GreaseweazleDriver(DiskIODriver):
                 failed write, or, when verify_writes is set, a read-back
                 mismatch). Failed tracks are left dirty so they can be retried.
         """
+        if self.dirty_tracks and self.read_only:
+            raise PermissionError("Physical drive opened read-only")
         if not self.initialized or not self.dirty_tracks:
             self.logger.debug("Nothing to flush: not initialized or no dirty tracks")
             return
@@ -719,6 +722,8 @@ class GreaseweazleDriver(DiskIODriver):
             sector: The sector number.
             data: The sector data as a bytes object.
         """
+        if self.read_only:
+            raise PermissionError("Physical drive opened read-only")
         self.logger.debug(
             f"Writing sector C:{cylinder} H:{head} LS:{sector}, {len(data)} bytes"
         )
