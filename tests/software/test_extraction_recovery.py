@@ -134,3 +134,43 @@ def test_cbm_closed_empty_file_is_complete(controller, tmp_path):
     result = Extraction(controller).run([Output("/HELLO", target, False)])
     assert result.summary() == "1 copied, 0 partial, 0 skipped, 0 failed."
     assert target.read_bytes() == b""
+
+
+@pytest.mark.parametrize(
+    "fault,size", [("cycle", 512), ("short", 512), ("bad_last_index", 1024)]
+)
+def test_hdos_incomplete_group_chain_reports_only_unique_sectors(
+    controller, tmp_path, fault, size
+):
+    image = tmp_path / "broken.h8d"
+    profile = "hdos_5.25_100k"
+    payload = b"A" * 512 + b"B" * 256
+    assert controller.format_disk_media(profile, file_path=str(image))
+    assert controller.write_file("/KEEP.BIN", payload)
+    controller.close_disk()
+
+    raw = bytearray(image.read_bytes())
+    directory_lba, grt_lba = struct.unpack_from("<HH", raw, 9 * 256 + 3)
+    entry = directory_lba * 256
+    first = raw[entry + 16]
+    if fault == "bad_last_index":
+        raw[entry + 18] = 255
+    else:
+        raw[grt_lba * 256 + first] = first if fault == "cycle" else 0
+    image.write_bytes(raw)
+    assert controller.open_disk(str(image), "IMG", format_info={"format_name": profile})
+    assert controller.list_directory()[0]["size"] == size
+    transfer = Extraction(controller)
+    host = tmp_path / "KEEP.BIN"
+    host.write_bytes(b"keep this")
+    result = transfer.run([Output("/KEEP.BIN", host, False, replace=True)])
+    assert "cannot replace" in result.errors[0]
+    assert host.read_bytes() == b"keep this"
+
+    recovered = tmp_path / "recovered"
+    result = transfer.run([Output("/KEEP.BIN", recovered, False)])
+    assert result.partial == ["/KEEP.BIN"]
+    data = recovered.read_bytes()
+    assert len(data) == size
+    assert data[: len(payload)] == payload[:size]
+    assert image.read_bytes() == raw

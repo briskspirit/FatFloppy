@@ -1082,6 +1082,10 @@ class HDOSFilesystem(Filesystem):
             IOError: If the filesystem is not valid or a read error occurs.
             FileNotFoundError: If the specified file does not exist.
         """
+        return self.read_file_with_status(path)[0]
+
+    def read_file_with_status(self, path: str) -> tuple[bytes, bool]:
+        """Return complete stored sectors and flag an incomplete group chain."""
         if self.get_validity_score() < self.validity_threshold:
             raise OSError("Filesystem is not valid or not recognized as HDOS.")
 
@@ -1103,52 +1107,19 @@ class HDOSFilesystem(Filesystem):
         if not target_entry:
             raise FileNotFoundError(f"File not found: {path}")
 
-        file_data = bytearray()
-        current_group = target_entry.first_group
-
-        sectors_per_group = (
-            self.label.cluster_factor if self.label.cluster_factor > 0 else 1
-        )
-        data_area_start_lba = self._data_base_lba()
-
-        for _ in range(self.disk.physical_format.total_sectors):
-            if current_group == 0:
-                break
-            if not (0 < current_group < len(self._grt)):
-                raise OSError(
-                    f"Corrupt file chain: group {current_group} is out of GRT bounds."
-                )
-
-            start_lba_of_group = data_area_start_lba + (
-                (current_group - 1) * sectors_per_group
+        ranges, partial = self._file_ranges(target_entry)
+        if partial:
+            self.logger.warning(
+                f"Damaged HDOS chain for {path}, recovering available sectors"
             )
-
-            sectors_to_read = sectors_per_group
-            if current_group == target_entry.last_group:
-                # Clamp the untrusted last-sector index so a corrupt entry cannot
-                # read past the group into other files' data (audit hdos_fs.py:1025).
-                sectors_to_read = min(target_entry.last_sector_index, sectors_per_group)
-                if target_entry.last_sector_index > sectors_per_group:
-                    self.logger.warning(
-                        f"Clamped last_sector_index {target_entry.last_sector_index} "
-                        f"to {sectors_per_group} for file '{path}'."
-                    )
-
-            for i in range(sectors_to_read):
+        file_data = bytearray()
+        for sectors in ranges:
+            for lba in sectors:
                 try:
-                    file_data.extend(self._read_lba(start_lba_of_group + i))
+                    file_data.extend(self._read_lba(lba))
                 except (OSError, ValueError) as e:
-                    self.logger.error(
-                        f"Failed to read LBA {start_lba_of_group + i} for "
-                        f"file {path}: {e}"
-                    )
-                    raise OSError(f"Failed reading LBA {start_lba_of_group + i}") from e
-
-            if current_group == target_entry.last_group:
-                break
-            current_group = self._grt[current_group]
-
-        return bytes(file_data[: self._calculate_file_size(target_entry)])
+                    raise OSError(f"Failed reading LBA {lba} for {path}") from e
+        return bytes(file_data), partial
 
     def suggest_import_name(
         self, host_name: str, existing_names: Iterable[str], is_dir: bool = False
@@ -1392,61 +1363,45 @@ class HDOSFilesystem(Filesystem):
                     f"only letters and digits (name and extension): '{raw}'"
                 )
 
+    def _file_ranges(self, entry: HDOSDirectoryEntry) -> tuple[list[range], bool]:
+        """Return each readable group once, with its recoverable sector range."""
+        group = entry.first_group
+        if not group:
+            return [], bool(entry.last_group or entry.last_sector_index)
+
+        spg = self.label.cluster_factor or 1
+        data_base = self._data_base_lba()
+        ranges = []
+        seen = set()
+        while group and group not in seen:
+            if not 0 < group < len(self._grt):
+                raise OSError(
+                    f"Corrupt file chain: group {group} is out of GRT bounds."
+                )
+            seen.add(group)
+            start = data_base + (group - 1) * spg
+            if group == entry.last_group:
+                # Only the declared final group uses the last-sector index.
+                # Never read past it, even if the directory entry is damaged.
+                count = min(entry.last_sector_index, spg)
+                ranges.append(range(start, start + count))
+                return ranges, not 1 <= entry.last_sector_index <= spg
+            ranges.append(range(start, start + spg))
+            group = self._grt[group]
+
+        # Premature termination or a cycle. Keep the unique readable prefix.
+        return ranges, True
+
     def _calculate_file_size(self, entry: HDOSDirectoryEntry) -> int:
-        """
-        Calculates the allocated size of a file based on its directory entry.
-
-        HDOS doesn't store exact file sizes, only which groups are allocated
-        and how many sectors in the last group contain data.
-
-        Args:
-            entry: The directory entry for the file.
-
-        Returns:
-            The calculated file size in bytes.
-        """
+        """The available HDOS file size, measured in complete stored sectors."""
         if not self._grt or not self.label:
             return 0
-
-        if entry.first_group == 0:
+        try:
+            ranges, _ = self._file_ranges(entry)
+        except OSError as exc:
+            self.logger.warning(f"File '{entry.get_filename()}': {exc}")
             return 0
-
-        group_count = 0
-        current_group = entry.first_group
-
-        for _ in range(len(self._grt)):
-            if current_group == 0:
-                break
-            if not (0 < current_group < len(self._grt)):
-                self.logger.warning(
-                    f"File '{entry.get_filename()}' has corrupt chain at "
-                    f"group {current_group}."
-                )
-                return 0
-
-            group_count += 1
-            if current_group == entry.last_group:
-                break
-            current_group = self._grt[current_group]
-
-        if group_count == 0:
-            return 0
-
-        sectors_per_group = (
-            self.label.cluster_factor if self.label.cluster_factor > 0 else 1
-        )
-
-        if group_count > 1:
-            full_groups_sectors = (group_count - 1) * sectors_per_group
-        else:
-            full_groups_sectors = 0
-
-        # Clamp the untrusted last-sector index so a corrupt entry cannot inflate
-        # the reported file size (audit hdos_fs.py:1025).
-        last_group_sectors = min(entry.last_sector_index, sectors_per_group)
-
-        total_sectors = full_groups_sectors + last_group_sectors
-        return total_sectors * HDOS_BYTES_PER_SECTOR
+        return sum(map(len, ranges)) * HDOS_BYTES_PER_SECTOR
 
     def _create_and_write_dir_entry(
         self,
