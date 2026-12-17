@@ -343,3 +343,66 @@ def test_gui_failed_save_then_discard_and_close_keeps_original(
         window.close()
         window.deleteLater()
         qapp.processEvents()
+
+
+@pytest.mark.parametrize("action", ["mkdir", "delete", "recursive"])
+@pytest.mark.parametrize("failure", ["intermediate", "publish"])
+def test_failed_directory_operation_never_commits_on_close(
+    tmp_path, action, failure, monkeypatch
+):
+    c, path = _create(tmp_path)
+    assert c.create_directory("/DIR")
+    assert c.write_file("/DIR/CHILD", b"child")
+    before = path.read_bytes()
+    state = _state(c)
+    original = Path.replace
+
+    def replace(src, dest):
+        if dest == path and failure == "publish":
+            raise OSError("publication failed")
+        return original(src, dest)
+
+    def fail(*_args):
+        assert _state(c) == state
+        raise OSError("intermediate failure")
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "replace", replace)
+        if failure == "intermediate":
+            m.setattr(type(c.filesystem), "_commit_fat", fail)
+        if action == "recursive" and failure == "intermediate":
+            assert not c.delete_item_recursive("/DIR")
+        else:
+            with pytest.raises(OSError):
+                if action == "mkdir":
+                    c.create_directory("/NEW")
+                elif action == "delete":
+                    c.delete_item("/NOTE.TXT")
+                else:
+                    c.delete_item_recursive("/DIR")
+    assert not c.driver.dirty and _state(c) == state
+    assert c.read_file("/DIR/CHILD") == b"child"
+    c.close_disk()
+    assert path.read_bytes() == before
+    assert c.open_disk(str(path))
+    assert c.read_file("/NOTE.TXT") == ORIGINAL
+    assert c.read_file("/DIR/CHILD") == b"child"
+    assert "NEW" not in _contents(c)
+    c.close_disk()
+
+
+def test_mount_visible_during_transaction_stays_committed(tmp_path, monkeypatch):
+    c, path = _create(tmp_path)
+    original = c.write_file
+    before = path.read_bytes()
+
+    def observe(name, data):
+        assert original(name, data)
+        assert c.read_file(name) == ORIGINAL
+        assert path.read_bytes() == before
+        return True
+
+    monkeypatch.setattr(c, "write_file", observe)
+    assert c.save_file_to_image("/NOTE.TXT", REPLACEMENT)
+    assert c.read_file("/NOTE.TXT") == REPLACEMENT
+    c.close_disk()

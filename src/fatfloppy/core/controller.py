@@ -2,6 +2,8 @@
 import copy
 import shutil
 import tempfile
+from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Optional
@@ -45,6 +47,11 @@ class DiskController:
         self._detection_cached: bool = False
         self._cached_format_name: Optional[str] = None
         self._drive_size_hint: str = "3.5"
+        # Keep write_file hooks working inside a save without swapping any
+        # public mount state or redirecting readers on another thread.
+        self._write_target: ContextVar[Optional[Filesystem]] = ContextVar(
+            "write_target", default=None
+        )
 
     @property
     def write_block_reason(self) -> Optional[str]:
@@ -193,22 +200,7 @@ class DiskController:
             ValueError: If path is invalid.
             NotImplementedError: If filesystem doesn't support directories.
         """
-        if not self.filesystem:
-            self.logger.error("create_directory called but no filesystem is active.")
-            return False
-        self._require_writable()
-        try:
-            self.filesystem.create_directory(path)
-            self.logger.debug(f"Created directory {path}")
-            return True
-        except (OSError, ValueError, NotImplementedError) as e:
-            self.logger.error(f"Error creating directory {path}: {e}")
-            raise
-        except Exception as e:
-            self.logger.exception(
-                f"An unexpected error occurred while creating directory {path}: {e}"
-            )
-            raise
+        return self._mutate(lambda fs: fs.create_directory(path))
 
     def delete_item(self, path: str) -> bool:
         """
@@ -226,22 +218,7 @@ class DiskController:
             NotImplementedError: If filesystem doesn't support deletion.
             FileNotFoundError: If the item doesn't exist.
         """
-        if not self.filesystem:
-            self.logger.error("delete_item called but no filesystem is active.")
-            return False
-        self._require_writable()
-        try:
-            self.filesystem.delete(path)
-            self.logger.debug(f"Deleted item {path}")
-            return True
-        except (OSError, ValueError, NotImplementedError, FileNotFoundError) as e:
-            self.logger.error(f"Error deleting item {path}: {e}")
-            raise
-        except Exception as e:
-            self.logger.exception(
-                f"An unexpected error occurred while deleting {path}: {e}"
-            )
-            raise
+        return self._mutate(lambda fs: fs.delete(path))
 
     def delete_item_recursive(self, path: str) -> bool:
         """
@@ -259,25 +236,7 @@ class DiskController:
             NotImplementedError: If filesystem doesn't support deletion.
             FileNotFoundError: If the item doesn't exist.
         """
-        if not self.filesystem:
-            self.logger.error(
-                "delete_item_recursive called but no filesystem is active."
-            )
-            return False
-        self._require_writable()
-        try:
-            success = self.filesystem.delete_recursive(path)
-            if success:
-                self.logger.debug(f"Deleted item recursively {path}")
-            return success
-        except (OSError, ValueError, NotImplementedError, FileNotFoundError) as e:
-            self.logger.error(f"Error deleting item recursively {path}: {e}")
-            raise
-        except Exception as e:
-            self.logger.exception(
-                f"An unexpected error occurred while recursively deleting {path}: {e}"
-            )
-            raise
+        return self._mutate(lambda fs: fs.delete_recursive(path))
 
     def detect_format(
         self,
@@ -827,7 +786,8 @@ class DiskController:
             return False
         self._require_writable()
         try:
-            self.filesystem.write_file(path, data)
+            filesystem = self._write_target.get() or self.filesystem
+            filesystem.write_file(path, data)
             self.logger.debug(f"Wrote file {path} with size {len(data)} bytes")
             return True
         except (OSError, ValueError, NotImplementedError) as e:
@@ -840,29 +800,37 @@ class DiskController:
             raise
 
     def save_file_to_image(self, path: str, data: bytes) -> bool:
-        """Publish an image file write only after every filesystem step succeeds.
-
-        Filesystems may flush intermediate states during replacement. Perform
-        those operations on a connected copy of the open image graph, directed
-        at a private staging file. A failed save leaves both the original image
-        and its exact open state (including earlier pending edits) available.
-
-        This synchronous image-only operation retains the controller identity
-        so existing write_file hooks still run against the staged graph. The
-        low-level write_file API and physical-device writes keep their existing
-        behavior.
-        """
+        """Stage an exact editor replacement or create a file in an image."""
         if not self.driver or not self.disk or not self.filesystem:
             return False
         if self.driver.driver_category == "physical":
             raise ValueError("Staged file saves require an image driver")
+        path = self.filesystem.resolve_save_path(path)
+
+        def write(filesystem):
+            token = self._write_target.set(filesystem)
+            try:
+                return bool(self.write_file(path, data))
+            finally:
+                self._write_target.reset(token)
+
+        return self._mutate(write)
+
+    def _mutate(self, operation: Callable[[Filesystem], Optional[bool]]) -> bool:
+        """Commit one logical mutation, including any intermediate driver flushes.
+
+        Physical operations use the driver's verification and retry machinery.
+        Image operations work on an isolated graph. A false result or exception
+        discards the entire graph, leaving even previously buffered edits intact.
+        """
+        if not self.filesystem:
+            return False
+        self._require_writable()
+        if self.driver.driver_category == "physical":
+            return operation(self.filesystem) is not False
         original_path = getattr(self.driver, "file_path", None)
         if not original_path:
             raise ValueError("The image driver has no destination path")
-        self._require_writable()
-        path = self.filesystem.resolve_save_path(path)
-        # Follow a selected symlink without replacing the link itself; retain
-        # the original spelling in the adopted driver and the window title.
         target = Path(original_path).resolve()
         attributes = (
             "driver",
@@ -871,39 +839,38 @@ class DiskController:
             "physical_format",
             "active_filesystem_config",
         )
-        original = tuple(getattr(self, name) for name in attributes)
-        # One deepcopy preserves driver/disk/filesystem/BAM aliases and cycles.
-        candidate = copy.deepcopy(original)
+        # A single deepcopy preserves driver/disk/filesystem/BAM aliases and cycles.
+        candidate = copy.deepcopy({name: getattr(self, name) for name in attributes})
+        driver = candidate["driver"]
+        filesystem = candidate["filesystem"]
         published = False
         try:
             with tempfile.TemporaryDirectory(
                 prefix=".fatfloppy-save-", dir=target.parent
             ) as staging_dir:
                 staged = Path(staging_dir) / target.name
-                candidate[0].file_path = str(staged)
-                for name, value in zip(attributes, candidate):
-                    setattr(self, name, value)
-                # Seed even a clean image from its current buffered state.
-                # No flush is allowed to reach the original destination.
-                self.driver.dirty = True
-                self.flush()
-                if not self.write_file(path, data):
-                    return False
-                self.flush()
+                driver.file_path = str(staged)
+                driver.dirty = True
+                driver.flush()
+                filesystem._staged_image_write = True
+                try:
+                    if operation(filesystem) is False:
+                        return False
+                finally:
+                    del filesystem._staged_image_write
+                driver.flush()
+                if driver.dirty or not staged.is_file():
+                    raise OSError("Image mutation was not flushed")
                 if target.exists():
                     shutil.copymode(target, staged)
-                self.driver.file_path = original_path
+                driver.file_path = original_path
                 staged.replace(target)
                 published = True
+                self.__dict__.update(candidate)
         except OSError as exc:
             if not published:
                 raise
-            # A cleanup error after the atomic rename cannot undo the save.
             self.logger.warning(f"Image saved, but staging cleanup failed: {exc}")
-        finally:
-            if not published:
-                for name, value in zip(attributes, original):
-                    setattr(self, name, value)
         return True
 
     def _apply_user_format(self, format_info: dict[str, Any]) -> None:
