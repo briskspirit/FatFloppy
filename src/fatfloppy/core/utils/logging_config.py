@@ -39,15 +39,18 @@ def setup_logger() -> None:
     """
     Sets up the root logger for the application.
 
-    Configures console logging (DEBUG) and, if possible, a timestamped file in
-    the platform log directory. If the log directory or file cannot be created,
+    Both console and file logs default to INFO. Set FATFLOPPY_LOG_LEVEL=DEBUG
+    for detailed sector traces. If the log directory or file cannot be created,
     logging falls back to console-only instead of crashing the application.
     Safe to call more than once: the file handler is attached at most once.
     """
     global _LOG_FILE_HANDLER_ATTACHED
 
+    level = os.environ.get("FATFLOPPY_LOG_LEVEL", "INFO").strip().upper()
+    if level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+        level = "INFO"
     logging.basicConfig(
-        level=logging.DEBUG,
+        level=level,
         format=LOG_FORMAT,
         datefmt=DATE_FORMAT,
         stream=sys.stdout,

@@ -271,7 +271,7 @@ class IMGImageDriver(DiskIODriver):
         if offset < 0 or offset + bytes_per_sector > len(self.image_data):
             raise OSError(f"Sector C:{cylinder} H:{head} S:{sector} out of bounds")
 
-        self.logger.debug(f"Reading sector C:{cylinder} H:{head} S:{sector}")
+        self.logger.debug("Reading sector C:%d H:%d S:%d", cylinder, head, sector)
         return bytes(self.image_data[offset : offset + bytes_per_sector])
 
     def set_physical_format(self, physical_format: PhysicalFormat) -> None:
@@ -377,7 +377,7 @@ class IMGImageDriver(DiskIODriver):
 
         self.image_data[offset : offset + bytes_per_sector] = data
         self.dirty = True
-        self.logger.debug(f"Wrote sector C:{cylinder} H:{head} S:{sector}")
+        self.logger.debug("Wrote sector C:%d H:%d S:%d", cylinder, head, sector)
 
     def _calculate_sector_offset(self, cylinder: int, head: int, sector: int) -> int:
         """
