@@ -117,3 +117,36 @@ def test_directory_reread_failure_does_not_remove_old_entry(cpm_image, operation
     assert image.read_bytes() == before
     fs._cached_directory = None
     assert fs.read_file("/KEEP.BIN") == b"K" * 1024
+
+
+def test_import_cannot_replace_a_file_beyond_a_cached_directory_prefix(tmp_path):
+    controller = DiskController()
+    path = tmp_path / "partial.img"
+    try:
+        assert controller.format_disk_media("cpm_5.25_100k", file_path=str(path))
+        for index in range(4):
+            assert controller.write_file(f"/EMPTY{index}.BIN", b"")
+        assert controller.write_file("/U1:KEEP.BIN", b"original")
+        before = path.read_bytes()
+        fs = controller.filesystem
+        read = fs._read_logical_sector
+
+        def transient_failure(track, sector):
+            if (track, sector) == (fs.dpb.off, 1):
+                raise OSError("temporary read failure")
+            return read(track, sector)
+
+        with patch.object(fs, "_read_logical_sector", transient_failure):
+            assert len(controller.list_directory("/")) == 4
+            with pytest.raises(OSError, match="directory"):
+                fs.resolve_import_path("/", "U1:KEEP.BIN")
+
+        # The failing read is gone, but a recovery listing is still cached.
+        with pytest.raises(FileExistsError, match="KEEP.BIN"):
+            controller.import_file("/", "u1:keep.bin", b"replacement")
+        assert path.read_bytes() == before
+        assert controller.import_file("/", "U0:KEEP.BIN", b"new")
+        assert controller.read_file("/U0:KEEP.BIN").startswith(b"new")
+        assert controller.read_file("/U1:KEEP.BIN").startswith(b"original")
+    finally:
+        controller.close_disk()

@@ -1351,8 +1351,14 @@ class CPMFilesystem(Filesystem):
         self._validate_write_filename(name)
         user, filename = self._parse_cpm_path(name)
         path = f"/U{user}:{filename}"
+        # The browser may have recovered only the first directory sectors.
+        # Missing names in that cache must never authorize a replacement.
+        if self.get_validity_score() < self.validity_threshold:
+            raise OSError("Filesystem not valid")
+        entries = self._read_directory_entries(require_complete=True)
         if any(
-            entry.path.upper() == path.upper() for entry in self.list_directory("/")
+            entry.user == user and entry.get_filename().upper() == filename
+            for entry in entries
         ):
             raise FileExistsError(f"{path} already exists")
         return path
