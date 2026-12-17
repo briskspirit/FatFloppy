@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, ClassVar, Optional
 
 from ..._version import __version__ as fatfloppy_version
-from ..format_profile import FormatProfile
+from ..format_profile import FormatProfile, cpm_profile_hint
 from ..physical_format import PhysicalFormat, TrackFormat
 from ..utils.atomic_io import atomic_write
 from ..utils.logging_config import get_logger
@@ -567,21 +567,7 @@ class IMDImageDriver(DiskIODriver):
             profile: Optional FormatProfile with additional metadata.
         """
         # Sector IDs encode rotation, not the filesystem's logical order.
-        # Carry a known CP/M mapping in the comment of newly created images.
-        if (
-            profile
-            and profile.name != "unconfirmed"
-            and profile.get_filesystem_type() == "CPM"
-        ):
-            from ..filesystem_registry import FilesystemRegistry
-
-            for name, known in FilesystemRegistry.get_all_formats().items():
-                if (
-                    known.filesystem_config == profile.filesystem_config
-                    and known.physical_format == physical_format
-                ):
-                    self.comment += f"\r\nFatFloppy profile={name}"
-                    break
+        self.comment += cpm_profile_hint(profile, physical_format)
         self.format_imd(
             profile
             if profile

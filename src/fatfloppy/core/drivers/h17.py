@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar, Optional
 
+from ..format_profile import cpm_profile_hint
 from ..physical_format import PhysicalFormat, TrackFormat
 from ..utils.atomic_io import atomic_write
 from ..utils.logging_config import get_logger
@@ -588,7 +589,7 @@ class H17ImageDriver(DiskIODriver):
             scheme=scheme,
             hdos_volume=hdos_volume,
             label=label,
-            comment="Created by FatFloppy",
+            comment="Created by FatFloppy" + cpm_profile_hint(profile, physical_format),
         )
 
     def prepare_for_format_application(

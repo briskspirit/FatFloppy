@@ -62,3 +62,23 @@ class FormatProfile:
                 return fs_class.filesystem_type
 
         return None
+
+
+def cpm_profile_hint(profile: Optional[FormatProfile], geometry: PhysicalFormat) -> str:
+    """Preserve only a confirmed, reproducible CP/M mapping in a new archive."""
+    if (
+        not profile
+        or profile.name == "unconfirmed"
+        or profile.get_filesystem_type() != "CPM"
+    ):
+        return ""
+
+    from .filesystem_registry import FilesystemRegistry
+
+    for name, known in FilesystemRegistry.get_all_formats().items():
+        if (
+            known.filesystem_config == profile.filesystem_config
+            and known.physical_format == geometry
+        ):
+            return f"\r\nFatFloppy profile={name}"
+    return ""
