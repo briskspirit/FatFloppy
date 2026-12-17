@@ -119,8 +119,11 @@ def test_nonuniform_tracks_keep_cylinder_order_and_physical_ids(
     expected = {}
     offset = 0
     for cylinder, side, ids in tracks:
-        for sector_id in ids:
+        for logical_index, sector_id in enumerate(ids):
             if side == head:
                 expected[cylinder, side, sector_id] = offset
+                tooltip = rendered[cylinder, side, sector_id][2]
+                assert f"Logical index on track: {logical_index}" in tooltip
+                assert f"PhysSec:{sector_id} (physical sector ID)" in tooltip
             offset += 1
     assert {key: value[0] for key, value in rendered.items()} == expected

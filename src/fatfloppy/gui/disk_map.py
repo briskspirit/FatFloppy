@@ -232,6 +232,7 @@ class DiskMapView:
         lba: int,
         cylinder: int,
         head: int,
+        logical_index: int,
         physical_sector_id: int,
         layout_info: dict[str, Any],
     ) -> tuple[Optional[int], QBrush, str]:
@@ -259,6 +260,7 @@ class DiskMapView:
         unit = self._get_allocation_unit(lba, layout_info)
         tooltip = (
             f"LBA: {lba}\nC:{cylinder} H:{head} PhysSec:{physical_sector_id}"
+            f" (physical sector ID)\nLogical index on track: {logical_index}"
             f"\nType: {description}"
         )
         if unit is not None:
@@ -332,7 +334,7 @@ class DiskMapView:
         note_x = self.view.width() - 10
         note_y = self.view.height() - 15
 
-        note_text = "Logical disk layout (sectors numbered sequentially 0, 1, 2, ...)"
+        note_text = "Logical order · Hover for physical IDs"
         text_item = QGraphicsSimpleTextItem(note_text)
 
         note_font = QFont(font)
@@ -508,7 +510,7 @@ class DiskMapView:
             physical_sector_id = track_format.logical_to_physical_sector(logical_index)
 
             unit, brush, tooltip = self._sector_appearance(
-                lba, c, h, physical_sector_id, layout_info
+                lba, c, h, logical_index, physical_sector_id, layout_info
             )
 
             theta_start = math.radians(logical_index * angle_per_sector_deg)
