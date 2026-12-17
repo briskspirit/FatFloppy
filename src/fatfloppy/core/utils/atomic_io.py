@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 
 
-def atomic_write(file_path: str, data: bytes) -> None:
+def atomic_write(file_path: str, data: bytes, *, replace: bool = True) -> None:
     """
     Atomically writes ``data`` to ``file_path``.
 
@@ -27,6 +27,7 @@ def atomic_write(file_path: str, data: bytes) -> None:
     Args:
         file_path: Destination path.
         data: Bytes to write.
+        replace: If false, never replace an existing destination.
 
     Raises:
         OSError: If the data cannot be written or the rename fails.
@@ -38,6 +39,8 @@ def atomic_write(file_path: str, data: bytes) -> None:
     # Special files (character devices like /dev/null, FIFOs, etc.) cannot be
     # atomically replaced - a rename would swap the node for a regular file.
     # Write to them directly; there is nothing to protect.
+    if not replace and (target.exists() or Path(file_path).is_symlink()):
+        raise FileExistsError(file_path)
     if target.exists() and not target.is_file():
         with target.open("wb") as f:
             f.write(data)
@@ -55,7 +58,18 @@ def atomic_write(file_path: str, data: bytes) -> None:
             if mode is not None:
                 tmp_path.chmod(mode)
             os.fsync(f.fileno())
-        tmp_path.replace(target)
+        if replace:
+            tmp_path.replace(target)
+        else:
+            # Reserve the name exclusively even on FAT hosts without hard links.
+            # A racing copy must never overwrite another file.
+            with target.open("xb"):
+                pass
+            try:
+                tmp_path.replace(target)
+            except BaseException:
+                target.unlink(missing_ok=True)
+                raise
     except BaseException:
         with contextlib.suppress(OSError):
             tmp_path.unlink()

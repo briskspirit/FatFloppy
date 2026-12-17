@@ -266,3 +266,91 @@ def test_drag_keeps_case_and_file_directory_collisions_separate(browser):
         "COPY_ALL (2)/README": b"inside colliding directory",
         "COPY_ALL (2)/Readme (2)": b"nested case collision",
     }
+
+
+@pytest.mark.parametrize("alias", ["source", "symlink", "hardlink", "existing"])
+def test_extraction_preflights_whole_batch(
+    browser, cbm_controller, tmp_path, monkeypatch, alias
+):
+    parent, tree, _, _ = browser
+    parent.controller = cbm_controller
+    source = Path(cbm_controller.driver.file_path)
+    for name in ["FIRST", "DISK.D64" if alias == "source" else "ALIAS"]:
+        assert cbm_controller.write_file("/" + name, b"replacement")
+        select_nodes(tree, [(name, False)])
+    cbm_controller.driver.flush()
+    before = source.read_bytes()
+    target = tmp_path / "ALIAS"
+    if alias == "source":
+        # Case-sensitive hosts need an exact match too.
+        tree.topLevelItem(1).node.name = source.name
+    elif alias == "symlink":
+        target.symlink_to(source)
+    elif alias == "hardlink":
+        target.hardlink_to(source)
+    else:
+        target.write_bytes(b"original")
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_: str(tmp_path))
+    manager = manager_for(parent)
+    failures, successes = [], []
+    manager.error_occurred.connect(lambda _, msg: failures.append(msg))
+    manager.operation_complete.connect(successes.append)
+    manager.extract_selected_items()
+    assert failures and not successes
+    assert source.read_bytes() == before
+    assert not (tmp_path / "FIRST").exists()
+    if alias == "existing":
+        assert target.read_bytes() == b"original"
+
+
+def test_single_extract_even_confirmed_cannot_replace_source(
+    browser, cbm_controller, monkeypatch
+):
+    parent, tree, _, _ = browser
+    parent.controller = cbm_controller
+    assert cbm_controller.write_file("/TEST", b"replacement")
+    select_nodes(tree, [("TEST", False)])
+    source = Path(cbm_controller.driver.file_path)
+    before = source.read_bytes()
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(source), ""))
+    manager = manager_for(parent)
+    errors = []
+    manager.error_occurred.connect(lambda _, msg: errors.append(msg))
+    manager.extract_selected_items()
+    assert "open disk image" in errors[0]
+    assert source.read_bytes() == before
+
+
+@pytest.mark.parametrize("failure", ["list", "read", "publish"])
+def test_incomplete_extraction_reports_error(
+    browser, cbm_controller, tmp_path, monkeypatch, failure
+):
+    parent, tree, _, _ = browser
+    parent.controller = cbm_controller
+    select_nodes(tree, [("DOCS", True)])
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_: str(tmp_path))
+
+    def fail(*_):
+        raise OSError("injected")
+
+    if failure == "list":
+        monkeypatch.setattr(cbm_controller.filesystem, "list_directory", fail)
+    else:
+        monkeypatch.setattr(
+            cbm_controller,
+            "list_directory_strict",
+            lambda _: [{"name": "DATA", "is_dir": False}],
+        )
+        monkeypatch.setattr(
+            cbm_controller,
+            "read_file",
+            lambda _: None if failure == "read" else b"bytes",
+        )
+        monkeypatch.setattr(Path, "replace", fail)
+    manager = manager_for(parent)
+    errors, successes = [], []
+    manager.error_occurred.connect(lambda _, msg: errors.append(msg))
+    manager.operation_complete.connect(successes.append)
+    manager.extract_selected_items()
+    assert not successes and "1 failed" in errors[0]
+    assert not list((tmp_path / "DOCS").glob("*"))

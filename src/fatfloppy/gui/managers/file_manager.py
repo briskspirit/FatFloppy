@@ -17,6 +17,22 @@ from fatfloppy.core.filesystems.fs_base import (
     default_suggest_import_name,
 )
 
+from ..extraction import (
+    Extraction,
+    Output,
+    _host_extraction_path,
+    _source_child_path,
+)
+from ..extraction import (
+    _safe_local_join as _safe_local_join,
+)
+from ..extraction import (
+    _sanitize_local_name as _sanitize_local_name,
+)
+from ..extraction import (
+    _unique_host_name as _unique_host_name,
+)
+
 
 def _active_filesystem(manager):
     """
@@ -48,104 +64,9 @@ def _source_display_name(controller, path: str) -> str:
     return Path(path).name
 
 
-def _unique_host_name(name: str, used: set[str]) -> str:
-    """
-    Uniquifies a host filename within a batch.
-
-    Two distinct on-disk names can map to the same host-safe name (e.g.
-    "COPY/ALL" and "COPY_ALL" both become "COPY_ALL"), so multi-item
-    extraction appends " (2)", " (3)", ... when the name was already produced
-    earlier in the same batch (case-insensitively for host portability).
-    Pre-existing host files are overwritten
-    (legacy refresh workflow); same-batch collisions get " (N)".
-
-    Args:
-        name: The host-safe candidate name.
-        used: Names already produced in this batch (updated in place).
-
-    Returns:
-        A name unique within the current batch.
-    """
-    candidate = name
-    counter = 2
-    used_keys = {value.casefold() for value in used}
-    while candidate.casefold() in used_keys:
-        candidate = f"{name} ({counter})"
-        counter += 1
-    used.add(candidate)
-    return candidate
-
-
-def _sanitize_local_name(name: str) -> str:
-    """
-    Reduces an untrusted on-disk filename to a single safe path component.
-
-    Disk-image filenames are untrusted (CP/M and HDOS names are not validated on
-    read, so they can contain '/', '\\' or '..'). Stripping the path and rejecting
-    traversal segments prevents an extracted file from escaping the chosen
-    directory (audit file_manager.py:698).
-
-    Args:
-        name: The raw filename from the disk image.
-
-    Returns:
-        A safe, non-empty single path component.
-    """
-    candidate = name.replace("\\", "/").split("/")[-1].strip()
-    if not candidate or candidate in (".", ".."):
-        return "_unnamed_"
-    return candidate
-
-
-def _safe_local_join(base_dir: str, name: str) -> str:
-    """
-    Joins an untrusted on-disk name onto a base directory, safely.
-
-    Args:
-        base_dir: The trusted local destination directory.
-        name: The untrusted on-disk name.
-
-    Returns:
-        The local path string for the sanitized name.
-
-    Raises:
-        ValueError: If the resolved path would escape base_dir.
-    """
-    safe = _sanitize_local_name(name)
-    base = Path(base_dir).resolve()
-    target = (base / safe).resolve()
-    if target != base and base not in target.parents:
-        raise ValueError(f"Unsafe extraction path for on-disk name '{name}'")
-    return str(Path(base_dir) / safe)
-
-
-def _source_child_path(directory: str, name: str) -> str:
-    """Append an opaque disk entry name without normalizing its identity.
-
-    CBM names can contain slashes and dot segments, including a leading slash.
-    Only the root directory separator is special here.
-    """
-    return (directory if directory == "/" else directory + "/") + name
-
-
 def _node_source_path(directory: str, node) -> str:
     """Use the filesystem's operation address, with opaque-name fallback."""
     return getattr(node, "path", None) or _source_child_path(directory, node.name)
-
-
-def _host_extraction_path(
-    base_dir: str, name: str, used_names: set[str], filesystem=None
-) -> str:
-    """Choose a unique host-safe child path and reject symlink escapes."""
-    host_name = (
-        filesystem.suggest_host_name(name)
-        if filesystem is not None
-        else default_suggest_host_name(name)
-    )
-    # Uniquify the final component, even if a filesystem's name policy fails
-    # to remove a separator or traversal segment itself.
-    local_name = _unique_host_name(_sanitize_local_name(host_name), used_names)
-    return _safe_local_join(base_dir, local_name)
 
 
 class FileManager(QObject):
@@ -413,126 +334,68 @@ class FileManager(QObject):
             )
             return
 
-        self.logger.debug(f"Extracting {len(selected_items)} selected item(s).")
-
-        is_physical = (
-            self.parent.controller.driver
-            and self.parent.controller.driver.driver_category == "physical"
-        )
-
-        if len(selected_items) == 1:
-            item = selected_items[0]
-            node = item.node
-            source_path = _node_source_path(self.parent.current_path, node)
-
-            if node.is_dir:
-                base_dir = QFileDialog.getExistingDirectory(
-                    self.parent, "Select Directory to Extract To"
-                )
-                if not base_dir:
-                    return
-                local_dir_path = _host_extraction_path(
-                    base_dir, node.name, set(), _active_filesystem(self)
-                )
-
-                if is_physical:
-
-                    def extract_op(progress_callback=None):
-                        self._extract_directory(
-                            source_path, local_dir_path, progress_callback
-                        )
-                        return True
-
-                    self.parent._run_threaded_operation(
-                        extract_op,
-                        f"Extracting {node.name}",
-                        on_success=lambda _: self.operation_complete.emit(
-                            "Extraction complete."
-                        ),
-                        cancelable=False,
-                    )
-                else:
-                    self._extract_directory(source_path, local_dir_path)
-                    self.operation_complete.emit("Extraction complete.")
-            else:
-                save_path, _ = QFileDialog.getSaveFileName(
-                    self.parent, "Save File", self._host_name(node.name)
-                )
-                if not save_path:
-                    return
-
-                if is_physical:
-
-                    def extract_op(progress_callback=None):
-                        if progress_callback:
-                            progress_callback(0, 1, f"Extracting {node.name}...")
-                        self._extract_file(source_path, save_path)
-                        if progress_callback:
-                            progress_callback(1, 1, "Complete")
-                        return True
-
-                    self.parent._run_threaded_operation(
-                        extract_op,
-                        f"Extracting {node.name}",
-                        on_success=lambda _: self.operation_complete.emit(
-                            "Extraction complete."
-                        ),
-                        cancelable=False,
-                    )
-                else:
-                    self._extract_file(source_path, save_path)
-                    self.operation_complete.emit("Extraction complete.")
+        nodes = [item.node for item in selected_items]
+        single = len(nodes) == 1 and not nodes[0].is_dir
+        if single:
+            destination, _ = QFileDialog.getSaveFileName(
+                self.parent, "Save File", self._host_name(nodes[0].name)
+            )
         else:
-            base_dir = QFileDialog.getExistingDirectory(
+            destination = QFileDialog.getExistingDirectory(
                 self.parent, "Select Directory to Extract To"
             )
-            if not base_dir:
-                return
+        if not destination:
+            return
 
-            if is_physical:
-
-                def extract_multiple_op(progress_callback=None):
-                    total = len(selected_items)
-                    used_names: set[str] = set()
-                    for idx, item in enumerate(selected_items):
-                        node = item.node
-                        if progress_callback:
-                            progress_callback(idx, total, f"Extracting {node.name}...")
-
-                        source_path = _node_source_path(self.parent.current_path, node)
-                        local_path = _host_extraction_path(
-                            base_dir, node.name, used_names, _active_filesystem(self)
+        # Snapshot identities before attaching another volume can refresh the tree.
+        controller = self.parent.controller
+        used: set[str] = set()
+        try:
+            outputs = [
+                Output(
+                    _node_source_path(self.parent.current_path, node),
+                    Path(
+                        destination
+                        if single
+                        else _host_extraction_path(
+                            destination, node.name, used, _active_filesystem(self)
                         )
-                        if node.is_dir:
-                            self._extract_directory(source_path, local_path)
-                        else:
-                            self._extract_file(source_path, local_path)
-
-                    if progress_callback:
-                        progress_callback(total, total, "Complete")
-                    return True
-
-                self.parent._run_threaded_operation(
-                    extract_multiple_op,
-                    f"Extracting {len(selected_items)} items",
-                    on_success=lambda _: self.operation_complete.emit(
-                        "Extraction complete."
                     ),
-                    cancelable=False,
+                    node.is_dir,
+                    replace=single and Path(destination).exists(),
                 )
-            else:
-                used_names: set[str] = set()
-                for item in selected_items:
-                    node = item.node
-                    source_path = _node_source_path(self.parent.current_path, node)
-                    local_path = _host_extraction_path(
-                        base_dir, node.name, used_names, _active_filesystem(self)
-                    )
-                    if node.is_dir:
-                        self._extract_directory(source_path, local_path)
-                    else:
-                        self._extract_file(source_path, local_path)
-                self.operation_complete.emit("Extraction complete.")
+                for node in nodes
+            ]
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.error_occurred.emit("Extraction stopped", str(exc))
+            return
+
+        def extract(progress_callback=None):
+            return self._transfer(outputs, progress_callback)
+
+        if controller.driver and controller.driver.driver_category == "physical":
+            self.parent._run_threaded_operation(
+                extract, f"Extracting {len(nodes)} item(s)", cancelable=False
+            )
+        else:
+            extract()
+
+    def _transfer(self, outputs, progress_callback=None):
+        controller = self.parent.controller
+        result = Extraction(controller, self._maybe_attach_volumes_for).run(
+            outputs, progress_callback
+        )
+        if result.errors or result.partial:
+            self.error_occurred.emit("Extraction incomplete", result.summary())
+            return False
+        if len(outputs) == 1 and not outputs[0].directory:
+            output = outputs[0]
+            self.operation_complete.emit(
+                f"Extracted {_source_display_name(controller, output.source)} to {output.path.name}"
+            )
+        else:
+            self.operation_complete.emit(result.summary())
+        return True
 
     def import_multiple_paths(
         self, file_paths: list[str], target_path: str, auto_name: bool = True
@@ -892,56 +755,11 @@ class FileManager(QObject):
     def _extract_directory(
         self, source_dir_path: str, local_dir_path: str, progress_callback=None
     ) -> None:
-        """
-        Recursively extracts a directory and its contents from the disk image.
-
-        Args:
-            source_dir_path: The full path to the directory on the disk image.
-            local_dir_path: The full path to create the directory locally.
-            progress_callback: Optional callback for progress reporting.
-        """
-        try:
-            self.logger.info(
-                f"Extracting directory '{source_dir_path}' to '{local_dir_path}'."
-            )
-            Path(local_dir_path).mkdir(parents=True, exist_ok=True)
-            items = self.parent.controller.list_directory(source_dir_path)
-
-            total_items = sum(
-                not (i["is_dir"] and i["name"] in [".", ".."]) for i in items
-            )
-            current_item = 0
-            used_names: set[str] = set()
-
-            for item in items:
-                item_name = item["name"]
-                if item["is_dir"] and item_name in [".", ".."]:
-                    continue
-
-                if progress_callback:
-                    progress_callback(
-                        current_item, total_items, f"Extracting {item_name}..."
-                    )
-
-                item_source_path = item.get("path") or _source_child_path(
-                    source_dir_path, item_name
-                )
-                item_local_path = _host_extraction_path(
-                    local_dir_path, item_name, used_names, _active_filesystem(self)
-                )
-                if item["is_dir"]:
-                    self._extract_directory(item_source_path, item_local_path)
-                else:
-                    self._extract_file(item_source_path, item_local_path)
-
-                current_item += 1
-
-            self.logger.info(f"Successfully extracted directory {source_dir_path}.")
-        except Exception as e:
-            self.error_occurred.emit(
-                "Error", f"Failed to extract directory {source_dir_path}: {str(e)}"
-            )
-            self.logger.exception(f"Error extracting directory {source_dir_path}.")
+        """Allow a caller-supplied root, but never replace its children."""
+        self._transfer(
+            [Output(source_dir_path, Path(local_dir_path), True, allow_root=True)],
+            progress_callback,
+        )
 
     def _maybe_attach_volumes_for(self, source_path: str) -> None:
         """
@@ -1058,40 +876,7 @@ class FileManager(QObject):
             # still has a pending continuation and prompts for the next one.
 
     def _extract_file(self, source_path: str, local_path: str) -> None:
-        """
-        Extracts a single file from the disk image to the local filesystem.
-
-        Args:
-            source_path: The full path to the file on the disk image.
-            local_path: The full path to save the file locally.
-        """
-        try:
-            self.logger.info(f"Extracting file '{source_path}' to '{local_path}'.")
-            self._maybe_attach_volumes_for(source_path)
-            file_data = self.parent.controller.read_file(source_path)
-            if file_data is not None:
-                Path(local_path).write_bytes(file_data)
-                self.operation_complete.emit(
-                    f"Extracted {_source_display_name(self.parent.controller, source_path)} to {Path(local_path).name}"
-                )
-                self.logger.info(f"Successfully extracted file {source_path}.")
-            else:
-                # _extract_file runs on a worker thread for physical disks; touch
-                # the GUI only via a signal, never a direct QMessageBox (audit
-                # file_manager.py:731).
-                self.error_occurred.emit(
-                    "Warning",
-                    f"Failed to read file data for {_source_display_name(self.parent.controller, source_path)}",
-                )
-                self.logger.warning(
-                    f"Failed to read file data for extraction of {source_path}."
-                )
-        except Exception as e:
-            self.error_occurred.emit(
-                "Error",
-                f"Failed to extract file {_source_display_name(self.parent.controller, source_path)}: {str(e)}",
-            )
-            self.logger.exception(f"Error extracting file {source_path}.")
+        self._transfer([Output(source_path, Path(local_path), False)])
 
     def _format_83_filename(self, filename: str) -> str:
         """

@@ -557,26 +557,30 @@ class DiskController:
         Returns:
             List of dictionaries containing file/directory information.
         """
-        if not self.filesystem:
-            return []
         try:
-            items = self.filesystem.list_directory(path)
-            self.logger.debug(f"Listed directory {path} with {len(items)} items")
-            return [
-                {
-                    "name": item.name,
-                    "size": item.size,
-                    "is_dir": item.is_dir,
-                    "datetime": item.datetime,
-                    "attributes": item.attributes,
-                    "starting_cluster": item.starting_cluster,
-                    **({"path": item.path} if item.path is not None else {}),
-                }
-                for item in items
-            ]
+            return self.list_directory_strict(path)
         except Exception as e:
             self.logger.error(f"Error listing directory {path}: {e}")
             return []
+
+    def list_directory_strict(self, path: str = "/") -> list[dict[str, Any]]:
+        """List for transfers, distinguishing empty directories from errors."""
+        if not self.filesystem:
+            raise OSError("No filesystem mounted")
+        items = self.filesystem.list_directory(path)
+        self.logger.debug(f"Listed directory {path} with {len(items)} items")
+        return [
+            {
+                "name": item.name,
+                "size": item.size,
+                "is_dir": item.is_dir,
+                "datetime": item.datetime,
+                "attributes": item.attributes,
+                "starting_cluster": item.starting_cluster,
+                **({"path": item.path} if item.path is not None else {}),
+            }
+            for item in items
+        ]
 
     def list_formats(self) -> list[tuple[str, str]]:
         """
