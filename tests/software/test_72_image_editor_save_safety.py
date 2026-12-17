@@ -450,3 +450,26 @@ def test_detect_change_during_staged_mutation(tmp_path, monkeypatch):
     assert c.read_file("/EXTERNAL") == b"other"
     assert c.read_file("/NOTE.TXT") == ORIGINAL
     c.close_disk()
+
+
+def test_interleaved_same_controller_save_cannot_erase_committed_edit(
+    tmp_path, monkeypatch
+):
+    from contextvars import Context
+
+    c, path = _create(tmp_path)
+    original = c.write_file
+
+    def overlapping(name, data):
+        assert original(name, data)
+        assert Context().run(c.import_file, "/", "OTHER2", b"winner")
+        return True
+
+    monkeypatch.setattr(c, "write_file", overlapping)
+    with pytest.raises(OSError, match="active image changed"):
+        c.save_file_to_image("/NOTE.TXT", b"late")
+    c.close_disk()
+    assert c.open_disk(str(path))
+    assert c.read_file("/OTHER2") == b"winner"
+    assert c.read_file("/NOTE.TXT") == ORIGINAL
+    c.close_disk()

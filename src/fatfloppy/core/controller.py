@@ -13,6 +13,7 @@ from typing import Any, Optional
 from .disk import Disk
 from .driver_factory import DriverFactory
 from .drivers import DiskIODriver
+from .drivers.base_driver import image_publication
 from .filesystem_factory import create_filesystem, get_filesystem_class_by_type
 from .filesystems.fs_base import Filesystem
 from .format_profile import FormatProfile
@@ -902,7 +903,9 @@ class DiskController:
             return operation(nested_target) is not False
         if self.driver.driver_category == "physical":
             return operation(self.filesystem) is not False
-        original_path = getattr(self.driver, "file_path", None)
+        original_driver = self.driver
+        original_version = original_driver._mounted_version
+        original_path = getattr(original_driver, "file_path", None)
         if not original_path:
             raise ValueError("The image driver has no destination path")
         target = Path(original_path).resolve()
@@ -940,10 +943,16 @@ class DiskController:
                     shutil.copymode(target, staged)
                 driver.remember_image()
                 driver.file_path = original_path
-                self.driver.check_image_version()
-                staged.replace(target)
-                published = True
-                self.__dict__.update(candidate)
+                with image_publication:
+                    if (
+                        self.driver is not original_driver
+                        or original_driver._mounted_version != original_version
+                    ):
+                        raise OSError("The active image changed during the operation")
+                    original_driver.check_image_version()
+                    staged.replace(target)
+                    published = True
+                    self.__dict__.update(candidate)
         except OSError as exc:
             if not published:
                 raise

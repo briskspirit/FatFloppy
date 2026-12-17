@@ -1,10 +1,15 @@
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from pathlib import Path
+from threading import RLock
 from typing import Any, ClassVar, Optional
 
 from ..physical_format import PhysicalFormat
 from ..utils.logging_config import get_logger
+
+# Serialize the last version check and atomic publication across controllers.
+# External programs do not participate in this in-process lock.
+image_publication = RLock()
 
 
 class DiskIODriver(ABC):
@@ -64,10 +69,11 @@ class DiskIODriver(ABC):
     @contextmanager
     def image_update(self):
         """Track successful writes even when the filesystem flushes directly."""
-        self.check_image_version()
-        yield
-        if self._mounted_version is not None:
-            self.remember_image()
+        with image_publication:
+            self.check_image_version()
+            yield
+            if self._mounted_version is not None:
+                self.remember_image()
 
     @property
     def allows_geometry_override(self) -> bool:
