@@ -173,7 +173,8 @@ class IMGImageDriver(DiskIODriver):
             return
 
         try:
-            atomic_write(self.file_path, bytes(self.image_data))
+            with self.image_update():
+                atomic_write(self.file_path, bytes(self.image_data))
             self.logger.info(
                 f"Flushed {len(self.image_data)} bytes to {self.file_path}"
             )

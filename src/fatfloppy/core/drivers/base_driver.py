@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, ClassVar, Optional
 
@@ -34,6 +35,39 @@ class DiskIODriver(ABC):
             raise ValueError(f"{self.__class__.__name__} must define driver_category")
         self.logger = get_logger(self.__class__.__name__)
         self.physical_format: Optional[PhysicalFormat] = None
+
+    # Only controller-mounted images participate. Newly created standalone
+    # drivers have no previous host file to compare.
+    _mounted_version = None
+
+    @staticmethod
+    def _version(path):
+        try:
+            stat = Path(path).stat()
+        except FileNotFoundError:
+            return None
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+    def remember_image(self):
+        self._mounted_version = self._version(self.file_path)
+
+    def check_image_version(self):
+        """Avoid publishing a stale buffer over another session's edits."""
+        if (
+            self._mounted_version is not None
+            and self._version(self.file_path) != self._mounted_version
+        ):
+            raise OSError(
+                "Disk image changed outside this session. Reopen it before saving."
+            )
+
+    @contextmanager
+    def image_update(self):
+        """Track successful writes even when the filesystem flushes directly."""
+        self.check_image_version()
+        yield
+        if self._mounted_version is not None:
+            self.remember_image()
 
     @property
     def allows_geometry_override(self) -> bool:

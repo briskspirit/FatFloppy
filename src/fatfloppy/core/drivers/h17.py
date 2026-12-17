@@ -384,7 +384,8 @@ class H17ImageDriver(DiskIODriver):
                     raise OSError(f"No checksum location for sector {sector_key}")
                 checksums[sector_key] = checksum
 
-            atomic_write(self.file_path, bytes(pending_file))
+            with self.image_update():
+                atomic_write(self.file_path, bytes(pending_file))
             self.file_data = pending_file
             for sector_key, checksum in checksums.items():
                 self.sector_metadata[sector_key].data_checksum = checksum

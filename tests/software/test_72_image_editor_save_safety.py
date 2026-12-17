@@ -406,3 +406,46 @@ def test_mount_visible_during_transaction_stays_committed(tmp_path, monkeypatch)
     assert c.save_file_to_image("/NOTE.TXT", REPLACEMENT)
     assert c.read_file("/NOTE.TXT") == REPLACEMENT
     c.close_disk()
+
+
+@pytest.mark.parametrize("mutation", ["save", "delete", "mkdir", "direct"])
+def test_stale_session_cannot_erase_other_writers(tmp_path, mutation):
+    first, path = _create(tmp_path)
+    stale = DiskController()
+    assert stale.open_disk(str(path))
+    assert first.save_file_to_image("/WINNER", b"new data")
+    expected = path.read_bytes()
+    with pytest.raises(OSError, match="changed outside"):
+        if mutation == "save":
+            stale.save_file_to_image("/NOTE.TXT", b"stale")
+        elif mutation == "delete":
+            stale.delete_item("/NOTE.TXT")
+        elif mutation == "mkdir":
+            stale.create_directory("/OTHER")
+        else:
+            stale.write_file("/LATE", b"stale")
+    first.close_disk()
+    stale.close_disk()
+    assert path.read_bytes() == expected
+
+
+def test_detect_change_during_staged_mutation(tmp_path, monkeypatch):
+    c, path = _create(tmp_path)
+    another = DiskController()
+    assert another.open_disk(str(path))
+    original = c.write_file
+
+    def interleave(name, data):
+        assert original(name, data)
+        assert another.save_file_to_image("/EXTERNAL", b"other")
+        return True
+
+    monkeypatch.setattr(c, "write_file", interleave)
+    with pytest.raises(OSError, match="changed outside"):
+        c.save_file_to_image("/NOTE.TXT", b"late")
+    c.close_disk()
+    another.close_disk()
+    assert c.open_disk(str(path))
+    assert c.read_file("/EXTERNAL") == b"other"
+    assert c.read_file("/NOTE.TXT") == ORIGINAL
+    c.close_disk()

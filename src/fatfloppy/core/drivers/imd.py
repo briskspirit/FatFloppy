@@ -395,7 +395,8 @@ class IMDImageDriver(DiskIODriver):
             )
 
         try:
-            atomic_write(self.file_path, bytes(new_data))
+            with self.image_update():
+                atomic_write(self.file_path, bytes(new_data))
             self.image_data = new_data
             self.tracks = new_tracks
             self.modified_sector_data = {}

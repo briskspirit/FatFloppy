@@ -164,7 +164,8 @@ class CBMImageDriver(DiskIODriver):
         blob = bytes(self.image_data) + (
             bytes(self.error_codes) if self.error_codes is not None else b""
         )
-        atomic_write(self.file_path, blob)
+        with self.image_update():
+            atomic_write(self.file_path, blob)
         self.dirty = False
         self.logger.info(f"Flushed CBM image to {self.file_path}")
 

@@ -225,7 +225,8 @@ class MITSDSKDriver(DiskIODriver):
                     new_sector
                 )
 
-            atomic_write(self.file_path, bytes(self.image_data))
+            with self.image_update():
+                atomic_write(self.file_path, bytes(self.image_data))
 
             self.logger.info(
                 f"Flushed {len(self.modified_sectors)} sectors to {self.file_path}"

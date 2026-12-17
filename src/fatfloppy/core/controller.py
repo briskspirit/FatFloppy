@@ -73,6 +73,7 @@ class DiskController:
         reason = self.write_block_reason
         if reason:
             raise PermissionError(reason)
+        self.driver.check_image_version()
 
     def close_disk(self) -> None:
         """
@@ -345,6 +346,7 @@ class DiskController:
             raise ValueError("No disk currently open to export")
 
         source_path = getattr(self.driver, "file_path", None)
+        self.driver.check_image_version()
         source_type = self.driver.driver_type
 
         target = Path(target_path)
@@ -642,6 +644,8 @@ class DiskController:
                     self.driver = None
                     return False
 
+            if getattr(self.driver, "file_path", None):
+                self.driver.remember_image()
             self.disk = Disk(self.driver)
             success = self._handle_format(format_info, drive_size)
 
@@ -850,6 +854,7 @@ class DiskController:
             ) as staging_dir:
                 staged = Path(staging_dir) / target.name
                 driver.file_path = str(staged)
+                driver.remember_image()
                 driver.dirty = True
                 driver.flush()
                 filesystem._staged_image_write = True
@@ -863,7 +868,9 @@ class DiskController:
                     raise OSError("Image mutation was not flushed")
                 if target.exists():
                     shutil.copymode(target, staged)
+                driver.remember_image()
                 driver.file_path = original_path
+                self.driver.check_image_version()
                 staged.replace(target)
                 published = True
                 self.__dict__.update(candidate)
