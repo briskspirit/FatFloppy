@@ -93,11 +93,15 @@ def create_mock_track_data(
     for s_num in sectors_present:
         mock_sector = MagicMock()
         mock_sector.idam = MagicMock()
+        mock_sector.idam.c = cyl
+        mock_sector.idam.h = head
         mock_sector.idam.r = s_num
+        mock_sector.idam.n = bps.bit_length() - 8
         mock_sector.idam.crc = 0
         mock_sector.dam = MagicMock()
         mock_sector.dam.data = bytearray(b"\x00" * bps)
         mock_sector.dam.crc = 0
+        mock_sector.dam.mark = ibm.Mark.DAM
         mock_sector.crc = 0
         mock_sectors.append(mock_sector)
 
@@ -105,6 +109,8 @@ def create_mock_track_data(
     mock_dat.sectors = mock_sectors
     mock_dat.track = MagicMock()
     mock_dat.track.sectors = mock_sectors
+    mock_dat.track.iams = [MagicMock()]
+    mock_dat.track.time_per_rev = 0.2
     mock_dat.track.mode = "IBM MFM"
     mock_dat.track.clock = 1.0 / (500 * 2000)
     return mock_dat
@@ -303,7 +309,10 @@ def test_open_physical_drive_auto_detect(
             head = int(h_part.split("=")[1])
         except (IndexError, ValueError, AttributeError):
             pass
-        return (create_mock_flux(), create_mock_track_data(cyl, head, expected_format))
+        decoded = create_mock_track_data(cyl, head, expected_format)
+        if (cyl, head) == (0, 0):
+            decoded.track.sectors[0].dam.data = mock_boot_sector_bytes
+        return create_mock_flux(), decoded
 
     mock_read_with_retry.side_effect = mock_read_retry_auto_detect
 
@@ -327,6 +336,8 @@ def test_open_physical_drive_auto_detect(
     measure_rpm_called.assert_called_once()
     assert controller.driver.initialized is True
     assert controller.disk is not None
+    assert controller.driver.write_block_reason is None
+    assert controller.detect_format()[0] == expected_format.name
     assert controller.disk.physical_format is not None
     geom = controller.disk.physical_format
     assert (
@@ -454,12 +465,11 @@ def test_physical_write_sector_and_flush_success(
     bps = test_format.physical_format.bytes_per_sector
     data = bytearray(bps)
     mock_track_data = create_mock_track_data(
-        0, 0, test_format, sectors_present=list(range(2, 19))
+        0, 0, test_format, sectors_present=list(range(1, 19))
     )
     mock_read_with_retry.return_value = (create_mock_flux(), mock_track_data)
 
-    # Logical sector 0 plus the pre-read of the remaining sectors (2..18 = ids
-    # 2..18) covers the whole track, so the write proceeds with real data.
+    # The pre-read sees all addresses, even the one about to be overwritten.
     controller.disk.write_sector(0, 0, 0, data)
     controller.driver.flush()
 
@@ -482,7 +492,7 @@ def test_physical_flush_write_error(
     open_disk_for_rw_tests(controller, mocks_bundle, test_format=test_format)
     bps = test_format.physical_format.bytes_per_sector
     mock_track_data = create_mock_track_data(
-        0, 0, test_format, sectors_present=list(range(2, 19))
+        0, 0, test_format, sectors_present=list(range(1, 19))
     )
     mock_read_with_retry.return_value = (create_mock_flux(), mock_track_data)
     mock_usb.write_track.side_effect = USBError("Simulated Write error")
@@ -538,7 +548,7 @@ def test_physical_flush_partial_track_reads_first(
     bps = test_format.physical_format.bytes_per_sector
 
     mock_track_data_partial = create_mock_track_data(
-        0, 0, test_format, sectors_present=list(range(2, spt + 1))
+        0, 0, test_format, sectors_present=list(range(1, spt + 1))
     )
     mock_read_with_retry.return_value = (create_mock_flux(), mock_track_data_partial)
 
@@ -579,7 +589,7 @@ def test_cache_invalidation(
     assert hasattr(controller.driver.fmt_cls, "name")
 
     initial_track_data = create_mock_track_data(
-        0, 0, test_format, sectors_present=list(range(2, spt + 1))
+        0, 0, test_format, sectors_present=list(range(1, spt + 1))
     )
     verify_track_data = create_mock_track_data(
         0, 0, test_format, sectors_present=list(range(1, spt + 1))
@@ -679,7 +689,7 @@ def test_write_verify_success(
             return (
                 create_mock_flux(),
                 create_mock_track_data(
-                    0, 0, test_format, sectors_present=list(range(2, spt + 1))
+                    0, 0, test_format, sectors_present=list(range(1, spt + 1))
                 ),
             )
         elif (call_num == 1 and spt == 1) or (call_num == 2 and spt > 1):

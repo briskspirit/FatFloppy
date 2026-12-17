@@ -296,6 +296,7 @@ class GreaseweazleDriver(DiskIODriver):
         self.initialized: bool = False
         self.dirty_sectors: dict[tuple[int, int], dict[int, bytes]] = {}
         self.dirty_tracks: set[tuple[int, int]] = set()
+        self._pending_marks: dict[tuple[int, int], dict[int, int]] = {}
         self.track_data: dict[tuple[int, int], dict[int, bytes]] = {}
         self.sector_cache: dict[tuple[int, int, int], bytes] = {}
 
@@ -406,116 +407,127 @@ class GreaseweazleDriver(DiskIODriver):
         if not self.fmt_cls and self.physical_format:
             self._create_and_set_custom_diskdef()
 
-        failures: list[str] = []
+        if not self.using_custom_diskdef:
+            raise OSError("No supported physical write codec")
+        if self.measured_rpm != self.physical_format.rpm:
+            raise OSError("Drive speed does not confirm the selected physical layout")
+
+        # Validate every affected track before changing any part of the medium.
+        prepared = {}
+        if (0, 0) not in self.dirty_tracks:
+            self._inspect_track(0, 0)
         for cylinder, head in sorted(self.dirty_tracks):
             try:
-                self._flush_track(cylinder, head)
-            except Exception as e:
-                self.logger.error(
-                    f"Flush failed for track C:{cylinder} H:{head}: {e}",
-                    exc_info=True,
+                prepared[cylinder, head] = self._prepare_track(cylinder, head)
+            except Exception as error:
+                raise OSError(
+                    f"Pre-write scan failed for C:{cylinder} H:{head} ({error})"
+                ) from error
+        for (cylinder, head), (intended, marks) in prepared.items():
+            try:
+                self._flush_track(cylinder, head, intended, marks)
+            except Exception as error:
+                raise OSError(
+                    f"Failed to flush C:{cylinder} H:{head} ({error})"
+                ) from error
+
+    def _inspect_track(self, cylinder: int, head: int):
+        """Inspect all addresses and marks, including sectors a fixed codec drops."""
+        track = self.scan_track(cylinder, head)
+        layout = ScannedLayout.from_track(track, cylinder, head)
+        if not layout.matches(self.physical_format, cylinder, head):
+            raise OSError("Observed sector layout or timing differs from the profile")
+        tf = self.physical_format.get_track_format(cylinder, head)
+        if len(track.iams) != int(tf.iam_present):
+            raise OSError("Unexpected index address mark count")
+        ids = [s.idam.r for s in track.sectors]
+        template = self.fmt_cls.track_map.get((cylinder, head)).mk_track(cylinder, head)
+        if ids != [s.idam.r for s in template.sectors]:
+            raise OSError("Physical sector order differs from the write codec")
+        marks = {s.idam.r: s.dam.mark for s in track.sectors}
+        payloads = {s.idam.r: bytes(s.dam.data) for s in track.sectors if _recovered(s)}
+        if (cylinder, head) == (0, 0):
+            # An explicitly selected profile bypasses auto-detection. An
+            # independently valid BPB must still agree before a normal edit.
+            from ..filesystems.fat12_fs import FATVolumeInfo
+
+            try:
+                bpb = FATVolumeInfo.from_bytes(payloads[tf.id_start])
+            except (KeyError, ValueError):
+                bpb = None
+            if (
+                bpb
+                and bpb.is_valid()
+                and (
+                    bpb.total_sectors != self.physical_format.total_sectors
+                    or bpb.num_heads != self.physical_format.heads
+                    or bpb.sectors_per_track != layout.count
+                    or bpb.bytes_per_sector != layout.size
                 )
-                failures.append(f"C:{cylinder} H:{head} ({e})")
+            ):
+                raise OSError("Boot parameters disagree with the selected layout")
+        return payloads, marks
 
-        if failures:
-            raise OSError("Failed to flush track(s): " + "; ".join(failures))
-
-        self.logger.info("Flush operation completed")
-
-    def _flush_track(self, cylinder: int, head: int) -> None:
-        """
-        Safely writes a single dirty track to the physical disk.
-
-        Args:
-            cylinder: The cylinder number to flush.
-            head: The head number to flush.
-
-        Raises:
-            IOError: If the track cannot be safely or completely written.
-        """
+    def _prepare_track(self, cylinder: int, head: int):
         track_id = (cylinder, head)
-        spt = self.physical_format.get_sectors_per_track(cylinder, head)
-        track_format = self.physical_format.get_track_format(cylinder, head)
-        expected_ids = {track_format.id_start + i for i in range(spt)}
-
-        dirty = dict(self.dirty_sectors.get(track_id, {}))
-
-        # Preserve untouched sectors: read the track back first unless every
-        # sector is being rewritten. Refuse to write filler for missing ones.
-        if not expected_ids.issubset(dirty):
-            self._read_track(cylinder, head)
-            existing = self.track_data.get(track_id, {})
-        else:
-            existing = {}
-
-        intended = dict(existing)
+        dirty = self.dirty_sectors[track_id]
+        intended, marks = self._inspect_track(cylinder, head)
         intended.update(dirty)
+        if intended.keys() != marks.keys():
+            raise OSError("Unrecovered or unexpected sector IDs")
+        return intended, self._pending_marks.get(track_id, marks)
 
-        missing = sorted(expected_ids - set(intended))
-        if missing:
-            raise OSError(
-                f"refusing to write track with unrecovered sector(s) {missing}; "
-                "pre-flush read incomplete"
-            )
-
-        # Retain every intended byte before touching the medium. Verification
-        # replaces track_data with readback, which may be damaged. Keeping the
-        # full image pending makes retries restore untouched sectors as well as
-        # the caller's edits, even after a partially completed physical write.
-        intended = {sector_id: bytes(data) for sector_id, data in intended.items()}
+    def _flush_track(
+        self,
+        cylinder: int,
+        head: int,
+        intended: dict[int, bytes],
+        marks: dict[int, int],
+    ) -> None:
+        """Keep all intended bytes and marks until the write has been verified."""
+        track_id = (cylinder, head)
         self.dirty_sectors[track_id] = dict(intended)
+        self._pending_marks[track_id] = marks
         self.track_data[track_id] = intended
+        flux_list = self._convert_to_flux(cylinder, head)
+        written = False
 
-        result = [False]
-
-        def write_track_wrapper(cyl=cylinder, hd=head, res=result):
-            flux_list = self._convert_to_flux(cyl, hd)
-            self.usb.seek(cyl, hd)
+        def write_track_wrapper():
+            nonlocal written
+            self.usb.seek(cylinder, head)
             self.usb.write_track(
                 flux_list=flux_list, cue_at_index=True, terminate_at_index=True
             )
-            res[0] = True
+            written = True
 
         util.with_drive_selected(
             write_track_wrapper, self.usb, self.drive_obj, motor=True
         )
-        if not result[0]:
-            raise OSError("track write did not complete")
+        if not written:
+            raise OSError("Track write did not complete")
 
         if self.verify_writes:
             self._verify_track(cylinder, head, intended)
 
-        # Commit: the on-disk track now matches the intended image.
-        self.track_data[track_id] = intended
-        self.dirty_sectors.pop(track_id, None)
+        self.dirty_sectors.pop(track_id)
+        self._pending_marks.pop(track_id)
         self.dirty_tracks.discard(track_id)
-        for sector in range(spt):
+        for sector in range(len(intended)):
             self.sector_cache.pop((cylinder, head, sector), None)
 
     def _verify_track(
         self, cylinder: int, head: int, intended: dict[int, bytes]
     ) -> None:
-        """
-        Reads a freshly written track back and compares it to the intended data.
-
-        Args:
-            cylinder: The cylinder number to verify.
-            head: The head number to verify.
-            intended: Mapping of physical sector id to the bytes that were written.
-
-        Raises:
-            IOError: If the track cannot be re-read or any sector differs.
-        """
-        track_id = (cylinder, head)
-        if not self._read_track(cylinder, head):
-            raise OSError("verify failed: could not read track back")
-        readback = self.track_data.get(track_id, {})
-        for sector_id, data in intended.items():
-            actual = readback.get(sector_id)
-            if actual is None or bytes(actual) != bytes(data):
-                raise OSError(
-                    f"verify mismatch on sector id {sector_id} (C:{cylinder} H:{head})"
-                )
+        """Independently rescan all addresses, marks and bytes after a write."""
+        try:
+            payloads, marks = self._inspect_track(cylinder, head)
+        except Exception as error:
+            raise OSError(f"verify failed: {error}") from error
+        expected_marks = self._pending_marks.get((cylinder, head))
+        if expected_marks is not None and marks != expected_marks:
+            raise OSError("verify mismatch in sector data marks")
+        if payloads != intended:
+            raise OSError("verify mismatch in sector IDs or data")
 
     def get_format_requirements(self) -> dict:
         """
@@ -550,6 +562,7 @@ class GreaseweazleDriver(DiskIODriver):
         self.drive_obj = util.Drive()(self.drive)
 
         self.logger.debug("Attempting to measure drive RPM")
+        self.measured_rpm = None
         try:
 
             def measure_rpm():
@@ -754,6 +767,7 @@ class GreaseweazleDriver(DiskIODriver):
         self.sector_cache.clear()
         self.dirty_sectors.clear()
         self.dirty_tracks.clear()
+        self._pending_marks.clear()
 
         self._create_and_set_custom_diskdef()
 
@@ -826,13 +840,19 @@ class GreaseweazleDriver(DiskIODriver):
             raise PermissionError("Physical drive opened read-only")
         if self.write_block_reason:
             raise PermissionError(self.write_block_reason)
+        if self.physical_format is None:
+            raise ValueError("No physical format defined for writing")
+        self.physical_format.validate_chs(cylinder, head, sector)
+        tf = self.physical_format.get_track_format(cylinder, head)
+        if len(data) != tf.bytes_per_sector:
+            raise ValueError("Sector size differs from the selected physical format")
         self.logger.debug(
             f"Writing sector C:{cylinder} H:{head} LS:{sector}, {len(data)} bytes"
         )
         self.initialize()
         physical_id = self._physical_sector_id(cylinder, head, sector)
         track_id = (cylinder, head)
-        self.dirty_sectors.setdefault(track_id, {})[physical_id] = data
+        self.dirty_sectors.setdefault(track_id, {})[physical_id] = bytes(data)
         self.dirty_tracks.add(track_id)
         sector_key = (cylinder, head, sector)
         if sector_key in self.sector_cache:
@@ -871,25 +891,17 @@ class GreaseweazleDriver(DiskIODriver):
 
         track = track_def.mk_track(cylinder, head)
         track_id = (cylinder, head)
+        intended = self.dirty_sectors[track_id]
+        marks = self._pending_marks.get(track_id, {})
+        if {s.idam.r for s in track.sectors} != intended.keys():
+            raise ValueError("Sector IDs do not match the write codec")
         for s in track.sectors:
-            if hasattr(s, "idam") and hasattr(s.idam, "r"):
-                sector_num = s.idam.r
-                if (
-                    track_id in self.dirty_sectors
-                    and sector_num in self.dirty_sectors[track_id]
-                ):
-                    data = self.dirty_sectors[track_id][sector_num]
-                    s.dam.data = bytearray(
-                        data[: len(s.dam.data)]
-                        if len(data) > len(s.dam.data)
-                        else data + bytes(len(s.dam.data) - len(data))
-                    )
-                elif (
-                    track_id in self.track_data
-                    and sector_num in self.track_data[track_id]
-                ):
-                    s.dam.data = bytearray(self.track_data[track_id][sector_num])
-                s.crc = s.idam.crc = s.dam.crc = 0
+            data = intended[s.idam.r]
+            if len(data) != len(s.dam.data):
+                raise ValueError("Sector size differs from the write codec")
+            s.dam.data = data
+            s.dam.mark = marks.get(s.idam.r, ibm.Mark.DAM)
+            s.crc = s.idam.crc = s.dam.crc = 0
 
         master_track = track.master_track()
         self.drive_ticks_per_rev = self.drive_ticks_per_rev or (

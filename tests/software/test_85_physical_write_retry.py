@@ -1,5 +1,6 @@
 """A retry must restore the original full intention, not accept damaged media."""
 
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -33,9 +34,9 @@ def test_retry_preserves_every_intended_sector(monkeypatch, failure, edit_before
 
     def read_track(*_args):
         reads.append(dict(media))
-        if failure == "read_exception" and len(attempts) == 1:
+        if failure == "read_exception" and len(reads) == 2:
             raise OSError("verification read failed")
-        return None, decoded_track(driver, media)
+        return None, SimpleNamespace(track=decoded_track(driver, media))
 
     driver.usb.write_track.side_effect = write_track
     monkeypatch.setattr(gw.read, "read_with_retry", Mock(side_effect=read_track))

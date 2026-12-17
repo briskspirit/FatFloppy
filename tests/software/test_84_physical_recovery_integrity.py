@@ -33,7 +33,11 @@ def test_partial_write_refuses_unrecovered_untouched_sector(monkeypatch):
     partial = decoded_track(driver, {1: b"A" * 128})
     assert partial.nr_missing() == 1
     assert partial.sectors[1].dam.crc == 0xFFFF
-    monkeypatch.setattr(gw.read, "read_with_retry", Mock(return_value=(None, partial)))
+    monkeypatch.setattr(
+        gw.read,
+        "read_with_retry",
+        Mock(return_value=(None, SimpleNamespace(track=partial))),
+    )
     driver.write_sector(0, 0, 0, b"X" * 128)
 
     with pytest.raises(OSError):
@@ -48,7 +52,11 @@ def test_verification_rejects_matching_bytes_with_bad_crc(monkeypatch):
     payloads = {1: b"A" * 128, 2: b"B" * 128}
     readback = decoded_track(driver, payloads)
     readback.sectors[1].dam.crc = 0xFFFF
-    monkeypatch.setattr(gw.read, "read_with_retry", Mock(return_value=(None, readback)))
+    monkeypatch.setattr(
+        gw.read,
+        "read_with_retry",
+        Mock(return_value=(None, SimpleNamespace(track=readback))),
+    )
 
     with pytest.raises(OSError, match="verify"):
         driver._verify_track(0, 0, payloads)
@@ -75,9 +83,12 @@ def test_caller_can_replace_unread_sector_without_losing_recovered_data(
     driver = make_driver(monkeypatch)
     intended = {1: b"X" * 128, 2: b"B" * 128}
     partial = decoded_track(driver, {2: intended[2]})
+    # The address and mark must still be observable for a sector whose
+    # unreadable payload is being replaced, including full-track edits.
+    partial.sectors[0].idam.crc = 0
     good = decoded_track(driver, intended)
     reader = Mock(
-        side_effect=[(None, good)] if rewrite_all else [(None, partial), (None, good)]
+        side_effect=[(None, SimpleNamespace(track=t)) for t in (partial, good)]
     )
     monkeypatch.setattr(gw.read, "read_with_retry", reader)
     driver.write_sector(0, 0, 0, intended[1])
@@ -88,4 +99,4 @@ def test_caller_can_replace_unread_sector_without_losing_recovered_data(
     assert not driver.dirty
     assert driver.track_data[(0, 0)] == intended
     driver.usb.write_track.assert_called_once()
-    assert reader.call_count == (1 if rewrite_all else 2)
+    assert reader.call_count == 2

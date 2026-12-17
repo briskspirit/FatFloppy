@@ -30,6 +30,7 @@ def make_driver(monkeypatch):
     )
     driver.drive_obj = object()
     driver.drive_ticks_per_rev = None
+    driver.measured_rpm = 300
     return driver
 
 
