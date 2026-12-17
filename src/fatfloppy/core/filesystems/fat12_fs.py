@@ -214,12 +214,8 @@ def _is_cp437_safe(ch: str) -> bool:
     """
     Returns True if a character survives the FAT name round trip.
 
-    The directory writer encodes names with cp437 errors="replace", so any
-    character that cannot encode becomes '?' on disk -- an entry the lister
-    then skips as invalid. Names are stored uppercased, so the check is on
-    ch.upper() (e.g. 'ï' is cp437 but its uppercase 'Ï' is not). Control
-    characters encode fine but are rejected by _is_valid_83_filename, so
-    they are unsafe too.
+    FAT stores uppercase bytes. Reject case expansions and characters that
+    are unrepresentable before or after conversion (e.g. 'ï' becomes 'Ï').
 
     Args:
         ch: A single character from a host filename.
@@ -227,10 +223,12 @@ def _is_cp437_safe(ch: str) -> bool:
     Returns:
         True if the character can appear in an on-disk FAT name.
     """
-    if ord(ch) < 0x20:
+    upper = ch.upper()
+    if ord(ch) < 0x20 or ord(ch) == 0x7F or len(upper) != 1:
         return False
     try:
-        ch.upper().encode("cp437")
+        ch.encode("cp437")
+        upper.encode("cp437")
     except UnicodeEncodeError:
         return False
     return True
@@ -453,11 +451,15 @@ class FATFilesystem(Filesystem):
         """
         if self.get_validity_score() < self.validity_threshold:
             raise OSError("Filesystem is not valid or not recognized as FAT.")
+        if path != path.strip():
+            raise ValueError(f"Invalid 8.3 directory name: '{path}'")
         path = self._normalize_path(path)
         self.logger.debug(f"Creating directory: {path}")
         parent_path, dir_name = self._split_path(path)
 
-        if not self._is_valid_83_filename(dir_name, allow_extension=False):
+        if not self._is_valid_83_filename(
+            dir_name, allow_dots=False, allow_extension=False
+        ):
             raise ValueError(f"Invalid 8.3 directory name: '{dir_name}'")
 
         parent_dir_cluster = self._get_directory_cluster(parent_path)
@@ -1290,7 +1292,14 @@ class FATFilesystem(Filesystem):
             if entry[0] == ENTRY_DELETED:
                 continue
             if not self._is_plausible_dir_entry(entry):
-                return False
+                # With both FAT copies verified, also admit extended short
+                # names that this writer could have created. Keep the broader
+                # profile scoring gate ASCII-only for foreign label tracks.
+                if entry[11] & 0xC0 or entry[:11].isascii():
+                    return False
+                parsed = self._parse_single_directory_entry(entry)
+                if not parsed or not self._is_valid_83_filename(parsed.name):
+                    return False
             attr = entry[11]
             if attr & ATTR_LONG_NAME == ATTR_LONG_NAME:
                 continue
@@ -1436,8 +1445,7 @@ class FATFilesystem(Filesystem):
         Derives a valid, unique 8.3 name, avoiding DOS reserved device names.
 
         Extends the base 8.3 policy two ways. Characters that do not survive
-        the cp437 round trip (the writer encodes names cp437 errors="replace",
-        which would store an invisible '????' entry), as well as the
+        the uppercase CP437 round trip, as well as the
         DOS-illegal punctuation in FAT_ILLEGAL_83_PUNCTUATION (',;=[]+'),
         are replaced with '_' before the base policy runs. Then, if the
         sanitized base name collides with a reserved device name (CON, PRN,
@@ -1487,11 +1495,13 @@ class FATFilesystem(Filesystem):
         """
         if self.get_validity_score() < self.validity_threshold:
             raise OSError("Filesystem is not valid or not recognized as FAT.")
+        if path != path.strip():
+            raise ValueError(f"Invalid 8.3 filename: '{path}'")
         path = self._normalize_path(path)
         self.logger.debug(f"Writing file: {path}, size: {len(data)} bytes")
 
         parent_path, file_name = self._split_path(path)
-        if not self._is_valid_83_filename(file_name):
+        if not self._is_valid_83_filename(file_name, allow_dots=False):
             raise ValueError(f"Invalid 8.3 filename: '{file_name}'")
 
         self._prepare_allocation_mutation()
@@ -2019,12 +2029,10 @@ class FATFilesystem(Filesystem):
         Returns:
             11-byte formatted filename.
         """
-        parts = name.upper().split(".", 1)
-        base_name = parts[0]
-        extension = parts[1] if len(parts) > 1 else ""
-        formatted_name = base_name.ljust(8)[:8].encode("cp437", errors="replace")
-        formatted_ext = extension.ljust(3)[:3].encode("cp437", errors="replace")
-        return formatted_name + formatted_ext
+        if not self._is_valid_83_filename(name, allow_dots=False):
+            raise ValueError(f"Invalid 8.3 filename: '{name}'")
+        base, _, ext = name.upper().partition(".")
+        return (base.ljust(8) + ext.ljust(3)).encode("cp437")
 
     def _free_cluster_chain(self, start_cluster: int) -> None:
         """
@@ -2207,7 +2215,12 @@ class FATFilesystem(Filesystem):
         self.logger.debug("FAT filesystem parameters initialized.")
 
     def _is_valid_83_filename(
-        self, name: str, allow_dots: bool = True, allow_extension: bool = True
+        self,
+        name: str,
+        allow_dots: bool = True,
+        allow_extension: bool = True,
+        *,
+        for_write: bool = True,
     ) -> bool:
         """
         Checks if a name conforms to the 8.3 filename standard.
@@ -2216,6 +2229,8 @@ class FATFilesystem(Filesystem):
             name: Filename to validate.
             allow_dots: Whether to allow '.' and '..' as valid names.
             allow_extension: Whether to allow file extensions.
+            for_write: Require lossless CP437 uppercase conversion for new names.
+                The recovery parser can also display existing lowercase names.
 
         Returns:
             True if valid 8.3 filename, False otherwise.
@@ -2224,6 +2239,8 @@ class FATFilesystem(Filesystem):
             return False
         if name in [".", ".."]:
             return allow_dots
+        if for_write and (name.count(".") > 1 or not all(map(_is_cp437_safe, name))):
+            return False
         if self._invalid_83_chars_pattern.search(name) or any(
             0 < ord(c) < 32 for c in name
         ):
@@ -2412,7 +2429,7 @@ class FATFilesystem(Filesystem):
             full_name = f"{base_name}.{extension}" if extension else base_name
 
             if full_name not in [".", ".."] and not self._is_valid_83_filename(
-                full_name, allow_dots=False
+                full_name, allow_dots=False, for_write=False
             ):
                 self.logger.warning(
                     f"Skipping directory entry with invalid 8.3 name: {full_name!r}"
