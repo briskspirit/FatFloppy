@@ -174,7 +174,63 @@ class DiskManager(QObject):
             "selected_file_path": self.selected_file_path,
         }
 
-    def open_disk_image_by_path(self, file_path: str) -> None:
+    def profile_choices(self):
+        """Offer distinct inspection mappings on the current disk."""
+        c = self.parent.controller
+        choices = {}
+        if not c or not c.driver or not getattr(c.driver, "file_path", None):
+            return choices
+        for dpb in getattr(c.filesystem, "inferred_layouts", ()):
+            label = (
+                f"CP/M · {128 << dpb.bsh} B blocks · {dpb.drm + 1} entries · "
+                f"{dpb.off} reserved tracks · skew {dpb.skew}"
+            )
+            choices[label] = {
+                "physical_format": c.physical_format,
+                "filesystem_config": dpb,
+            }
+        candidates = getattr(c.driver, "layout_candidates", ())
+        # Include compatible known configurations for raw files where a
+        # damaged directory prevented automatic identification.
+        for name, profile in c.known_formats.items():
+            if candidates and name not in candidates:
+                continue
+            if not candidates:
+                if c.driver.driver_category != "raw":
+                    continue
+                if profile.physical_format.total_bytes != len(c.driver.image_data):
+                    continue
+                if (
+                    c.filesystem
+                    and profile.get_filesystem_type() != c.filesystem.filesystem_type
+                ):
+                    continue
+            choices[f"{profile.description} ({profile.name})"] = {
+                "format_name": profile.name
+            }
+        return choices
+
+    def choose_profile(self):
+        from PyQt6.QtWidgets import QInputDialog
+
+        choices = self.profile_choices()
+        if not choices:
+            return
+        label, ok = QInputDialog.getItem(
+            self.parent,
+            "Reopen with profile",
+            "Choose the layout used when the disk was written.\n"
+            "A wrong choice can change file contents or damage later writes.",
+            list(choices),
+            0,
+            False,
+        )
+        if ok and label in choices:
+            self.open_disk_image_by_path(
+                self.parent.controller.driver.file_path, format_info=choices[label]
+            )
+
+    def open_disk_image_by_path(self, file_path: str, *, format_info=None) -> None:
         """
         Opens a disk image file at the specified path.
 
@@ -202,7 +258,17 @@ class DiskManager(QObject):
             controller = DiskController()
             self.status_message.emit(f"Opening disk: {Path(file_path).name}...")
 
-            if controller.open_disk(file_path, disk_type):
+            if controller.open_disk(file_path, disk_type, format_info=format_info):
+                if format_info:
+                    fs = controller.filesystem
+                    if not fs or fs.get_validity_score() < fs.validity_threshold:
+                        controller.close_disk()
+                        raise ValueError(
+                            "The selected layout does not match the filesystem."
+                        )
+                    if not controller._cached_format_name:
+                        dpb = format_info["filesystem_config"]
+                        controller._cached_format_name = f"CP/M · {128 << dpb.bsh} B blocks · {dpb.drm + 1} entries · skew {dpb.skew}"
                 self.logger.info(
                     f"Successfully opened disk image: {file_path} (Type: {disk_type})"
                 )
@@ -701,7 +767,7 @@ class DiskManager(QObject):
         else:
             format_name, _, _ = self.parent.controller.detect_format()
             format_text = f" using {format_name}" if format_name else ""
-            if format_info and not format_info.get("profile_name"):
+            if format_info and not format_info.get("format_name"):
                 format_text += (
                     f" (Custom format: {format_info.get('cylinders')}x"
                     f"{format_info.get('heads')}x"

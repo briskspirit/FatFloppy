@@ -671,7 +671,7 @@ class DiskController:
 
             if not success or not self.disk or not self.disk.physical_format:
                 requirements = self.driver.get_format_requirements()
-                if requirements["needs_format_for_io"]:
+                if format_info or requirements["needs_format_for_io"]:
                     self.logger.error(
                         f"Failed to establish valid format/geometry for {source}"
                     )
@@ -1527,7 +1527,7 @@ class DiskController:
                 candidate.set_format(profile)
                 if not candidate._execute_format(profile, volume_label):
                     return False
-                return self._publish_staged_image(
+                success = self._publish_staged_image(
                     staged,
                     target,
                     disk_type,
@@ -1536,6 +1536,9 @@ class DiskController:
                         "filesystem_config": profile.filesystem_config,
                     },
                 )
+                if success:
+                    self._cached_format_name = profile.name
+                return success
         except Exception as e:
             self.logger.exception(f"Error creating image {file_path}: {e}")
             return False
@@ -1560,6 +1563,7 @@ class DiskController:
             self.logger.info("Applying user-provided format")
             try:
                 self._apply_user_format(format_info)
+                self._detection_cached = True
                 return True
             except Exception as e:
                 self.logger.error(f"Failed to apply user format: {e}")

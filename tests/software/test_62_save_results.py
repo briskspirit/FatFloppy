@@ -282,3 +282,38 @@ def test_media_identity_actions_and_editor_share_mount_policy(editor_window, loc
         window.text_viewer.setPlainText("changed")
         assert not window.save_button.isEnabled()
         assert c.read_file("/NOTE.TXT") == b"original"
+
+
+def test_raw_image_profile_override_is_explicit_and_cancel_safe(
+    editor_window, tmp_path, monkeypatch
+):
+    import random
+
+    from PyQt6.QtWidgets import QInputDialog
+
+    w, _, _ = editor_window
+    profile = "cpm_8_sssd_250k_sequential"
+    path = tmp_path / "ambiguous.img"
+    c = DiskController()
+    assert c.format_disk_media(profile, file_path=str(path))
+    payload = random.Random(1217).randbytes(32768)
+    assert c.save_file_to_image("/TEST.BIN", payload)
+    c.close_disk()
+    w.disk_manager.open_disk_image_by_path(str(path))
+    mounted = w.controller
+    assert w.choose_profile_action.isEnabled()
+    assert "uncertain" in w.access_label.text()
+    assert not w.write_actions[0].isEnabled()
+    monkeypatch.setattr(QInputDialog, "getItem", lambda *_: ("", False))
+    w.choose_profile_action.trigger()
+    assert w.controller is mounted
+    label = next(
+        label for label in w.disk_manager.profile_choices() if profile in label
+    )
+    monkeypatch.setattr(QInputDialog, "getItem", lambda *_: (label, True))
+    w.choose_profile_action.trigger()
+    assert w.controller is not mounted
+    assert w.controller.detect_format()[0] == profile
+    assert w.controller.read_file("/TEST.BIN") == payload
+    assert w.write_actions[0].isEnabled()
+    assert profile in w.media_label.text()

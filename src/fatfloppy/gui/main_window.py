@@ -864,6 +864,11 @@ class FileBrowserApp(QMainWindow):
         save_as_action.triggered.connect(self.save_as_disk_image)
         file_menu.addAction(save_as_action)
         self.save_as_action = save_as_action
+        self.choose_profile_action = QAction("Reopen with profile…", self)
+        self.choose_profile_action.triggered.connect(
+            lambda: self.disk_manager.choose_profile()
+        )
+        file_menu.addAction(self.choose_profile_action)
 
         file_menu.addSeparator()
 
@@ -1019,6 +1024,7 @@ class FileBrowserApp(QMainWindow):
         self.access_label.setMargin(5)
         self.access_label.setTextFormat(Qt.TextFormat.PlainText)
         media.addWidget(self.access_label)
+        media.addAction(self.choose_profile_action)
         self.logger.debug("Toolbars created.")
 
     def _update_media_actions(self) -> None:
@@ -1034,6 +1040,7 @@ class FileBrowserApp(QMainWindow):
             action.setEnabled(bool(fs))
         self.file_list.setAcceptDrops(not reason)
         self.save_as_action.setEnabled(bool(driver))
+        self.choose_profile_action.setEnabled(bool(self.disk_manager.profile_choices()))
         if not driver:
             self.media_label.setText("Open a disk image or create a blank disk")
             self.media_label.setToolTip("")
