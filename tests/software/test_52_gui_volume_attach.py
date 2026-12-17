@@ -161,8 +161,13 @@ class TestGuiVolumeAttach:
         dialogs = patch_open_dialog(monkeypatch, [str(two_vol.vol_b_path)])
         select(fm, "bigfile")
 
+        completions, errors = [], []
+        fm.operation_complete.connect(completions.append)
+        fm.error_occurred.connect(lambda _, text: errors.append(text))
         fm.extract_selected_items()
 
+        assert not errors
+        assert completions == ["Extracted bigfile to bigfile.out"]
         assert dest.read_bytes() == s.content  # the full 9000 stitched bytes
         assert len(questions) == 1  # exactly ONE prompt for the one volume
         _title, text = questions[0]

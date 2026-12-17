@@ -1399,6 +1399,10 @@ class CPMFilesystem(Filesystem):
             FileNotFoundError: If the file cannot be found.
             ValueError: If the filename format is invalid.
         """
+        return self.read_file_with_status(path)[0]
+
+    def read_file_with_status(self, path: str) -> tuple[bytes, bool]:
+        """Return the available bytes and whether the file is partial or damaged."""
         if self.get_validity_score() < self.validity_threshold:
             raise OSError("Filesystem is not valid or not recognized as CP/M.")
 
@@ -1446,7 +1450,16 @@ class CPMFilesystem(Filesystem):
             ]
             data.extend(used_data)
 
-        return bytes(data)
+        # A partial recovery scan could hide a later extent, even if the
+        # data blocks for every visible extent were read in full.
+        partial = (
+            len(self._cached_directory) != self.dpb.drm + 1
+            or not self._complete_extent_sequence(group)
+            or not all(self._extent_pointers_match(entry) for entry in group)
+            or len(data)
+            < sum(self._extent_record_count(entry) for entry in group) * CPM_SECTOR_SIZE
+        )
+        return bytes(data), partial
 
     def _extent_record_count(self, entry: CPMDirectoryEntry) -> int:
         """Count all logical extents packed into one physical directory entry.
@@ -1874,13 +1887,7 @@ class CPMFilesystem(Filesystem):
                 raise OSError("Cannot modify unsupported CP/M allocation metadata.")
             # Do not compact sparse vectors or discard unaccounted pointers
             # when a malformed file is replaced. Recheck after every reread.
-            count = self._required_blocks(entry)
-            if (
-                entry.rc > CPM_RECORDS_PER_EXTENT
-                or count > len(entry.blks)
-                or not all(entry.blks[:count])
-                or any(entry.blks[count:])
-            ):
+            if not self._extent_pointers_match(entry):
                 raise OSError("CP/M extent length disagrees with allocation pointers.")
             for block in entry.blks:
                 if block == 0:
@@ -1894,17 +1901,31 @@ class CPMFilesystem(Filesystem):
                         f"Conflicting or invalid CP/M allocation at block {block}."
                     )
                 owned.add(block)
+        for group in self._group_extents(entries).values():
+            if not self._complete_extent_sequence(group):
+                raise OSError("Inconsistent CP/M extent allocation sequence.")
+        return reserved | owned
+
+    def _extent_pointers_match(self, entry: CPMDirectoryEntry) -> bool:
+        count = self._required_blocks(entry)
+        return (
+            entry.rc <= CPM_RECORDS_PER_EXTENT
+            and count <= len(entry.blks)
+            and all(entry.blks[:count])
+            and not any(entry.blks[count:])
+        )
+
+    def _complete_extent_sequence(self, group: list[CPMDirectoryEntry]) -> bool:
         # A packed entry spans EXM+1 logical extents. A missing or duplicate
         # physical extent makes concatenating the remaining records unsafe.
-        for group in self._group_extents(entries).values():
-            for index, entry in enumerate(group):
-                if entry.extent_number // (self.dpb.exm + 1) != index or (
-                    index < len(group) - 1
-                    and self._extent_record_count(entry)
-                    != (self.dpb.exm + 1) * CPM_RECORDS_PER_EXTENT
-                ):
-                    raise OSError("Inconsistent CP/M extent allocation sequence.")
-        return reserved | owned
+        for index, entry in enumerate(group):
+            if entry.extent_number // (self.dpb.exm + 1) != index or (
+                index < len(group) - 1
+                and self._extent_record_count(entry)
+                != (self.dpb.exm + 1) * CPM_RECORDS_PER_EXTENT
+            ):
+                return False
+        return True
 
     def _load_allocation_map(
         self, entries: Optional[list[CPMDirectoryEntry]] = None

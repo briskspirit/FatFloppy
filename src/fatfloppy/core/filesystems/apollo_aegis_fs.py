@@ -192,6 +192,10 @@ class ApolloAegisFilesystem(Filesystem):
         return [self._node_to_fileinfo(child) for child in node.children]
 
     def read_file(self, path: str) -> bytes:
+        return self.read_file_with_status(path)[0]
+
+    def read_file_with_status(self, path: str) -> tuple[bytes, bool]:
+        """Return the available bytes and whether the file is partial or damaged."""
         node = self._lookup(path)
         if node.is_dir:
             raise IsADirectoryError(f"Path is a directory: {path}")
@@ -205,7 +209,7 @@ class ApolloAegisFilesystem(Filesystem):
                 f"{path}: file map references out-of-range blocks; "
                 "damaged pages are zero-filled"
             )
-        return self._catalog.read(node)
+        return self._catalog.read(node), node.missing or node.map_damaged
 
     def _node_to_fileinfo(self, node: AegisNode) -> FileInfo:
         vtoce = node.vtoce

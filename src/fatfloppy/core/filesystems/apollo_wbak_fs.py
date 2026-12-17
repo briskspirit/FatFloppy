@@ -255,6 +255,10 @@ class ApolloWbakFilesystem(Filesystem):
         return list(children.values())
 
     def read_file(self, path: str) -> bytes:
+        return self.read_file_with_status(path)[0]
+
+    def read_file_with_status(self, path: str) -> tuple[bytes, bool]:
+        """Return the available bytes and whether the file is partial or damaged."""
         self._initialize()
         norm = self._normalize(path)
         hit = self._lookup(norm) if norm else None
@@ -274,7 +278,7 @@ class ApolloWbakFilesystem(Filesystem):
                 f"{path}: damaged on the medium ({len(entry.damage_notes)} "
                 "annotations); holes are zero-filled"
             )
-        return self._catalog.read(entry)
+        return self._catalog.read(entry), entry.partial or entry.damaged
 
     def _entry_to_fileinfo(self, name: str, tree: WbakTree, entry: WbakEntry):
         markers = []

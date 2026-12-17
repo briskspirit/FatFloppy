@@ -1420,6 +1420,10 @@ class FATFilesystem(Filesystem):
             FileNotFoundError: If the file cannot be found.
             IsADirectoryError: If the path points to a directory.
         """
+        return self.read_file_with_status(path)[0]
+
+    def read_file_with_status(self, path: str) -> tuple[bytes, bool]:
+        """Return the available bytes and whether the file is partial or damaged."""
         if self.get_validity_score() < self.validity_threshold:
             raise OSError("Filesystem is not valid or not recognized as FAT.")
         path = self._normalize_path(path)
@@ -1431,7 +1435,7 @@ class FATFilesystem(Filesystem):
         if file_entry_info.is_dir:
             raise IsADirectoryError(f"Path is a directory: {path}")
         if file_entry_info.size == 0 or file_entry_info.starting_cluster < 2:
-            return b""
+            return b"", file_entry_info.size > 0
 
         cluster_chain = self._get_cluster_chain(file_entry_info.starting_cluster)
         if not cluster_chain:
@@ -1439,10 +1443,10 @@ class FATFilesystem(Filesystem):
                 f"Could not get cluster chain for file {path} starting at "
                 f"{file_entry_info.starting_cluster}"
             )
-            return b""
+            return b"", file_entry_info.size > 0
 
         file_data = self._read_cluster_chain_data(cluster_chain)
-        return file_data[: file_entry_info.size]
+        return file_data[: file_entry_info.size], len(file_data) < file_entry_info.size
 
     def suggest_import_name(
         self, host_name: str, existing_names: Iterable[str], is_dir: bool = False

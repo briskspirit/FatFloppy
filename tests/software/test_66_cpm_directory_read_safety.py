@@ -186,6 +186,12 @@ def test_transfer_rescans_after_a_partial_directory_read(populated_cpm, tmp_path
         assert "0 copied, 0 partial, 0 skipped, 1 failed." in result.summary()
         assert not folder.exists()
         assert controller.read_file("/VISIBLE.BIN") == b"V" * 1024
+        # A single readable prefix may be recovered to a new destination,
+        # but subsequent extents may be hidden beyond the unreadable sector.
+        target = tmp_path / "visible"
+        result = Extraction(controller).run([Output("/U0:VISIBLE.BIN", target, False)])
+        assert result.partial == ["/U0:VISIBLE.BIN"]
+        assert target.read_bytes() == b"V" * 1024
 
     # A second transfer must include the previously unreadable entry.
     result = Extraction(controller).run([output])

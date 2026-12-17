@@ -124,7 +124,11 @@ class Result:
             f"{self.skipped} skipped, {len(self.errors)} failed."
         )
         return "\n".join(
-            [counts, *self.errors, *(f"Partial file: {p}" for p in self.partial)]
+            [
+                counts,
+                *self.errors,
+                *(f"Partial or damaged file: {p}" for p in self.partial),
+            ]
         )
 
 
@@ -179,15 +183,14 @@ class Extraction:
                 (*ancestors, output.source),
             )
 
-    def _partial(self, source):
-        if not getattr(self.fs, "supports_volume_attach", False):
-            return False
-        parent, _, name = source.rpartition("/")
-        return any(
-            info.name.casefold() == name.casefold()
-            and (info.extra_data or {}).get("partial")
-            for info in self.fs.list_directory(parent or "/")
-        )
+    def _read(self, source):
+        # Obtain recovery status from the same directory entry as the bytes,
+        # after any volume attachment. Some formats legitimately strip headers.
+        read_with_status = getattr(self.fs, "read_file_with_status", None)
+        if read_with_status is not None:
+            return read_with_status(source)
+        reader = getattr(self.controller, "read_stored_file", self.controller.read_file)
+        return reader(source), False
 
     def run(self, outputs, progress=None):
         result = Result()
@@ -209,15 +212,18 @@ class Extraction:
                     continue
                 if self.before_read:
                     self.before_read(output.source)
-                reader = getattr(
-                    self.controller, "read_stored_file", self.controller.read_file
-                )
-                data = reader(output.source)
+                data, partial = self._read(output.source)
                 if data is None:
                     raise OSError("Could not read file data")
-                partial = self._partial(output.source)
                 self._check(output)
-                atomic_write(str(output.path), data, replace=output.replace)
+                if partial and output.path.exists():
+                    raise FileExistsError(
+                        "Partial or damaged data cannot replace an existing file. "
+                        "Choose a new destination to save the recovered bytes."
+                    )
+                atomic_write(
+                    str(output.path), data, replace=output.replace and not partial
+                )
                 if partial:
                     result.partial.append(output.source)
                 else:

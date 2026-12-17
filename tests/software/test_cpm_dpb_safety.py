@@ -222,6 +222,10 @@ def test_extent_consistency_rechecked_after_scoring(
     before[9216 + offset] = replacement
     fs.disk.write_sector(1, 0, 0, bytes(before[9216:9728]))
     fs.disk.flush()
+    fs.list_directory_strict("/")
+    recovered, partial = fs.read_file_with_status("/BIG.BIN")
+    assert partial
+    assert recovered == fs.read_file("/BIG.BIN")
     with pytest.raises(OSError, match="allocation"):
         if operation == "write":
             fs.write_file("/NEW.BIN", b"X" * 2048)

@@ -1,0 +1,80 @@
+"""Recovered bytes must be identified and never overwrite an existing host file."""
+
+import struct
+from pathlib import Path
+
+import pytest
+
+from fatfloppy.core.apollo_aegis import parse_lv_label
+from fatfloppy.core.controller import DiskController
+from fatfloppy.gui.extraction import Extraction, Output
+
+from .test_53_aegis_parser import AegisVolumeBuilder
+
+
+@pytest.fixture
+def controller():
+    disk = DiskController()
+    yield disk
+    disk.close_disk()
+
+
+def test_short_fat_chain_cannot_replace_a_good_host_copy(controller, tmp_path):
+    image = tmp_path / "broken.img"
+    assert controller.format_disk_media("ibm_5.25_160k", file_path=str(image))
+    assert controller.write_file("/TEST.TXT", b"X" * 1024)
+    controller.close_disk()
+
+    # Set clusters 2 and 3 to end of chain in both FATs. The directory
+    # still advertises two clusters for the file, but only one is reachable.
+    raw = bytearray(image.read_bytes())
+    for start in (512, 1024):
+        raw[start + 3 : start + 6] = bytes.fromhex("ff ff ff")
+    image.write_bytes(raw)
+    assert controller.open_disk(str(image))
+    assert controller.list_directory()[0]["size"] == 1024
+
+    existing = tmp_path / "TEST.TXT"
+    existing.write_bytes(b"original")
+    transfer = Extraction(controller)
+    result = transfer.run([Output("/TEST.TXT", existing, False, replace=True)])
+    assert "0 copied, 0 partial, 0 skipped, 1 failed." in result.summary()
+    assert "cannot replace" in result.errors[0]
+    assert existing.read_bytes() == b"original"
+
+    recovered = tmp_path / "recovered"
+    result = transfer.run([Output("/", recovered, True)])
+    assert result.partial == ["/TEST.TXT"]
+    assert "0 copied, 1 partial, 0 skipped, 0 failed." in result.summary()
+    assert (recovered / "TEST.TXT").read_bytes() == b"X" * 512
+    assert image.read_bytes() == raw
+
+
+def test_apollo_wbak_distinguishes_damage_from_storage_headers(controller, tmp_path):
+    image = Path(__file__).parents[1] / "resources" / "APOLLO" / "disk8.img"
+    assert controller.open_disk(str(image))
+    files = ["cpt", "cleanup_v1.0", "srf"]
+    result = Extraction(controller).run(
+        [Output("/install/com/" + name, tmp_path / name, False) for name in files]
+    )
+    # cleanup has a 32-byte storage header. srf has a damaged duplicate,
+    # but first-match lookup resolves the clean copy.
+    assert result.partial == ["/install/com/cpt"]
+    assert "2 copied, 1 partial, 0 skipped, 0 failed." in result.summary()
+    assert len((tmp_path / "cpt").read_bytes()) == 33212
+    assert len((tmp_path / "cleanup_v1.0").read_bytes()) == 1226 - 32
+
+
+def test_aegis_damaged_page_counts_as_partial_even_at_full_length(controller, tmp_path):
+    raw = bytearray(AegisVolumeBuilder().with_file("file", size=100).build())
+    # Point the first data page of slot 2 (after both roots) outside the disk.
+    _, head = parse_lv_label(raw, lv_base=1).vtoc_map[0]
+    struct.pack_into(">I", raw, (head + 1) * 1024 + 0x19C + 0x40, 0xFFFF)
+    image = tmp_path / "damaged.img"
+    image.write_bytes(raw)
+    assert controller.open_disk(str(image))
+    target = tmp_path / "recovered"
+    result = Extraction(controller).run([Output("/file", target, False)])
+    assert result.partial == ["/file"]
+    assert result.copied == 0
+    assert target.read_bytes() == bytes(100)
