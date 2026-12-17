@@ -305,3 +305,50 @@ def test_one_map_draw_per_accepted_selection(
     assert calls == ["/A.TXT", "/B.TXT", None]
     if save_pending:
         assert controller.read_file("/A.TXT") == b"new text"
+
+
+def test_selection_reuses_polygons_and_matches_complete_redraw(window, tmp_path):
+    controller = DiskController()
+    window.controller = controller
+    assert controller.format_disk_media(
+        "ibm_3.5_720k", file_path=str(tmp_path / "reuse.img")
+    )
+    assert controller.write_file("/A.TXT", b"alpha" * 256)
+    assert controller.write_file("/B.TXT", b"beta" * 512)
+    window.refresh_filesystem_ui()
+
+    def polygons():
+        return {
+            item.toolTip().splitlines()[0]: item
+            for item in window.disk_map.scene.items()
+            if item.toolTip().startswith("LBA:")
+        }
+
+    def snapshot():
+        return {
+            address: (item.brush().color().name(), item.toolTip())
+            for address, item in polygons().items()
+        }
+
+    original = polygons()
+    assert original
+    for row in (0, 1, 0):
+        window.file_list.setCurrentItem(
+            window.file_list.topLevelItem(row),
+            0,
+            QItemSelectionModel.SelectionFlag.ClearAndSelect,
+        )
+        assert polygons() == original
+        assert all(
+            "Type: Selected File" not in item.toolTip() for item in original.values()
+        )
+    incremental = snapshot()
+    window.draw_disk_map()
+    assert snapshot() == incremental
+
+    # A head change invalidates the old polygons, and clearing the selection
+    # must work on the new head too.
+    window.toggle_head()
+    assert all("H:1 " in item.toolTip() for item in polygons().values())
+    window.file_list.clearSelection()
+    assert not _selected_lbas(window)

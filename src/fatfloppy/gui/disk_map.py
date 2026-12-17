@@ -1,7 +1,7 @@
 # src/fatfloppy/gui/disk_map.py
 import logging
 import math
-from typing import Any, Callable, Optional
+from typing import Any, Optional
 
 from PyQt6.QtCore import QPointF, Qt, QTimer
 from PyQt6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPolygonF, QResizeEvent
@@ -92,6 +92,18 @@ class DiskMapView:
         self.view.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._unit_items: dict[int, list[tuple[QGraphicsPolygonItem, QBrush, str]]] = {}
+        self._selected_units: set[int] = set()
+        self._selection_legend = ()
+        self._scene_key = None
+
+    def clear(self) -> None:
+        """Drop references to Qt items before the scene deletes them."""
+        self._unit_items.clear()
+        self._selected_units.clear()
+        self._selection_legend = ()
+        self._scene_key = None
+        self.scene.clear()
 
     def draw_disk_map(
         self,
@@ -104,6 +116,8 @@ class DiskMapView:
         text_color: QColor,
         selected_file_units: Optional[list[int]] = None,
         selected_file_path: Optional[str] = None,
+        *,
+        selection_only: bool = False,
     ) -> None:
         """
         Draws the entire disk map visualization onto the scene.
@@ -118,41 +132,69 @@ class DiskMapView:
             text_color: The color for text rendering.
             selected_file_units: Optional list of allocation units for selected file.
             selected_file_path: Optional path of the selected file for tooltip.
+            selection_only: Reuse the scene if only the file selection changed.
         """
         # This draw already uses the current size, superseding any queued resize.
         self.view._resize_timer.stop()
-        self.scene.clear()
-
         if not controller or not controller.disk or not controller.physical_format:
+            self.clear()
             self._draw_no_disk_message(app_font, text_color)
             return
 
         geometry = controller.physical_format
         if current_head >= geometry.heads:
+            self.clear()
             self._draw_message(
                 f"Invalid head selected: {current_head}", app_font, text_color
             )
             return
 
-        layout_info = self._get_layout_info(controller.filesystem)
-
-        self._selected_units = (
-            set(selected_file_units) if selected_file_units else set()
+        scene_key = (
+            id(controller.disk),
+            id(controller.filesystem),
+            id(geometry),
+            current_head,
+            self.view.size(),
+            free_space,
+            total_space,
+            QFont(app_font),
+            QColor(text_color),
         )
-        self._selected_file_path = selected_file_path
-        self._selected_file_name = (
+        if not selection_only or self._scene_key != scene_key:
+            self.clear()
+            layout_info = self._get_layout_info(controller.filesystem)
+            self._draw_legend(layout_info, app_font, text_color)
+            self._draw_stats(
+                current_head, free_space, total_space, app_font, text_color
+            )
+            self._draw_sectors(geometry, current_head, layout_info)
+            self._draw_logical_layout_note(app_font, text_color)
+            self._scene_key = scene_key
+
+        name = (
             _source_display_name(controller, selected_file_path)
             if selected_file_path
             else None
         )
+        self._highlight_units(set(selected_file_units or ()), name)
 
-        if self._selected_units and layout_info.get("legend"):
-            layout_info["legend"].insert(0, ("Selected File", SELECTED_FILE_COLOR))
+    def _highlight_units(self, units: set[int], name: Optional[str]) -> None:
+        """Update the old and new file's polygons without rebuilding the disk."""
+        for unit in self._selected_units - units:
+            for polygon, brush, tooltip in self._unit_items.get(unit, ()):
+                polygon.setBrush(brush)
+                polygon.setToolTip(tooltip)
 
-        self._draw_legend(layout_info, app_font, text_color)
-        self._draw_stats(current_head, free_space, total_space, app_font, text_color)
-        self._draw_sectors(geometry, current_head, layout_info)
-        self._draw_logical_layout_note(app_font, text_color)
+        highlight = QBrush(QColor(SELECTED_FILE_COLOR))
+        for unit in units:
+            for polygon, _, tooltip in self._unit_items.get(unit, ()):
+                polygon.setBrush(highlight)
+                polygon.setToolTip(
+                    f"{tooltip}\n★ Selected File: {name}" if name else tooltip
+                )
+        self._selected_units = units
+        for item in self._selection_legend:
+            item.setVisible(bool(units))
 
     @staticmethod
     def generate_arc_points(
@@ -185,64 +227,43 @@ class DiskMapView:
             points.append(QPointF(x, y))
         return points
 
-    def _create_sector_tooltip(
+    def _sector_appearance(
         self,
         lba: int,
         cylinder: int,
         head: int,
         physical_sector_id: int,
-        layout_info: Optional[dict[str, Any]],
-    ) -> str:
-        """
-        Creates a tooltip string for a sector showing its location and purpose.
+        layout_info: dict[str, Any],
+    ) -> tuple[Optional[int], QBrush, str]:
+        """Resolve the base appearance once, independently of the selection."""
+        color = DEFAULT_COLOR
+        description = "Unknown"
+        get_type = layout_info.get("get_sector_type")
+        if get_type:
+            try:
+                sector_type = get_type(lba)
+                color = layout_info.get("type_color_map", {}).get(
+                    sector_type, DEFAULT_COLOR
+                )
+                for label, legend_color in layout_info.get("legend", ()):
+                    if color == legend_color:
+                        description = label
+                        break
+            except Exception as exc:
+                (self._get_app_logger() or logger).error(
+                    "Error getting sector type for LBA %d: %s", lba, exc
+                )
+                color = ERROR_COLOR
+                description = "Unavailable"
 
-        Args:
-            lba: The logical block address of the sector.
-            cylinder, head: The CH address of the sector.
-            physical_sector_id: The physical sector ID on the track.
-            layout_info: Dictionary containing filesystem layout details.
-
-        Returns:
-            A formatted tooltip string.
-        """
-        tooltip_parts = [
-            f"LBA: {lba}",
-            f"C:{cylinder} H:{head} PhysSec:{physical_sector_id}",
-        ]
-
-        allocation_unit = None
-        sector_type_desc = "Unknown"
-
-        if layout_info and lba >= 0:
-            get_type_func = layout_info.get("get_sector_type")
-            if get_type_func:
-                try:
-                    sector_type = get_type_func(lba)
-                    type_color_map = layout_info.get("type_color_map", {})
-                    for desc, color in layout_info.get("legend", []):
-                        if type_color_map.get(sector_type) == color:
-                            sector_type_desc = desc
-                            break
-                except Exception:
-                    pass
-
-            allocation_unit = self._get_allocation_unit(lba, layout_info)
-
-        tooltip_parts.append(f"Type: {sector_type_desc}")
-
-        if allocation_unit is not None:
-            tooltip_parts.append(f"Unit: {allocation_unit}")
-
-            if (
-                hasattr(self, "_selected_units")
-                and allocation_unit in self._selected_units
-                and hasattr(self, "_selected_file_path")
-                and self._selected_file_path
-            ):
-                filename = self._selected_file_name
-                tooltip_parts.append(f"★ Selected File: {filename}")
-
-        return "\n".join(tooltip_parts)
+        unit = self._get_allocation_unit(lba, layout_info)
+        tooltip = (
+            f"LBA: {lba}\nC:{cylinder} H:{head} PhysSec:{physical_sector_id}"
+            f"\nType: {description}"
+        )
+        if unit is not None:
+            tooltip += f"\nUnit: {unit}"
+        return unit, QBrush(QColor(color)), tooltip
 
     def _draw_legend(
         self, layout_info: dict[str, Any], font: QFont, color: QColor
@@ -255,7 +276,7 @@ class DiskMapView:
             font: Font to use for legend text.
             color: Color to use for legend text.
         """
-        legend_items = layout_info.get("legend", [])
+        legend_items = list(layout_info.get("legend", []))
 
         if not legend_items:
             self._draw_message(
@@ -266,6 +287,9 @@ class DiskMapView:
             )
             return
 
+        # Keep the selection swatch separate from filesystem type lookup.
+        # FAT1 and the selected file may share the same base color.
+        legend_items.append(("Selected File", SELECTED_FILE_COLOR))
         for i, (label, color_hex) in enumerate(legend_items):
             rect_y = LEGEND_Y + i * LEGEND_VERTICAL_SPACING
             rect_item = QGraphicsPolygonItem(
@@ -294,6 +318,8 @@ class DiskMapView:
                 rect_y + text_y_offset,
             )
             self.scene.addItem(text_item)
+            if i == len(legend_items) - 1:
+                self._selection_legend = (rect_item, text_item)
 
     def _draw_logical_layout_note(self, font: QFont, color: QColor) -> None:
         """
@@ -481,8 +507,9 @@ class DiskMapView:
             track_format = geometry.get_track_format(c, h)
             physical_sector_id = track_format.logical_to_physical_sector(logical_index)
 
-            color_hex = self._get_sector_color(lba, layout_info)
-            color = QColor(color_hex)
+            unit, brush, tooltip = self._sector_appearance(
+                lba, c, h, physical_sector_id, layout_info
+            )
 
             theta_start = math.radians(logical_index * angle_per_sector_deg)
             theta_end = math.radians((logical_index + 1) * angle_per_sector_deg)
@@ -495,15 +522,12 @@ class DiskMapView:
             )
 
             polygon = QGraphicsPolygonItem(QPolygonF(inner_points + outer_points))
-            polygon.setBrush(QBrush(color))
+            polygon.setBrush(brush)
             polygon.setPen(QPen(Qt.GlobalColor.black, 0.5))
-
-            tooltip = self._create_sector_tooltip(
-                lba, c, h, physical_sector_id, layout_info
-            )
             polygon.setToolTip(tooltip)
-
             self.scene.addItem(polygon)
+            if unit is not None:
+                self._unit_items.setdefault(unit, []).append((polygon, brush, tooltip))
 
         except Exception as e:
             app_logger = self._get_app_logger()
@@ -599,46 +623,3 @@ class DiskMapView:
             app_logger = self._get_app_logger() or logger
             app_logger.warning(f"Cannot determine allocation unit for LBA {lba}: {exc}")
         return None
-
-    def _get_sector_color(self, lba: int, layout_info: Optional[dict[str, Any]]) -> str:
-        """
-        Determines the color hex string for a sector based on its type and LBA.
-
-        Args:
-            lba: The logical block address of the sector.
-            layout_info: Dictionary containing filesystem layout details.
-
-        Returns:
-            The hex color code for the sector.
-        """
-        if not layout_info:
-            return DEFAULT_COLOR
-
-        type_color_map: dict[str, str] = layout_info.get("type_color_map", {})
-
-        try:
-            if hasattr(self, "_selected_units") and self._selected_units and lba >= 0:
-                allocation_unit = self._get_allocation_unit(lba, layout_info)
-                if (
-                    allocation_unit is not None
-                    and allocation_unit in self._selected_units
-                ):
-                    return SELECTED_FILE_COLOR
-
-            get_type_func: Optional[Callable[[int], str]] = layout_info.get(
-                "get_sector_type"
-            )
-            if get_type_func:
-                sector_type = get_type_func(lba)
-                return type_color_map.get(sector_type, DEFAULT_COLOR)
-
-            return DEFAULT_COLOR
-
-        except Exception as e:
-            app_logger = self._get_app_logger()
-            log_msg = f"Error getting sector color for LBA {lba}: {e}"
-            if app_logger:
-                app_logger.error(log_msg)
-            else:
-                logger.error(log_msg)
-            return ERROR_COLOR

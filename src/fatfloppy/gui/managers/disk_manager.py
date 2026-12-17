@@ -437,12 +437,15 @@ class DiskManager(QObject):
             )
             self.logger.info("Attempted to switch head on a single-sided disk.")
 
-    def update_file_selection(self, file_path: Optional[str]) -> None:
+    def update_file_selection(
+        self, file_path: Optional[str], *, redraw: bool = True
+    ) -> None:
         """
         Updates which file is highlighted on the disk map.
 
         Args:
             file_path: Path to the file to highlight, or None to clear.
+            redraw: Request a full redraw unless the caller updates highlights only.
         """
         self.selected_file_path = file_path
         self.selected_file_units = []
@@ -461,7 +464,8 @@ class DiskManager(QObject):
                     f"File '{Path(file_path).name}' has no allocation units"
                 )
 
-        self.map_update_needed.emit()
+        if redraw:
+            self.map_update_needed.emit()
 
     def update_detected_format_info(self) -> None:
         """Updates the detected container/driver and format-profile display."""

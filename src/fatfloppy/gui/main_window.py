@@ -220,10 +220,10 @@ class FileBrowserApp(QMainWindow):
         self.editor_manager.discard_changes()
 
     @pyqtSlot()
-    def draw_disk_map(self) -> None:
+    def draw_disk_map(self, *, selection_only: bool = False) -> None:
         """Draws or redraws the disk map visualization."""
         if not self.controller:
-            self.disk_map.scene.clear()
+            self.disk_map.clear()
             self.disk_map._draw_no_disk_message(
                 self.app_font, self.palette().color(QPalette.ColorRole.WindowText)
             )
@@ -242,6 +242,7 @@ class FileBrowserApp(QMainWindow):
             text_color,
             selected_file_units=map_data["selected_file_units"],
             selected_file_path=map_data["selected_file_path"],
+            selection_only=selection_only,
         )
 
         if (
@@ -308,7 +309,10 @@ class FileBrowserApp(QMainWindow):
         # A saved file may have moved or changed size. Model refresh restores
         # surviving rows with selection signals blocked, so re-resolve the
         # accepted selection against the committed allocation table here.
-        if not self._changing_selection:
+        if self._changing_selection:
+            # A save during a selection change also alters sector ownership.
+            self.disk_map.clear()
+        else:
             self.disk_manager.update_file_selection(self._selected_map_path())
         self.statusBar().showMessage(f"Current path: {self.current_path}")
         self.logger.debug("Filesystem UI refresh complete.")
@@ -351,7 +355,6 @@ class FileBrowserApp(QMainWindow):
         self.detected_format_info.setText("No disk image loaded")
         self.physical_format_info.setText("No disk image loaded")
         self.filesystem_info.setText("No filesystem detected")
-        self.disk_map.scene.clear()
         self.draw_disk_map()
         self.head_action.setEnabled(False)
         self.head_action.setText("Switch Head")
@@ -1161,7 +1164,8 @@ class FileBrowserApp(QMainWindow):
         self.editor_manager.clear_text_viewer_state()
         self.editor_manager.clear_hex_viewer_state()
         self.disk_map_dock.raise_()
-        self.disk_manager.update_file_selection(self._selected_map_path())
+        self.disk_manager.update_file_selection(self._selected_map_path(), redraw=False)
+        self.draw_disk_map(selection_only=True)
 
     def _populate_tree_widget(self) -> None:
         """Populates QTreeWidget from internal FileSystemNode tree."""
