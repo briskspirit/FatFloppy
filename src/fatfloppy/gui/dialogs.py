@@ -794,9 +794,10 @@ class SaveAsDialog(QDialog):
 
     def __init__(
         self,
-        current_source: str,
+        current_source: Optional[str],
         current_driver_type: str,
         parent: Optional[QWidget] = None,
+        geometry=None,
     ) -> None:
         """
         Initializes the SaveAsDialog.
@@ -805,13 +806,24 @@ class SaveAsDialog(QDialog):
             current_source: Current file path or source identifier.
             current_driver_type: Current driver type (IMG, IMD, etc.).
             parent: The parent widget, if any.
+            geometry: The source layout to be stored by the output driver.
         """
         super().__init__(parent)
         self.setWindowTitle("Save Disk Image As")
         self.resize(500, 200)
 
-        self.current_source = current_source
-        self.current_driver_type = current_driver_type
+        from ..core.driver_factory import DriverFactory
+
+        self.current_driver_type = current_driver_type.upper()
+        self.current_source = (
+            Path(current_source)
+            if current_source and self.current_driver_type != "PHYSICAL"
+            else None
+        )
+        self._outputs = DriverFactory.image_outputs(
+            geometry,
+            self.current_driver_type if self.current_source else None,
+        )
 
         self._init_ui()
 
@@ -833,13 +845,21 @@ class SaveAsDialog(QDialog):
 
         file_path = Path(directory) / file_name
 
-        # Get driver type from combo box data
-        driver_data = self.driver_combo.currentData()
-        if not driver_data or not isinstance(driver_data, str):
-            raise ValueError("Invalid driver type selected.")
+        if self.current_source and file_path.resolve() == self.current_source.resolve():
+            raise ValueError("Select a different file to save a copy.")
 
-        driver_type = driver_data
+        self._match_typed_extension()
+        driver_type = self.driver_combo.currentData()
+        if not driver_type:
+            raise ValueError("No image format supports this disk layout.")
+        from ..core.driver_factory import DriverFactory
 
+        suffix = file_path.suffix.lower()
+        if (
+            suffix in DriverFactory.get_extension_to_drivers_map()
+            and suffix not in self._outputs[driver_type][1]
+        ):
+            raise ValueError(f"{suffix} cannot represent this image layout.")
         return str(file_path), driver_type
 
     def _create_buttons(self, layout: QVBoxLayout) -> None:
@@ -872,8 +892,8 @@ class SaveAsDialog(QDialog):
         self.directory_input = QLineEdit()
         self.directory_input.setPlaceholderText("Select or enter directory")
 
-        if Path(self.current_source).exists():
-            self.directory_input.setText(str(Path(self.current_source).parent))
+        directory = self.current_source.parent if self.current_source else Path.home()
+        self.directory_input.setText(str(directory))
 
         directory_layout.addWidget(self.directory_input)
 
@@ -887,9 +907,7 @@ class SaveAsDialog(QDialog):
         self.file_name_input = QLineEdit()
         self.file_name_input.setPlaceholderText("Enter file name")
 
-        if Path(self.current_source).exists():
-            current_stem = Path(self.current_source).stem
-            self.file_name_input.setText(current_stem)
+        self.file_name_input.editingFinished.connect(self._match_typed_extension)
 
         file_name_layout.addWidget(self.file_name_input)
         layout.addLayout(file_name_layout)
@@ -907,72 +925,54 @@ class SaveAsDialog(QDialog):
         self._on_driver_changed()
 
     def _on_driver_changed(self) -> None:
-        """Updates the file extension when driver selection changes."""
-        driver_type = self.driver_combo.currentData()
-        if not driver_type:
-            return
-
+        """Keep the source stem and choose an extension for this output."""
         from ..core.driver_factory import DriverFactory
 
-        ext_to_drivers = DriverFactory.get_extension_to_drivers_map()
+        driver = self.driver_combo.currentData()
+        if not driver:
+            return
+        extensions = self._outputs[driver][1]
+        extension = extensions[0]
+        if (
+            self.current_source
+            and driver == self.current_driver_type
+            and self.current_source.suffix.lower() in extensions
+        ):
+            extension = self.current_source.suffix
+        current = self.file_name_input.text().strip()
+        if current:
+            suffix = Path(current).suffix
+            if suffix.lower() in DriverFactory.get_extension_to_drivers_map():
+                current = current[: -len(suffix)]
+        else:
+            current = (
+                f"{self.current_source.stem}-copy" if self.current_source else "disk"
+            )
+        self.file_name_input.setText(current + extension)
 
-        primary_ext = None
-        for ext, driver_list in ext_to_drivers.items():
-            for dt, _, _ in driver_list:
-                if dt == driver_type:
-                    primary_ext = ext
-                    break
-            if primary_ext:
+    def _match_typed_extension(self) -> None:
+        """Keep the selected encoder if more than one driver uses the suffix."""
+        suffix = Path(self.file_name_input.text().strip()).suffix.lower()
+        current = self.driver_combo.currentData()
+        if not current or suffix in self._outputs[current][1]:
+            return
+        for name, (_, extensions) in self._outputs.items():
+            if suffix in extensions:
+                with QSignalBlocker(self.driver_combo):
+                    self.driver_combo.setCurrentIndex(self.driver_combo.findData(name))
                 break
 
-        if not primary_ext:
-            logger.warning(f"No extension found for driver type: {driver_type}")
-            return
-
-        current_text = self.file_name_input.text().strip()
-        if current_text:
-            path = Path(current_text)
-            base_name = path.stem
-            self.file_name_input.setText(f"{base_name}{primary_ext}")
-        else:
-            if Path(self.current_source).exists():
-                base_name = Path(self.current_source).stem
-                self.file_name_input.setText(f"{base_name}{primary_ext}")
-
     def _populate_driver_combo(self) -> None:
-        """Populates the driver combo box with available image formats."""
-        from ..core.driver_factory import DriverFactory
-
+        """Prefer a same-format copy, or a raw image for physical media."""
         self.driver_combo.clear()
-
-        ext_to_drivers = DriverFactory.get_extension_to_drivers_map()
-        driver_types_seen = set()
-        driver_options = []
-
-        for _ext, driver_list in ext_to_drivers.items():
-            for driver_type, description, _ in driver_list:
-                if driver_type not in driver_types_seen:
-                    driver_types_seen.add(driver_type)
-                    exts_for_driver = []
-                    for e, dlist in ext_to_drivers.items():
-                        for dt, _, _ in dlist:
-                            if dt == driver_type and e not in exts_for_driver:
-                                exts_for_driver.append(e)
-
-                    ext_display = ", ".join(sorted(exts_for_driver))
-                    driver_options.append(
-                        (driver_type, f"{description} ({ext_display})")
-                    )
-        driver_options.sort(key=lambda x: x[0])
-
-        current_index = 0
-        for i, (driver_type, display_text) in enumerate(driver_options):
-            self.driver_combo.addItem(display_text, driver_type)
-            if driver_type == self.current_driver_type:
-                current_index = i
-
-        if self.driver_combo.count() > 0:
-            self.driver_combo.setCurrentIndex(current_index)
+        for name, (description, extensions) in self._outputs.items():
+            display = f"{description} ({', '.join(extensions)})"
+            self.driver_combo.addItem(display, name)
+        for preferred in (self.current_driver_type, "IMG"):
+            index = self.driver_combo.findData(preferred)
+            if index >= 0:
+                self.driver_combo.setCurrentIndex(index)
+                break
 
     def _select_directory(self) -> None:
         """Opens a dialog to select a directory."""

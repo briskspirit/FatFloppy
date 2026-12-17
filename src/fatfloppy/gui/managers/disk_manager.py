@@ -339,7 +339,7 @@ class DiskManager(QObject):
         if not self.parent.editor_manager.confirm_pending_changes():
             return
 
-        current_source = getattr(self.parent.controller.driver, "file_path", "unknown")
+        current_source = getattr(self.parent.controller.driver, "file_path", None)
         current_driver_type = self.parent.controller.driver.driver_type
 
         self.logger.debug(
@@ -347,7 +347,12 @@ class DiskManager(QObject):
             f"type: {current_driver_type})"
         )
 
-        dialog = SaveAsDialog(current_source, current_driver_type, self.parent)
+        dialog = SaveAsDialog(
+            current_source,
+            current_driver_type,
+            self.parent,
+            self.parent.controller.physical_format,
+        )
         if not dialog.exec():
             self.logger.debug("Save As dialog cancelled.")
             return
