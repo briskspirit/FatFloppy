@@ -138,6 +138,12 @@ class Extraction:
         self.fs = getattr(controller, "filesystem", None)
         self.before_read = before_read
 
+    def save_editor_copy(self, source: str, path: Path, data: bytes) -> None:
+        """Publish only to the host path confirmed in the native save dialog."""
+        output = Output(source, path, False, replace=path.exists())
+        self._check(output)
+        atomic_write(str(path), data, replace=output.replace)
+
     def _check(self, output):
         path = output.path
         source = getattr(getattr(self.controller, "driver", None), "file_path", None)

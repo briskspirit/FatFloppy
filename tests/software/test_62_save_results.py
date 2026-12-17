@@ -443,3 +443,48 @@ def test_protected_entry_on_writable_volume(
     assert ("write-protected" in window.text_viewer.toolTip()) == protected
     assert window.text_viewer.toPlainText() == "original"
     assert not window.save_button.isEnabled()
+
+
+@pytest.mark.parametrize("target", ["fresh", "same", "hardlink", "symlink", "cancel"])
+def test_rescue_pending_edits_after_another_session_saved(
+    editor_window, monkeypatch, tmp_path, target
+):
+    from PyQt6.QtWidgets import QFileDialog
+
+    window, path, warnings = editor_window
+    assert not window.save_copy_action.isEnabled()
+    window.text_viewer.setPlainText("first\nsecond")
+    assert window.save_copy_action.isEnabled()
+    window.controller.flush()
+    other = DiskController()
+    assert other.open_disk(str(path))
+    assert other.save_file_to_image("/NOTE.TXT", b"newer data")
+    other.close_disk()
+    assert not window.save_file()
+    assert "Save Edited File to Computer" in warnings[-1][-1]
+    warnings.clear()
+    unchanged = path.read_bytes()
+    out = tmp_path / "rescued.txt"
+    if target == "hardlink":
+        os.link(path, out)
+    elif target == "symlink":
+        out.symlink_to(path)
+    elif target == "same":
+        out = path
+    monkeypatch.setattr(
+        QFileDialog,
+        "getSaveFileName",
+        lambda *_args: ("" if target == "cancel" else str(out), ""),
+    )
+    window.save_copy_action.trigger()
+    assert path.read_bytes() == unchanged
+    assert window.editor_manager.has_unsaved_changes()
+    assert window.save_action.isEnabled()
+    if target == "fresh":
+        assert out.read_bytes() == b"first\r\nsecond"
+        assert not warnings
+    elif target == "cancel":
+        assert not out.exists()
+        assert not warnings
+    else:
+        assert "open disk image" in warnings[-1][-1]

@@ -678,6 +678,8 @@ class FileBrowserApp(QMainWindow):
         )
 
         self.editor_manager.modified_changed.connect(self.save_action.setEnabled)
+        self.editor_manager.modified_changed.connect(self.save_copy_action.setEnabled)
+        self.save_copy_action.triggered.connect(self.editor_manager.save_copy)
         self.editor_manager.refresh_needed.connect(self.refresh_filesystem_ui)
         self.editor_manager.error_occurred.connect(
             lambda title, msg: QMessageBox.critical(self, title, msg)
@@ -893,6 +895,8 @@ class FileBrowserApp(QMainWindow):
         save_action.triggered.connect(self.save_file)
         save_action.setEnabled(False)
         self.save_action = save_action
+        self.save_copy_action = file_menu.addAction("Save Edited File to Computer…")
+        self.save_copy_action.setEnabled(False)
 
         self.recent_files_menu = QMenu("Recent Files", self)
         file_menu.addMenu(self.recent_files_menu)

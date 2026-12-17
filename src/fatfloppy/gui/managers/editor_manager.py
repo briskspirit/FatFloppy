@@ -4,11 +4,13 @@ Manages text and hex editor operations for viewing and editing files.
 """
 
 import logging
+from pathlib import Path
 from typing import Optional
 
 from PyQt6.QtCore import QObject, pyqtSignal
-from PyQt6.QtWidgets import QMainWindow, QMessageBox
+from PyQt6.QtWidgets import QFileDialog, QMainWindow, QMessageBox
 
+from ..extraction import Extraction, _sanitize_local_name
 from ..hex_viewer import HexViewer, format_hex_dump
 from .file_manager import _node_source_path, _source_display_name
 
@@ -170,6 +172,30 @@ class EditorManager(QObject):
             .replace("\u2028", "\n")
         )
 
+    def save_copy(self) -> bool:
+        """Rescue edited bytes without changing the mount or clearing pending edits."""
+        if not self.current_file_path or not self.text_editor_modified:
+            return False
+        try:
+            controller = self.parent.controller
+            name = _source_display_name(controller, self.current_file_path)
+            data = self._encode_text(self._editor_text())
+            path, _ = QFileDialog.getSaveFileName(
+                self.parent, "Save Edited File to Computer", _sanitize_local_name(name)
+            )
+            if not path:
+                return False
+            Extraction(controller).save_editor_copy(
+                self.current_file_path, Path(path), data
+            )
+        except Exception as error:
+            self.error_occurred.emit("Save Copy Failed", str(error))
+            return False
+        self.parent.statusBar().showMessage(
+            f"Saved a copy to {path}. Changes to the disk are still pending."
+        )
+        return True
+
     def save_file(self) -> bool:
         """
         Saves changes from the text editor to the currently viewed file.
@@ -237,7 +263,11 @@ class EditorManager(QObject):
             )
             return False
         except Exception as e:
-            self.error_occurred.emit("Error", f"Failed to save file: {str(e)}")
+            self.error_occurred.emit(
+                "Error",
+                f"Failed to save file: {e}\n"
+                "Use File > Save Edited File to Computer… to keep a separate copy.",
+            )
             self.logger.exception(f"Unexpected error saving {self.current_file_path}.")
             return False
 
