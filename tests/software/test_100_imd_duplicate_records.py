@@ -147,3 +147,19 @@ def test_recovery_geometry_cannot_export_a_lossy_conversion(tmp_path, duplicate)
         assert controller.disk.read_sector(0, 0, 0) == b"K" * 128
     finally:
         controller.close_disk()
+
+
+def test_repeated_capture_does_not_shift_following_tracks(tmp_path):
+    tracks = _small_tracks("sector")
+    tracks.append({"cylinder": 2, "ids": [1, 2], "payloads": [b"M" * 128, b"N" * 128]})
+    source = tmp_path / "duplicate.imd"
+    raw = encode_imd(tracks)
+    source.write_bytes(raw)
+    driver = IMDImageDriver(str(source))
+    assert driver.tracks[1, 0].sector_num_map == [1, 1, 2]
+    geometry = driver.physical_format
+    assert geometry.total_sectors == 6
+    assert geometry.lba_to_chs(4) == (2, 0, 0)
+    assert driver.read_sector(1, 0, 1) == b"C" * 128
+    assert driver.read_sector(*geometry.lba_to_chs(4)) == b"M" * 128
+    assert source.read_bytes() == raw

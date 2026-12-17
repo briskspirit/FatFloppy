@@ -924,7 +924,10 @@ class IMDImageDriver(DiskIODriver):
                     rate, encoding, _ = IMD_MODE_MAP.get(
                         track_info.mode, (250, "MFM", "DD")
                     )
-                    current_sector_map = sorted(track_info.sector_num_map)
+                    # Recovery addresses are keyed by physical ID. Repeated
+                    # captures of one ID must not shift every later LBA.
+                    # Keep the original record map and duplicate write lock.
+                    current_sector_map = sorted(set(track_info.sector_num_map))
                     bps = (
                         track_info.get_sector_size(current_sector_map[0])
                         if track_info.sector_size_code == IMD_VARIABLE_SIZE_CODE
@@ -934,7 +937,7 @@ class IMDImageDriver(DiskIODriver):
                     current_props = (
                         encoding,
                         rate,
-                        track_info.num_sectors,
+                        len(current_sector_map),
                         bps,
                         track_info.mode,
                     )
