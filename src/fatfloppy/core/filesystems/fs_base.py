@@ -138,6 +138,24 @@ class Filesystem(ABC):
         self.disk = disk
         self.config = config
 
+    def resolve_import_path(self, parent: str, name: str) -> str:
+        """Validate one new child name using the target's lookup rules."""
+        if (
+            not name
+            or name != name.strip()
+            or "/" in name
+            or "\\" in name
+            or name in (".", "..")
+        ):
+            raise ValueError("Enter a file name without a directory path")
+        key = name.upper().rstrip(".")
+        if any(
+            entry.name.upper().rstrip(".") == key
+            for entry in self.list_directory(parent)
+        ):
+            raise FileExistsError(f"{name} already exists in {parent}")
+        return parent.rstrip("/") + "/" + name
+
     def resolve_save_path(self, path: str) -> str:
         """Resolve an existing file before interpreting creation-name syntax.
 

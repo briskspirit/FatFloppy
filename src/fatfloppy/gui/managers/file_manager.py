@@ -5,7 +5,6 @@ Manages file operations including import, export, deletion, and editing.
 
 import logging
 import os
-import posixpath
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -411,6 +410,14 @@ class FileManager(QObject):
         """
         if not file_paths:
             return
+        controller = self.parent.controller
+        if not controller or controller.write_block_reason:
+            QMessageBox.warning(
+                self.parent,
+                "Import Failed",
+                controller.write_block_reason if controller else "No disk mounted",
+            )
+            return
 
         if len(file_paths) == 1 and Path(file_paths[0]).is_file() and not auto_name:
             local_path = file_paths[0]
@@ -449,7 +456,7 @@ class FileManager(QObject):
 
                 try:
                     self._add_file_to_disk(local_path, new_name, target_path)
-                except ValueError as e:
+                except (ValueError, FileExistsError) as e:
                     # The filesystem rejected the name: show the reason and
                     # re-prompt instead of aborting.
                     self.logger.warning(f"Name '{new_name}' rejected: {e}")
@@ -460,7 +467,7 @@ class FileManager(QObject):
                     # the problem, so show the error and stop without re-prompting.
                     self.logger.error(f"Write error for '{new_name}': {e}")
                     QMessageBox.warning(self.parent, "Write Error", str(e))
-                    break
+                    return
                 self.logger.info(f"Imported 1 item to '{target_path}'.")
                 self.refresh_needed.emit(target_path)
                 self.operation_complete.emit(f"Imported 1 item to '{target_path}'")
@@ -738,18 +745,9 @@ class FileManager(QObject):
         )
         file_data = Path(file_path).read_bytes()
 
-        # posixpath.join, not normpath(f"{dest_path}/{dest_name}"): normpath
-        # preserves a POSIX-special double leading slash, so a root target
-        # produced "//NAME" and CBM (which allows '/' in names) stored the
-        # file as "/NAME".
-        full_path = posixpath.join(dest_path, dest_name)
-        controller = self.parent.controller
-        if controller.driver and controller.driver.driver_category == "physical":
-            success = controller.write_file(full_path, file_data)
-        else:
-            success = controller.save_file_to_image(full_path, file_data)
+        success = self.parent.controller.import_file(dest_path, dest_name, file_data)
         if not success:
-            raise Exception(f"Failed to write file {dest_name}")
+            raise OSError(f"Failed to write file {dest_name}")
         self.logger.info(f"Successfully added file {dest_name}.")
 
     def _extract_directory(

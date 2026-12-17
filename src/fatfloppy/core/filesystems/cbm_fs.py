@@ -1421,6 +1421,22 @@ class CBMFilesystem(Filesystem):
             item[5:0x15].rstrip(bytes([PETSCII_PAD])).hex() for item in entries
         )
 
+    def resolve_import_path(self, parent: str, name: str) -> str:
+        """Resolve type suffixes and the actual partition before any scratch."""
+        path = parent.rstrip("/") + "/" + name
+        if self._exact_components(path) is not None:
+            raise ValueError("An existing entry address cannot be used for import")
+        partition, inner = self._resolve(path)
+        if (parent == "/") != (partition is None):
+            raise ValueError("Select the destination partition before importing")
+        target = self._sub_fs(partition) if partition is not None else self
+        base, _, _ = target._split_type_suffix(inner)
+        try:
+            target._find_entry("/" + base)
+        except FileNotFoundError:
+            return path
+        raise FileExistsError(f"{base} already exists in {parent}")
+
     def resolve_save_path(self, path: str) -> str:
         """Save an existing exact name before considering creation type suffixes."""
         part, inner = self._resolve(path)

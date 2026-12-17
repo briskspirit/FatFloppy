@@ -91,3 +91,54 @@ def test_batch_import_preserves_colliding_inputs(
     finally:
         controller.driver.driver_category = original_category
         controller.close_disk()
+
+
+@pytest.mark.parametrize(
+    ("profile", "kind", "original", "alias"),
+    [
+        ("cbm_1541_d64", "CBM", "/DATA", "DATA,s"),
+        ("cbm_1541_d64", "CBM", "/DATA", "DATA,r:10"),
+        ("ibm_5.25_160k", "IMG", "/NOTE.TXT", "/NOTE.TXT"),
+        ("ibm_5.25_160k", "IMG", "/NOTE.TXT", "note.txt"),
+        ("cpm_8_sssd_250k", "IMG", "/U1:NOTE.TXT", "U1:NOTE.TXT"),
+        ("hdos_5.25_100k", "IMG", "/NOTE.TXT", "NOTE.TXT."),
+        ("rt11_rx50", "IMG", "/NOTE", "NOTE."),
+    ],
+)
+def test_import_checks_actual_entry_before_replacement(
+    tmp_path, profile, kind, original, alias
+):
+    c = DiskController()
+    image = tmp_path / "image.bin"
+    assert c.format_disk_media(profile, file_path=str(image), disk_type=kind)
+    assert c.write_file(original, b"original")
+    before = image.read_bytes()
+    with pytest.raises((ValueError, FileExistsError)):
+        c.import_file("/", alias, b"new")
+    assert c.read_file(original).startswith(b"original")
+    c.close_disk()
+    assert image.read_bytes() == before
+
+
+def test_failed_single_import_does_not_fall_through_to_batch(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+
+    from PyQt6.QtWidgets import QInputDialog, QMessageBox
+
+    c = DiskController()
+    assert c.format_disk_media("ibm_5.25_160k", file_path=str(tmp_path / "fs.img"))
+    host = tmp_path / "note.txt"
+    host.write_bytes(b"data")
+    manager = FileManager.__new__(FileManager)
+    QObject.__init__(manager)
+    manager.parent = SimpleNamespace(controller=c)
+    manager.logger = logging.getLogger(__name__)
+    failure = MagicMock(side_effect=OSError("Disk full"))
+    monkeypatch.setattr(c, "import_file", failure)
+    monkeypatch.setattr(QInputDialog, "getText", lambda *_, **_kw: ("NOTE.TXT", True))
+    warning = MagicMock()
+    monkeypatch.setattr(QMessageBox, "warning", warning)
+    manager.import_multiple_paths([str(host)], "/", auto_name=False)
+    failure.assert_called_once()
+    warning.assert_called_once()
+    c.close_disk()

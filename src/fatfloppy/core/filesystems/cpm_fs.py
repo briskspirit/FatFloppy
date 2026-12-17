@@ -1331,6 +1331,18 @@ class CPMFilesystem(Filesystem):
             )
         return files
 
+    def resolve_import_path(self, parent: str, name: str) -> str:
+        if parent != "/" or "/" in name:
+            raise ValueError("Use a CP/M filename with an optional user number")
+        self._validate_write_filename(name)
+        user, filename = self._parse_cpm_path(name)
+        path = f"/U{user}:{filename}"
+        if any(
+            entry.path.upper() == path.upper() for entry in self.list_directory("/")
+        ):
+            raise FileExistsError(f"{path} already exists")
+        return path
+
     def name_hint(self) -> str:
         """Short description of CP/M naming rules, for dialogs."""
         return "8.3 format (CP/M)"

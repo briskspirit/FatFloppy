@@ -803,6 +803,16 @@ class DiskController:
             )
             raise
 
+    def import_file(self, parent: str, name: str, data: bytes) -> bool:
+        """Create a new entry. Never interpret import as an editor replacement."""
+
+        def create(fs):
+            path = fs.resolve_import_path(parent, name)
+            fs.write_file(path, data)
+            return True
+
+        return self._mutate(create)
+
     def save_file_to_image(self, path: str, data: bytes) -> bool:
         """Stage an exact editor replacement or create a file in an image."""
         if not self.driver or not self.disk or not self.filesystem:
