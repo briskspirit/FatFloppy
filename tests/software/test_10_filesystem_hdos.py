@@ -482,6 +482,12 @@ def test_free_chain_rebuild(
 
     assert hdos_controller.delete_item_recursive("/BITS.ACM")
 
+    # A staged deletion adopts a new graph. Verify the free list on an
+    # independent reopen as well as the earlier retained read snapshot.
+    assert fs._grt[0] == 0
+    hdos_controller.close_disk()
+    assert hdos_controller.open_disk(str(temp_img_path), disk_type=disk_type)
+    fs = hdos_controller.filesystem
     fs._init_completed = False
     fs._initialize()
 
