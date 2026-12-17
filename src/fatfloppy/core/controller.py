@@ -6,6 +6,7 @@ from collections.abc import Callable
 from contextlib import nullcontext
 from contextvars import ContextVar
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 from typing import Any, Optional
 
@@ -15,6 +16,7 @@ from .drivers import DiskIODriver
 from .filesystem_factory import create_filesystem, get_filesystem_class_by_type
 from .filesystems.fs_base import Filesystem
 from .format_profile import FormatProfile
+from .image_verification import verify_conversion
 from .physical_format import PhysicalFormat, TrackFormat
 from .utils.logging_config import get_logger
 
@@ -391,7 +393,9 @@ class DiskController:
                 target_driver.initialize_new_image(source_geometry, profile)
                 target_disk = Disk(target_driver)
                 target_disk.set_geometry(source_geometry)
-                self._copy_sectors_preserving_layout(target_disk, source_geometry)
+                digest = self._copy_sectors_preserving_layout(
+                    target_disk, source_geometry
+                )
                 target_driver.flush()
                 if (
                     target_disk_type.upper() == "IMG"
@@ -403,6 +407,7 @@ class DiskController:
                 format_info = {"physical_format": source_geometry}
                 if source_filesystem_config:
                     format_info["filesystem_config"] = source_filesystem_config
+                verify_conversion(self, staged, target_disk_type, format_info, digest)
                 return self._publish_staged_image(
                     staged, target, target_disk_type, format_info
                 )
@@ -1048,7 +1053,7 @@ class DiskController:
 
     def _copy_sectors_preserving_layout(
         self, target_disk: Disk, geometry: PhysicalFormat
-    ) -> int:
+    ) -> bytes:
         """
         Copies all sectors to preserve disk layout.
 
@@ -1061,11 +1066,12 @@ class DiskController:
             geometry: The PhysicalFormat containing layout information.
 
         Returns:
-            Total number of sectors copied.
+            Digest of the ordered source sector bytes.
 
         Raises:
             IOError: If sector operations fail.
         """
+        digest = sha256()
         total_sectors = 0
         cylinders = geometry.cylinders
         heads = geometry.heads
@@ -1089,7 +1095,7 @@ class DiskController:
                     try:
                         # Read using logical sector index
                         sector_data = self.disk.read_sector(
-                            cylinder, head, logical_sector_index
+                            cylinder, head, logical_sector_index, strict=True
                         )
 
                         if not sector_data:
@@ -1099,6 +1105,7 @@ class DiskController:
                         target_disk.write_sector(
                             cylinder, head, logical_sector_index, sector_data
                         )
+                        digest.update(sector_data)
                         total_sectors += 1
 
                     except Exception as e:
@@ -1117,7 +1124,7 @@ class DiskController:
                         f"({total_sectors} sectors copied)"
                     )
 
-        return total_sectors
+        return digest.digest()
 
     def _create_filesystem_with_config(self) -> Optional[Filesystem]:
         """

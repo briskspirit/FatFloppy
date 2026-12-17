@@ -180,3 +180,32 @@ def test_failed_export_publish_preserves_source_and_target(source, tmp_path, dis
     assert controller.driver is driver
     assert controller.read_file("/KEEP.TXT") == b"source content"
     assert controller.driver.file_path == str(path)
+
+
+@pytest.mark.parametrize("fault", ["sectors", "filesystem"])
+def test_subtle_conversion_mismatch_aborts_before_publication(source, tmp_path, fault):
+    controller, path = source
+    before = path.read_bytes()
+    target = tmp_path / "target.imd"
+    target.write_bytes(b"precious")
+    if fault == "sectors":
+        from fatfloppy.core.drivers.imd import IMDImageDriver
+
+        original = IMDImageDriver.write_sector
+
+        def corrupt(driver, c, h, s, data):
+            if (c, h, s) == (30, 0, 1):
+                data = bytes([data[0] ^ 1]) + data[1:]
+            original(driver, c, h, s, data)
+
+        context = patch.object(IMDImageDriver, "write_sector", corrupt)
+    else:
+        context = patch(
+            "fatfloppy.core.image_verification.inventory",
+            side_effect=[{"name": b"X"}, {"name": b"Y"}],
+        )
+    with context, pytest.raises(OSError, match="differ|reopen"):
+        controller.export_disk(str(target), "IMD")
+    assert target.read_bytes() == b"precious"
+    assert path.read_bytes() == before
+    assert controller.read_file("/KEEP.TXT") == b"source content"

@@ -59,7 +59,9 @@ class Disk:
                 self.logger.error(f"Disk flush failed: {e}", exc_info=True)
                 raise OSError("Disk flush failed") from e
 
-    def read_sector(self, cylinder: int, head: int, sector: int) -> bytes:
+    def read_sector(
+        self, cylinder: int, head: int, sector: int, *, strict: bool = False
+    ) -> bytes:
         """
         Reads a single sector from the disk at the given CHS address.
 
@@ -92,6 +94,8 @@ class Disk:
 
             data = self.driver.read_sector(cylinder, physical_head, sector)
 
+            if strict and len(data) != bytes_per_sector:
+                raise OSError("Sector length differs from the recorded geometry")
             if len(data) != bytes_per_sector:
                 self.logger.warning(
                     "Driver returned %d bytes for C:%d H:%d LS:%d, expected %d; "
