@@ -317,3 +317,18 @@ def test_raw_image_profile_override_is_explicit_and_cancel_safe(
     assert w.controller.read_file("/TEST.BIN") == payload
     assert w.write_actions[0].isEnabled()
     assert profile in w.media_label.text()
+
+
+def test_compact_browser_keeps_filename_and_controls_visible(editor_window):
+    window, _path, _warnings = editor_window
+    window.refresh_filesystem_ui()
+    window.resize(1024, 720)
+    window.show()
+    QApplication.processEvents()
+    assert window.height() <= 720
+    assert window.width() <= 1024
+    assert window.file_list.columnWidth(0) >= 150
+    assert window.media_label.width() >= 150
+    assert window.file_list.isColumnHidden(2)
+    window.columns_menu.actions()[1].trigger()
+    assert not window.file_list.isColumnHidden(2)

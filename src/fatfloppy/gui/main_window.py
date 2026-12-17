@@ -35,6 +35,7 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QToolBar,
     QTreeWidget,
@@ -58,10 +59,10 @@ from .themes import get_dark_theme, get_light_theme
 MAX_RECENT_FILES = 10
 DEFAULT_DOCK_MIN_WIDTH = 150
 DEFAULT_DOCK_MAX_WIDTH = 400
-TREE_DOCK_MIN_WIDTH = 320
+TREE_DOCK_MIN_WIDTH = 180
 TREE_DOCK_MAX_WIDTH = 400
-FILE_LIST_MIN_WIDTH = 400
-DISK_MAP_MIN_WIDTH = 300
+FILE_LIST_MIN_WIDTH = 260
+DISK_MAP_MIN_WIDTH = 260
 
 
 def _get_platform_font_size() -> int:
@@ -754,7 +755,10 @@ class FileBrowserApp(QMainWindow):
         disk_info_layout.addStretch(1)
 
         disk_info_widget.setLayout(disk_info_layout)
-        self.disk_info_dock.setWidget(disk_info_widget)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(disk_info_widget)
+        self.disk_info_dock.setWidget(scroll)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.disk_info_dock)
 
     def _create_disk_map_dock(self) -> None:
@@ -805,6 +809,15 @@ class FileBrowserApp(QMainWindow):
         self.file_list = DragDropTreeWidget(self)
         self.file_list.itemDoubleClicked.connect(self._on_file_double_clicked)
         self.file_list.setHeaderLabels(["Name", "Size", "Date/Time", "Attr"])
+        self.file_list.setRootIsDecorated(False)
+        for column, label in enumerate(("Size", "Date/Time", "Attributes"), start=1):
+            action = self.columns_menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(column != 2)
+            self.file_list.setColumnHidden(column, not action.isChecked())
+            action.toggled.connect(
+                lambda checked, n=column: self.file_list.setColumnHidden(n, not checked)
+            )
         self.file_list.setDragEnabled(True)
         self.file_list.setAcceptDrops(True)
         self.file_list.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
@@ -889,6 +902,7 @@ class FileBrowserApp(QMainWindow):
         file_menu.addAction(exit_action)
 
         view_menu = menu_bar.addMenu("&View")
+        self.columns_menu = view_menu.addMenu("File Columns")
 
         save_layout_action = QAction("Save Current Layout", self)
         save_layout_action.triggered.connect(self._save_current_layout)
@@ -1016,8 +1030,9 @@ class FileBrowserApp(QMainWindow):
         self.media_label = QLabel()
         self.media_label.setTextFormat(Qt.TextFormat.PlainText)
         self.media_label.setMargin(5)
+        self.media_label.setMinimumWidth(150)
         self.media_label.setSizePolicy(
-            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
         )
         media.addWidget(self.media_label)
         self.access_label = QLabel()
@@ -1152,6 +1167,7 @@ class FileBrowserApp(QMainWindow):
             self.disk_manager.clear_file_selection()
         self.current_node = current
         self.current_path = path
+        self._update_media_actions()
         self.update_file_list()
         self._select_tree_item_by_path(path)
         return found
@@ -1385,16 +1401,16 @@ class FileBrowserApp(QMainWindow):
 
         self.resizeDocks(
             [self.tree_dock, self.file_list_dock],
-            [200, 1000],
+            [270, 900],
             Qt.Orientation.Horizontal,
         )
         self.resizeDocks(
             [self.file_list_dock, self.disk_map_dock],
-            [400, 600],
+            [400, 500],
             Qt.Orientation.Horizontal,
         )
         self.resizeDocks(
-            [self.tree_dock, self.disk_info_dock], [400, 400], Qt.Orientation.Vertical
+            [self.tree_dock, self.disk_info_dock], [220, 480], Qt.Orientation.Vertical
         )
 
         self.tree_dock.setMinimumWidth(TREE_DOCK_MIN_WIDTH)
@@ -1439,7 +1455,6 @@ class FileBrowserApp(QMainWindow):
                     family_name = font_families[0]
                     self.app_font = QFont(family_name)
                     self.app_font.setPointSize(DEFAULT_FONT_SIZE)
-                    QApplication.instance().setFont(self.app_font)
                     custom_font_loaded = True
                     self.logger.info(f"Successfully loaded custom font: {family_name}")
                 else:
@@ -1483,28 +1498,11 @@ class FileBrowserApp(QMainWindow):
                     f"Using system default monospace font: {default_monospace.family()}"
                 )
 
-            QApplication.instance().setFont(self.app_font)
-
-        QApplication.instance().setFont(self.app_font)
-        self.setFont(self.app_font)
-
-        self.tree_widget.setFont(self.app_font)
+        # Keep system-sized labels and controls, and align bytes and filenames
+        # with a fixed-width face without changing other application windows.
         self.file_list.setFont(self.app_font)
-        self.physical_format_info.setFont(self.app_font)
-        self.filesystem_info.setFont(self.app_font)
         self.text_viewer.setFont(self.app_font)
         self.hex_viewer.setFont(self.app_font)
-        self.physical_format_group.setFont(self.app_font)
-        self.filesystem_group.setFont(self.app_font)
-        self.tree_dock.setFont(self.app_font)
-        self.disk_info_dock.setFont(self.app_font)
-        self.file_list_dock.setFont(self.app_font)
-        self.disk_map_dock.setFont(self.app_font)
-        self.text_viewer_dock.setFont(self.app_font)
-        self.hex_viewer_dock.setFont(self.app_font)
-        self.toolbar.setFont(self.app_font)
-        self.menuBar().setFont(self.app_font)
-        self.statusBar().setFont(self.app_font)
 
         self.logger.info(
             f"Final font in use: {self.app_font.family()}, "

@@ -235,7 +235,7 @@ class DriveSelectionDialog(QDialog):
         """
         super().__init__(parent)
         self.setWindowTitle("Floppy Drive Selection")
-        self.resize(400, 650)
+        self.resize(480, 320)
 
         self.format_params_group: QGroupBox
         self.format_widgets: dict[str, QWidget]
@@ -387,6 +387,8 @@ class DriveSelectionDialog(QDialog):
         format_key = self.format_combo.currentData()
         is_custom = format_key == "custom"
         self.format_params_group.setEnabled(is_custom)
+        self.format_params_group.setVisible(is_custom)
+        self.adjustSize()
 
         if is_custom:
             _set_default_parameters_for_size(
@@ -417,7 +419,7 @@ class DriveSelectionDialog(QDialog):
 
             all_formats = FilesystemRegistry.get_all_formats()
             for name, profile in all_formats.items():
-                if f'{drive_size}"' in profile.description:
+                if drive_size in profile.media_sizes:
                     self.format_combo.addItem(f"{profile.description} ({name})", name)
         except Exception as e:
             logger.error(f"Error loading format definitions: {e}")
