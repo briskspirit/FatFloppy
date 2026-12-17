@@ -40,16 +40,19 @@ with a color-coded logical disk map on the right.*
 | **Apollo DOMAIN wbak** backups | ✓ | — | Apollo IMG | split backup sets reassembled across volumes ("insert next floppy") |
 | **Apollo AEGIS** native (SR9) | ✓ | — | Apollo IMG | boot/utility floppies; SR10 recognized but not claimed |
 
-TD0 is a read-only container: any filesystem that fits in a Teledisk archive
-(FAT12, CP/M, and others) is auto-detected and browsable in the same way as
-an IMG or IMD of the same disk.
+**The container can limit writes.** TD0 is read-only. An H17 image marked
+read-only or an IMD archive with repeated sector or track identities also
+opens for inspection. Keep the original capture when converting an archive.
+A sector image may omit timing, comments and other capture metadata.
 
-Physical disks: FAT12, CP/M, and HDOS media (soft-sectored FM/MFM) can be read
-and written directly through Greaseweazle hardware. Hard-sectored Heath H17
-disks are not readable from hardware yet (use an `.h17disk` image). Commodore
-5.25" GCR media, Apollo floppies, and RT-11 media are currently image-only.
-New blank images can be created and formatted for the writable filesystems'
-profiles.
+**Physical drives open read-only by default.** Greaseweazle supports
+soft-sectored FM/MFM media. The physical drive dialog offers experimental
+writes for the current session. Use expendable media only. An interrupted or
+failed track write can leave a disk partly changed even when verification
+reports an error. Keep the original disk write-protected and work on an image.
+
+Use image files for hard-sectored Heath H17 disks, Commodore 5.25" GCR
+media, Apollo floppies and RT-11 volumes.
 
 ## Installation
 
@@ -128,10 +131,44 @@ pip install -e ".[dev]"
 fatfloppy
 ```
 
-- **Open Disk**: Use `File > Open Disk Image File` for any supported image (`.img/.ima`, `.imd`, `.td0`, `.h17disk`, `.dsk`, `.d64/.d71/.d81`, ...; the container and format are detected from the file's contents) or `File > Open Physical Floppy` for Greaseweazle-connected drives.
-- **Navigate**: Use the directory tree and file list to browse.
-- **Manage Files**: Extract, add, delete, or create folders via toolbar buttons or drag-and-drop.
-- **View Disk Map**: See sector usage, toggle heads if double-sided.
+Open a disk with **File > Open Disk Image File** or **File > Open Physical
+Floppy**. Check the image name, filesystem, layout and write status above
+the browser. **Saving, adding and deleting update the open image immediately.**
+To work on a copy, use **File > Save As…** before editing. After a successful
+export FatFloppy opens the new image.
+
+- If several CP/M layouts fit, the disk opens read-only. Use **File > Reopen
+  with profile…** to select a layout you can confirm from the original system
+  or known file contents. Different layouts can show the same filenames but
+  read different bytes.
+- In the file list, press **Return** to open a file or folder, **F3** to view
+  a file and **Alt+Up** or **Backspace** to go up. Toggle the date, size and
+  attributes under **View > File Columns**.
+- The disk map shows logical order. Hover over a sector for its recorded ID.
+  Use **Switch Head** to inspect the other side of a double-sided disk.
+- If another program or window changed the open image, save pending text
+  using **File > Save Edited File to Computer…** before reopening. This
+  writes a single file to the host and keeps the editor changes pending.
+
+### Import, extraction and recovery
+
+Import by dropping files or folders into the file list or choosing **Add
+File**. Each top-level item is a separate operation. For image files, a
+folder and its contents commit together. A failed folder import leaves earlier
+successful imports in place. Imports create new entries. To change an existing
+text file, open it in the editor and choose **Save File Changes**.
+
+Use **Extract** to copy files or directories to the computer. For a batch,
+choose a destination with no matching files or folders. A conflict stops the
+batch before the first copy. Single-file extraction can replace a file after
+confirmation. FatFloppy refuses to replace the open image or its aliases.
+When a read yields partial or damaged data, choose a new filename and check
+the transfer summary. Keep the source until you have verified the recovery.
+
+For HDOS, extraction and the hex viewer include the complete stored sectors.
+The text editor hides trailing zero padding and rebuilds it on save. Files
+that cannot round-trip through the editor and write-protected files open as
+read-only previews.
 
 ### CBM DOS (D64/D71/D81) Notes
 
@@ -248,16 +285,30 @@ pip install pyinstaller
 make appimage  # Creates AppImage (requires linuxdeploy and linuxdeploy-plugin-qt)
 ```
 
+### Verification and diagnostics
+
+Run `python -m pytest tests/software` for the software suite. The opt-in
+corpus test reads images from `FATFLOPPY_TEST_IMAGES`. After a PyInstaller
+build, run `python packaging/check_bundle.py <path-to-frozen-executable>`
+to compare plugin registries and check file hashes from reference images.
+Set `FATFLOPPY_LOG_LEVEL=DEBUG` before starting FatFloppy to log individual
+sector operations. The default level is `INFO`.
+
 ## Known Limitations
 
-- No progress indicators for long operations
-- Some rare/proprietary disk-image containers are not yet recognized
-- In the disk map, clicking a file highlights its sectors using straight
-  logical-block math; on volumes with sector interleave or skew (RT-11
-  physical images, skewed CP/M layouts) the highlight is approximate — the
-  per-sector usage coloring itself is always exact
-- TD0 is always a read-only container, even for filesystems marked writable
-  in the table above (convert to IMG to edit such a disk)
+- **Save As** verifies conversions against the source and reopens the result
+  before publishing it. Some conversions are refused, including raw IMG
+  output that would lose sparse sector IDs and IMD output for 2.88 MB disks.
+  Keep an unchanged archive copy when a layout cannot be represented.
+- A disagreement between FAT copies can prevent writes. FatFloppy does not
+  choose a copy to repair automatically.
+- Progress windows cover conversions, batch transfers and physical operations.
+  Some operations, including interactive multivolume recovery, still run on
+  the UI thread.
+- The map displays one allocation unit per sector. A custom CP/M format that
+  packs multiple allocation blocks into one sector can show unknown units.
+- Physical writes still need qualification on expendable disks with a second
+  reader. Hardware tests are separate from the software suite.
 
 ## Contributing
 

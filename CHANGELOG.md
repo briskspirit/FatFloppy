@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Stage image edits, directory operations and folder imports before updating
+  the source. Detect stale saves, conflicting FAT copies and import collisions.
+- Protect the open image during extraction, isolate drags and report failed
+  and partial transfers. Preserve file protection flags and HDOS sector data.
+- Correct CP/M extents, legacy FAT data offsets, nonstandard sector IDs,
+  IMD headers and H17 volume numbers. Check conversions before replacing files.
+- Use the actual allocation mapping for CP/M and RT-11 highlights and refresh
+  selection after edits. Show mixed-density capacity in KiB.
+- Collect dynamic plugins and Greaseweazle definitions in all release builds.
+
+### Changed
+
+- Open physical drives read-only by default. Experimental writes check
+  observed geometry, track timing and sector metadata and verify readback.
+- Show the active disk and write status, offer explicit profile selection
+  and filter output options by the selected disk layout.
+- Keep filenames visible on small screens, defer hex rendering, reuse disk
+  map geometry and index sector locations. Enable sector logs with
+  `FATFLOPPY_LOG_LEVEL=DEBUG`.
+
+### Added
+
+- Save pending edits to a separate host file after a conflict.
+- Verify frozen plugin inventories and reference-image reads in release CI.
+
 ## [0.2.0] - 2026-09-13
 
 ### Added
