@@ -168,3 +168,40 @@ def test_recorded_sizes_follow_the_same_head_mapping_as_io(tmp_path, physical_he
         ] == expected
     finally:
         controller.close_disk()
+
+
+@pytest.mark.parametrize("start", [0, 1, 10])
+def test_export_exact_raw_positions_for_offset_ids(tmp_path, start):
+    source = tmp_path / "ids.imd"
+    payloads = [bytes([j]) * 128 for j in (3, 1, 2)]
+    original = encode_imd(
+        [{"cylinder": 0, "ids": [start + 2, start, start + 1], "payloads": payloads}]
+    )
+    source.write_bytes(original)
+    c = DiskController()
+    assert c.open_disk(str(source))
+    target = tmp_path / "target.img"
+    assert c.export_disk(str(target), "IMG")
+    c.close_disk()
+    assert target.read_bytes() == payloads[1] + payloads[2] + payloads[0]
+    assert source.read_bytes() == original
+
+
+def test_sparse_ids_cannot_overwrite_next_track_or_destination(tmp_path):
+    source = tmp_path / "hole.imd"
+    original = encode_imd(
+        [
+            {"cylinder": i, "ids": ids, "payloads": [bytes([n]) * 128 for n in ids]}
+            for i, ids in enumerate(([1, 3], [1, 2]))
+        ]
+    )
+    source.write_bytes(original)
+    target = tmp_path / "target.img"
+    target.write_bytes(b"keep")
+    c = DiskController()
+    assert c.open_disk(str(source))
+    with pytest.raises(OSError, match="sector IDs"):
+        c.export_disk(str(target), "IMG")
+    assert target.read_bytes() == b"keep"
+    assert source.read_bytes() == original
+    c.close_disk()

@@ -268,7 +268,7 @@ class IMGImageDriver(DiskIODriver):
         bytes_per_sector = self.physical_format.get_bytes_per_sector(cylinder, head)
         offset = self._calculate_sector_offset(cylinder, head, sector)
 
-        if offset + bytes_per_sector > len(self.image_data):
+        if offset < 0 or offset + bytes_per_sector > len(self.image_data):
             raise OSError(f"Sector C:{cylinder} H:{head} S:{sector} out of bounds")
 
         self.logger.debug(f"Reading sector C:{cylinder} H:{head} S:{sector}")
@@ -372,7 +372,7 @@ class IMGImageDriver(DiskIODriver):
             raise ValueError(f"Data size mismatch: {len(data)} vs {bytes_per_sector}")
 
         offset = self._calculate_sector_offset(cylinder, head, sector)
-        if offset + bytes_per_sector > len(self.image_data):
+        if offset < 0 or offset + bytes_per_sector > len(self.image_data):
             raise OSError(f"Write out of bounds for C:{cylinder} H:{head} S:{sector}")
 
         self.image_data[offset : offset + bytes_per_sector] = data

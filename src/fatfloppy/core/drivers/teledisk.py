@@ -733,6 +733,7 @@ class TD0ImageDriver(DiskIODriver):
             rate=rate,
             interleave=1,
             bytes_per_sector=bps,
+            id_start=min(sorted_ids) if sorted_ids else 1,
             sector_translation_table=list(sorted_ids),
             iam_present=False,
             gap1_bytes=None,

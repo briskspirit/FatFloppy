@@ -381,11 +381,20 @@ class DiskController:
                     physical_format=source_geometry,
                     filesystem_config=source_filesystem_config,
                 )
+                if target_disk_type.upper() == "IMG":
+                    self._validate_raw_mapping(source_geometry)
                 target_driver.initialize_new_image(source_geometry, profile)
                 target_disk = Disk(target_driver)
                 target_disk.set_geometry(source_geometry)
                 self._copy_sectors_preserving_layout(target_disk, source_geometry)
                 target_driver.flush()
+                if (
+                    target_disk_type.upper() == "IMG"
+                    and staged.stat().st_size != source_geometry.total_bytes
+                ):
+                    raise OSError(
+                        "The raw image length differs from the source geometry"
+                    )
                 format_info = {"physical_format": source_geometry}
                 if source_filesystem_config:
                     format_info["filesystem_config"] = source_filesystem_config
@@ -1010,6 +1019,27 @@ class DiskController:
             self.logger.error(f"Error applying user format: {e}")
             raise ValueError(f"Failed to apply format: {e}") from e
 
+    @staticmethod
+    def _validate_raw_mapping(geometry: PhysicalFormat) -> None:
+        """Prove a bijection on each track before writing a headerless image."""
+        position = 0
+        for c in range(geometry.cylinders):
+            for h in range(geometry.heads):
+                track = geometry.get_track_format(c, h)
+                count, size = track.sectors_per_track, track.bytes_per_sector
+                expected = range(position, position + count * size, size)
+                offsets = sorted(
+                    geometry.chs_to_byte_offset(c, h, s) for s in range(count)
+                )
+                if offsets != list(expected):
+                    raise ValueError(
+                        f"Raw IMG cannot preserve the sector IDs on cylinder {c}, head {h}. "
+                        "Keep a metadata-based image instead."
+                    )
+                position += count * size
+        if position != geometry.total_bytes:
+            raise ValueError("Incomplete raw sector mapping")
+
     def _copy_sectors_preserving_layout(
         self, target_disk: Disk, geometry: PhysicalFormat
     ) -> int:
@@ -1056,13 +1086,8 @@ class DiskController:
                             cylinder, head, logical_sector_index
                         )
 
-                        if sector_data is None or len(sector_data) == 0:
-                            bytes_per_sector = track_format.bytes_per_sector
-                            sector_data = bytes(bytes_per_sector)
-                            self.logger.debug(
-                                f"Padded unavailable sector C:{cylinder} H:{head} "
-                                f"LS:{logical_sector_index}"
-                            )
+                        if not sector_data:
+                            raise OSError("No data returned for source sector")
 
                         # Write using logical sector index
                         target_disk.write_sector(

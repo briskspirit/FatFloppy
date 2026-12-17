@@ -859,6 +859,7 @@ class IMDImageDriver(DiskIODriver):
             rate=rate,
             interleave=interleave,
             bytes_per_sector=bps,
+            id_start=min(sector_translation_table) if sector_translation_table else 1,
             sector_translation_table=sector_translation_table,
             iam_present=iam_present,
             gap1_bytes=None,
