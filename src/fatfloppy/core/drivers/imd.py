@@ -568,7 +568,11 @@ class IMDImageDriver(DiskIODriver):
         """
         # Sector IDs encode rotation, not the filesystem's logical order.
         # Carry a known CP/M mapping in the comment of newly created images.
-        if profile and profile.get_filesystem_type() == "CPM":
+        if (
+            profile
+            and profile.name != "unconfirmed"
+            and profile.get_filesystem_type() == "CPM"
+        ):
             from ..filesystem_registry import FilesystemRegistry
 
             for name, known in FilesystemRegistry.get_all_formats().items():

@@ -372,3 +372,22 @@ def test_raw_translation_requires_explicit_choice(tmp_path, variant):
     assert c.read_file("/TEST.BIN") == expected
     assert c.save_file_to_image("/OTHER", b"X")
     c.close_disk()
+
+
+def test_same_container_copy_is_not_layout_confirmation(tmp_path):
+    import random
+
+    c = DiskController()
+    src = tmp_path / "source.img"
+    dst = tmp_path / "copy.img"
+    assert c.format_disk_media("cpm_8_sssd_250k_sequential", file_path=str(src))
+    assert c.save_file_to_image("/TEST.BIN", random.Random(1217).randbytes(32768))
+    c.close_disk()
+    assert c.open_disk(str(src))
+    choices = c.driver.layout_candidates
+    assert c.export_disk(str(dst), "IMG")
+    assert c.driver.layout_candidates == choices
+    with pytest.raises(PermissionError, match="Ambiguous"):
+        c.delete_item("/TEST.BIN")
+    c.close_disk()
+    assert dst.read_bytes() == src.read_bytes()

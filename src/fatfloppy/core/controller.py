@@ -385,7 +385,12 @@ class DiskController:
                         f"{target_disk_type} driver does not support creating new images"
                     )
                 profile = FormatProfile(
-                    name="export_temp",
+                    name="unconfirmed"
+                    if (
+                        getattr(self.driver, "layout_candidates", ())
+                        or len(getattr(self.filesystem, "inferred_layouts", ())) > 1
+                    )
+                    else "export_temp",
                     description="Temporary profile for export",
                     physical_format=source_geometry,
                     filesystem_config=source_filesystem_config,
@@ -1445,6 +1450,12 @@ class DiskController:
         # Keep the source state available until the filesystem rename succeeds.
         # A flush failure must abort before replacing any existing target.
         if self.driver:
+            # Copying the inspection view is not user confirmation of a
+            # guessed mapping. Preserve its guard on the adopted graph.
+            choices = getattr(self.driver, "layout_candidates", ())
+            if choices:
+                candidate.driver.layout_candidates = choices
+            candidate._cached_format_name = self._cached_format_name
             self.flush()
         staged.replace(target)
         old_driver = self.driver
