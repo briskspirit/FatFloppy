@@ -226,3 +226,38 @@ def test_editor_refuses_changed_file_and_keeps_buffer(editor_window):
     assert warnings
     assert window.editor_manager.has_unsaved_changes()
     assert window.controller.read_file("/NOTE.TXT") == b"someone else"
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_escape_during_non_cancelable_job_waits_for_callback(editor_window, fail):
+    from threading import Event
+
+    from PyQt6.QtTest import QTest
+
+    from fatfloppy.gui.progress_dialog import ProgressDialog
+
+    window, _path, _warnings = editor_window
+    release = Event()
+    results = []
+
+    def dismiss():
+        progress = window.findChild(ProgressDialog)
+        QTest.keyClick(progress, QtCore.Qt.Key.Key_Escape)
+        results.append(progress.isVisible())
+        QtCore.QTimer.singleShot(5, release.set)
+
+    def job():
+        if not release.wait(2):
+            raise TimeoutError("GUI event loop blocked")
+        if fail:
+            raise OSError("expected failure")
+        return "success"
+
+    QtCore.QTimer.singleShot(5, dismiss)
+    window._run_threaded_operation(
+        job,
+        "Test job",
+        on_success=results.append,
+        on_error=lambda e: results.append(str(e)),
+    )
+    assert results == [True, "expected failure" if fail else "success"]

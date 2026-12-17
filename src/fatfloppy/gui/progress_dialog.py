@@ -109,6 +109,7 @@ class ProgressDialog(QDialog):
             message: Optional detail message
         """
         if total > 0:
+            self.progress_bar.setMaximum(PROGRESS_MAX)
             percentage = int((current / total) * PROGRESS_MAX)
             self.progress_bar.setValue(percentage)
         else:
@@ -118,6 +119,15 @@ class ProgressDialog(QDialog):
         if message:
             self.detail_label.setText(message)
             self.detail_label.show()
+
+    def reject(self) -> None:
+        """Escape must not stop the event loop while a worker is still active."""
+        if self.cancel_button:
+            self._on_cancel()
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        event.ignore()
+        self.reject()
 
     def was_cancelled(self) -> bool:
         """

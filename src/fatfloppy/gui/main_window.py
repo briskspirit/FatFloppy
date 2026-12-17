@@ -1229,30 +1229,29 @@ class FileBrowserApp(QMainWindow):
         worker = DiskOperationWorker(operation, *args, **kwargs)
         worker.progress.connect(progress.update_progress)
 
-        def on_finished(result):
-            progress.accept()
-            if on_success:
-                on_success(result)
-
-        def on_worker_error(exception):
-            progress.reject()
-            if on_error:
-                on_error(exception)
-            else:
-                QMessageBox.critical(
-                    self, "Error", f"{operation_name} failed: {str(exception)}"
-                )
-                self.logger.exception(f"Threaded operation '{operation_name}' failed")
-
-        worker.finished.connect(on_finished)
-        worker.error.connect(on_worker_error)
-
+        # Wait in Qt's event loop until run() has returned. Dispatch callbacks
+        # once, on the GUI thread, after closing the progress window.
+        worker.finished.connect(progress.accept)
         if cancelable:
-            progress.rejected.connect(worker.cancel)
-
+            progress.cancel_button.clicked.connect(worker.cancel)
         worker.start()
         progress.exec()
         worker.wait()
+        progress.deleteLater()
+        if progress.was_cancelled():
+            return
+        if worker.error is not None:
+            if on_error:
+                on_error(worker.error)
+            else:
+                QMessageBox.critical(
+                    self, "Error", f"{operation_name} failed: {worker.error}"
+                )
+                self.logger.error(
+                    "Threaded operation %s failed: %s", operation_name, worker.error
+                )
+        elif on_success:
+            on_success(worker.result)
 
     def _save_current_layout(self) -> None:
         """Wrapper to delegate to SettingsManager."""

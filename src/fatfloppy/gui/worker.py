@@ -15,13 +15,10 @@ class DiskOperationWorker(QThread):
 
     Signals:
         progress: Emitted with (current, total, message) for progress updates
-        finished: Emitted with result when operation completes successfully
-        error: Emitted with exception when operation fails
+        finished: Inherited from QThread, emitted after run() returns.
     """
 
     progress = pyqtSignal(int, int, str)
-    finished = pyqtSignal(object)
-    error = pyqtSignal(Exception)
 
     def __init__(self, operation: Callable, *args, **kwargs):
         """
@@ -37,6 +34,8 @@ class DiskOperationWorker(QThread):
         self.args = args
         self.kwargs = kwargs
         self._is_cancelled = False
+        self.result = None
+        self.error = None
 
     def cancel(self) -> None:
         """Request cancellation of the operation."""
@@ -58,8 +57,6 @@ class DiskOperationWorker(QThread):
             else:
                 result = self.operation(*self.args, **self.kwargs)
 
-            if not self._is_cancelled:
-                self.finished.emit(result)
-        except Exception as e:
-            if not self._is_cancelled:
-                self.error.emit(e)
+            self.result = result
+        except Exception as exc:
+            self.error = exc
