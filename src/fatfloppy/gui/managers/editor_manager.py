@@ -534,6 +534,9 @@ class EditorManager(QObject):
             displayed_text = self.parent.text_viewer.toPlainText()
             if not reason and self._encode_text(displayed_text) != content_bytes:
                 reason = "The text display changes original bytes; use the hex viewer."
+            block_reason = getattr(self.parent.controller, "write_block_reason", None)
+            if isinstance(block_reason, str) and block_reason:
+                reason = block_reason
             read_only = bool(reason)
             self.parent.text_viewer.setReadOnly(read_only)
             self.parent.text_viewer.setToolTip(reason)

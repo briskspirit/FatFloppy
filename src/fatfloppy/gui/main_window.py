@@ -302,6 +302,7 @@ class FileBrowserApp(QMainWindow):
             self.current_path = "/"
             self.update_file_list()
 
+        self._update_media_actions()
         self.disk_manager.update_space_info()
         self.disk_manager.update_detected_format_info()
         self.disk_manager.update_geometry_info()
@@ -335,6 +336,7 @@ class FileBrowserApp(QMainWindow):
                 return False
             self.logger.debug("Closed existing disk controller.")
         self.controller = None
+        self._update_media_actions()
         self.root_node = None
         self.current_node = None
         self.current_path = "/"
@@ -868,6 +870,7 @@ class FileBrowserApp(QMainWindow):
         )
         save_as_action.triggered.connect(self.save_as_disk_image)
         file_menu.addAction(save_as_action)
+        self.save_as_action = save_as_action
 
         file_menu.addSeparator()
 
@@ -952,6 +955,7 @@ class FileBrowserApp(QMainWindow):
     def _create_toolbars(self) -> None:
         """Creates main toolbar."""
         self.toolbar = QToolBar("Main Toolbar", self)
+        self.toolbar.setObjectName("MainToolbar")
         self.toolbar.setMovable(False)
         self.toolbar.setFloatable(False)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.toolbar)
@@ -1002,7 +1006,74 @@ class FileBrowserApp(QMainWindow):
         create_dir_action.triggered.connect(self.create_directory)
         self.toolbar.addAction(create_dir_action)
 
+        self.write_actions = (add_file_action, delete_action, create_dir_action)
+        self.new_folder_action = create_dir_action
+        self.read_actions = (view_action, extract_action)
+
+        self.addToolBarBreak()
+        media = QToolBar("Current disk", self)
+        media.setObjectName("MediaToolbar")
+        media.setMovable(False)
+        self.addToolBar(media)
+        self.media_label = QLabel()
+        self.media_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.media_label.setMargin(5)
+        self.media_label.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
+        )
+        media.addWidget(self.media_label)
+        self.access_label = QLabel()
+        self.access_label.setMargin(5)
+        self.access_label.setTextFormat(Qt.TextFormat.PlainText)
+        media.addWidget(self.access_label)
         self.logger.debug("Toolbars created.")
+
+    def _update_media_actions(self) -> None:
+        """Use the same edit policy for toolbar actions, drops and editor state."""
+        c = self.controller
+        driver = c.driver if c else None
+        fs = c.filesystem if c else None
+        reason = c.write_block_reason if c else "No disk loaded"
+        for action in self.write_actions:
+            action.setEnabled(not reason)
+            action.setStatusTip(reason or action.toolTip())
+        for action in self.read_actions:
+            action.setEnabled(bool(fs))
+        self.file_list.setAcceptDrops(not reason)
+        self.save_as_action.setEnabled(bool(driver))
+        if not driver:
+            self.media_label.setText("Open a disk image or create a blank disk")
+            self.media_label.setToolTip("")
+            self.access_label.clear()
+            self.setWindowTitle("FatFloppy Disk Browser")
+            return
+        fs_name = fs.filesystem_type if fs else "No filesystem"
+        directory_support = fs_name == "FAT12" or (
+            fs_name == "CBMDOS"
+            and getattr(getattr(fs, "layout", None), "variant", None) == "1581"
+            and self.current_path == "/"
+        )
+        self.new_folder_action.setEnabled(not reason and directory_support)
+        path = getattr(driver, "file_path", None)
+        source = (
+            Path(path).name if path else f"Drive {getattr(driver, 'drive_letter', '')}"
+        )
+        layout = c._cached_format_name or "Inferred layout"
+        self.setWindowTitle(f"{source} — FatFloppy")
+        self.media_label.setText(
+            f"{source}  ·  {driver.driver_type}  ·  {fs_name}  ·  {layout}"
+        )
+        self.media_label.setToolTip(str(path or source) + "\n" + layout)
+        if reason:
+            access = (
+                "Layout uncertain · Read-only" if "Ambiguous" in reason else "Read-only"
+            )
+        elif path:
+            access = "Writable · Changes update the image"
+        else:
+            access = "Writes enabled · Physical disk"
+        self.access_label.setText(access)
+        self.access_label.setToolTip(reason or access)
 
     def _create_tree_dock(self) -> None:
         """Creates directory tree dock."""

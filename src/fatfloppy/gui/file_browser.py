@@ -285,6 +285,9 @@ class DragDropTreeWidget(QTreeWidget):
         menu.addAction(extract_action)
 
         delete_action = QAction("Delete", self)
+        reason = getattr(self.parent_widget.controller, "write_block_reason", None)
+        delete_action.setEnabled(not reason)
+        delete_action.setStatusTip(reason or "Delete selection")
         delete_action.triggered.connect(lambda: self._context_delete())
         menu.addAction(delete_action)
 

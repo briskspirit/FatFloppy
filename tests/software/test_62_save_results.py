@@ -261,3 +261,24 @@ def test_escape_during_non_cancelable_job_waits_for_callback(editor_window, fail
         on_error=lambda e: results.append(str(e)),
     )
     assert results == [True, "expected failure" if fail else "success"]
+
+
+@pytest.mark.parametrize("locked", [False, True])
+def test_media_identity_actions_and_editor_share_mount_policy(editor_window, locked):
+    window, path, _warnings = editor_window
+    c = window.controller
+    c.driver.read_only = locked
+    window.refresh_filesystem_ui()
+    assert path.name in window.media_label.text()
+    assert "FAT12" in window.media_label.text()
+    assert ("Read-only" in window.access_label.text()) == locked
+    assert all(action.isEnabled() for action in window.read_actions)
+    assert all(action.isEnabled() != locked for action in window.write_actions)
+    assert window.file_list.acceptDrops() != locked
+    window.file_list.setCurrentItem(window.file_list.topLevelItem(0))
+    window.view_file_content()
+    assert window.text_viewer.isReadOnly() == locked
+    if locked:
+        window.text_viewer.setPlainText("changed")
+        assert not window.save_button.isEnabled()
+        assert c.read_file("/NOTE.TXT") == b"original"
