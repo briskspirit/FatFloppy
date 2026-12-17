@@ -287,6 +287,8 @@ class HDOSFilesystem(Filesystem):
 
         if not found_entry:
             raise FileNotFoundError(f"File not found: {path}")
+        if "W" in found_entry.attributes:
+            raise PermissionError(f"Cannot delete write-protected HDOS file: {path}")
 
         file_groups_to_free = []
         if found_entry.first_group != 0:
@@ -1236,6 +1238,8 @@ class HDOSFilesystem(Filesystem):
         old_entry = self._parse_single_dir_entry(
             dir_data[offset : offset + HDOS_DIR_ENTRY_SIZE]
         )
+        if old_entry and "W" in old_entry.attributes:
+            raise PermissionError(f"Cannot replace write-protected HDOS file: {path}")
         spg = self.label.cluster_factor if self.label.cluster_factor > 0 else 1
 
         num_sectors_needed = (
@@ -1277,8 +1281,23 @@ class HDOSFilesystem(Filesystem):
         available_groups = old_groups + free_groups
         if num_groups_needed > len(available_groups):
             raise OSError("Not enough free space on disk.")
-        allocated_groups = available_groups[:num_groups_needed]
-        remaining_free = available_groups[num_groups_needed:]
+        if old_entry and "C" in old_entry.attributes and num_groups_needed:
+            # HDOS DIF.CNT promises a contiguous file. Free-list order alone
+            # cannot satisfy that promise when a file grows past a neighbour.
+            allocated_groups = []
+            for group in sorted(available_groups):
+                if allocated_groups and group != allocated_groups[-1] + 1:
+                    allocated_groups.clear()
+                allocated_groups.append(group)
+                if len(allocated_groups) == num_groups_needed:
+                    break
+            else:
+                raise OSError("Not enough contiguous space for HDOS file.")
+            used = set(allocated_groups)
+            remaining_free = [g for g in available_groups if g not in used]
+        else:
+            allocated_groups = available_groups[:num_groups_needed]
+            remaining_free = available_groups[num_groups_needed:]
         planned_grt = bytearray(self._grt)
         planned_grt[0] = remaining_free[0] if remaining_free else 0
         for chain in (allocated_groups, remaining_free):
@@ -1491,6 +1510,13 @@ class HDOSFilesystem(Filesystem):
             directory_slot = self._find_write_directory_slot(filename_upper.rstrip("."))
         current_dir_lba, offset, dir_data = directory_slot
         was_end_marker = dir_data[offset] == 0xFE
+        if dir_data[offset] not in (0x00, 0xFF, 0xFE):
+            # Keep all flags (including unknown bits), original creation date
+            # and metadata. A deleted slot must never donate its old flags.
+            entry_bytes[:13] = dir_data[offset : offset + 13]
+            entry_bytes[14:16] = dir_data[offset + 14 : offset + 16]
+            entry_bytes[19:21] = dir_data[offset + 19 : offset + 21]
+            flags = entry_bytes[14]
         dir_data[offset : offset + HDOS_DIR_ENTRY_SIZE] = entry_bytes
         next_offset = offset + HDOS_DIR_ENTRY_SIZE
         if was_end_marker and next_offset < DIR_ENTRIES_PER_BLOCK * HDOS_DIR_ENTRY_SIZE:
