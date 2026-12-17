@@ -199,10 +199,7 @@ class TD0ImageDriver(DiskIODriver):
         """TD0 archives are read-only; formatting is not supported."""
         return False
 
-    @property
-    def supports_new_image_creation(self) -> bool:
-        """TD0 archives are read-only; new image creation is not supported."""
-        return False
+    supports_new_image_creation: ClassVar[bool] = False
 
     def get_format_requirements(self) -> dict:
         """Returns format requirements (embedded geometry, like IMD)."""

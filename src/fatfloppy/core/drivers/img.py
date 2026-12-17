@@ -151,15 +151,15 @@ class IMGImageDriver(DiskIODriver):
         """
         return True
 
-    @property
-    def supports_new_image_creation(self) -> bool:
-        """
-        IMG driver can create new blank image files.
+    @classmethod
+    def creation_extensions(cls, geometry: PhysicalFormat) -> list[str]:
+        # H8D designates a raw Heathkit disk, not an arbitrary sector dump.
+        from .h17 import H17ImageDriver
 
-        Returns:
-            True as new image creation is supported.
-        """
-        return True
+        extensions = list(cls.driver_file_extensions)
+        if not H17ImageDriver.creation_extensions(geometry):
+            extensions.remove(".h8d")
+        return extensions
 
     def flush(self) -> None:
         """

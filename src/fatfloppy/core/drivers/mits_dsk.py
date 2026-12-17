@@ -184,15 +184,24 @@ class MITSDSKDriver(DiskIODriver):
         """
         return True
 
-    @property
-    def supports_new_image_creation(self) -> bool:
-        """
-        MITS DSK driver can create new blank images.
-
-        Returns:
-            True as new image creation is supported.
-        """
-        return True
+    @classmethod
+    def creation_extensions(cls, geometry: PhysicalFormat) -> list[str]:
+        sectors = {
+            MITS_TRACKS: MITS_SECTORS_PER_TRACK,
+            MITS_MINI_TRACKS: MITS_MINI_SECTORS_PER_TRACK,
+        }.get(geometry.cylinders)
+        if (
+            geometry.heads == 1
+            and sectors
+            and all(
+                tf.bytes_per_sector == MITS_LOGICAL_SECTOR_SIZE
+                and tf.sectors_per_track == sectors
+                and tf.encoding == MITS_ENCODING
+                for tf in geometry.track_formats
+            )
+        ):
+            return list(cls.driver_file_extensions)
+        return []
 
     def flush(self) -> None:
         """

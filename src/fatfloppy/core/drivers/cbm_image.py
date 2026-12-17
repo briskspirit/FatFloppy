@@ -174,6 +174,21 @@ class CBMImageDriver(DiskIODriver):
             raise TypeError("Expected PhysicalFormat object")
         self.physical_format = copy.deepcopy(physical_format)
 
+    @classmethod
+    def creation_extensions(cls, geometry: PhysicalFormat) -> list[str]:
+        family = {35: "D64", 40: "D64", 70: "D71", 80: "D81"}.get(geometry.cylinders)
+        if not family or geometry.heads != 1:
+            return []
+        layout = layout_for_variant(family, geometry.cylinders)
+        for c in range(geometry.cylinders):
+            tf = geometry.get_track_format(c, 0)
+            if (
+                tf.bytes_per_sector != CBM_BYTES_PER_SECTOR
+                or tf.sectors_per_track != layout.spt(c + 1)
+            ):
+                return []
+        return ["." + family.lower()]
+
     def initialize_new_image(
         self, physical_format: Optional[PhysicalFormat] = None, _profile=None
     ) -> None:

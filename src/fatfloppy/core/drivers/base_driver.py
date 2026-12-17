@@ -109,15 +109,13 @@ class DiskIODriver(ABC):
         """
         return True
 
-    @property
-    def supports_new_image_creation(self) -> bool:
-        """
-        Indicates whether this driver can create new image files.
+    # Expose creation capabilities without constructing or opening a driver.
+    supports_new_image_creation: ClassVar[bool] = True
 
-        Returns:
-            True if the driver can create new images from scratch.
-        """
-        return True
+    @classmethod
+    def creation_extensions(cls, _geometry: PhysicalFormat) -> list[str]:
+        """Return extensions suitable for a new image with the given geometry."""
+        return list(cls.driver_file_extensions)
 
     def flush(self) -> None:
         """

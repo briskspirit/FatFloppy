@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .drivers.base_driver import DiskIODriver
+from .physical_format import PhysicalFormat
 from .plugin_scanner import PluginScanner
 from .utils.logging_config import get_logger
 
@@ -164,6 +165,31 @@ class DriverFactory:
             result[ext] = driver_info
 
         return result
+
+    @classmethod
+    def image_outputs(
+        cls, geometry: Optional[PhysicalFormat], copy_type: Optional[str] = None
+    ) -> dict[str, tuple[str, list[str]]]:
+        """List writable containers and allow exact copies of an existing file."""
+        if not cls._initialized:
+            cls._discover_and_register()
+
+        outputs = {}
+        for name, driver in sorted(cls._registry.items()):
+            if not driver.driver_file_extensions:
+                continue
+            extensions = []
+            if driver.supports_new_image_creation is True:
+                if geometry:
+                    extensions = driver.creation_extensions(geometry)
+                elif name == "IMG":
+                    extensions = list(driver.driver_file_extensions)
+            if name == copy_type and not extensions:
+                # Copying a source archive needs no encoder.
+                extensions = list(driver.driver_file_extensions)
+            if extensions:
+                outputs[name] = (driver.driver_description, extensions)
+        return outputs
 
     @classmethod
     def list_drivers(cls) -> list[dict[str, Any]]:

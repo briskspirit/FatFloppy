@@ -261,15 +261,23 @@ class IMDImageDriver(DiskIODriver):
         """
         return False
 
-    @property
-    def supports_new_image_creation(self) -> bool:
-        """
-        IMD driver can create new formatted images.
-
-        Returns:
-            True as new image creation is supported.
-        """
-        return True
+    @classmethod
+    def creation_extensions(cls, geometry: PhysicalFormat) -> list[str]:
+        modes = {(rate, encoding) for rate, encoding, _ in IMD_MODE_MAP.values()}
+        if (
+            geometry.cylinders <= 256
+            and geometry.heads <= 2
+            and all(
+                (tf.rate, tf.encoding) in modes
+                and tf.bytes_per_sector in IMD_SECTOR_SIZE_MAP.values()
+                and 1 <= tf.sectors_per_track <= 255
+                and all(0 <= n <= 255 for n in tf.sector_translation_table)
+                and len(set(tf.sector_translation_table)) == tf.sectors_per_track
+                for tf in geometry.track_formats
+            )
+        ):
+            return list(cls.driver_file_extensions)
+        return []
 
     def _header_bytes(self) -> bytes:
         """Preserve spacing, timestamp and original encoding on sector edits."""

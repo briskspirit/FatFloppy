@@ -289,15 +289,21 @@ class H17ImageDriver(DiskIODriver):
         """
         return False
 
-    @property
-    def supports_new_image_creation(self) -> bool:
-        """
-        H17 driver can create new formatted images.
-
-        Returns:
-            True as new image creation is supported.
-        """
-        return True
+    @classmethod
+    def creation_extensions(cls, geometry: PhysicalFormat) -> list[str]:
+        if (
+            geometry.cylinders in (H17_TRACKS_40, H17_TRACKS_80)
+            and geometry.heads in (H17_SIDES_SINGLE, H17_SIDES_DOUBLE)
+            and all(
+                tf.bytes_per_sector == H17_BYTES_PER_SECTOR
+                and tf.sectors_per_track == H17_SECTORS_PER_TRACK
+                and tf.encoding == H17_ENCODING
+                and tf.rate == H17_BIT_RATE
+                for tf in geometry.track_formats
+            )
+        ):
+            return list(cls.driver_file_extensions)
+        return []
 
     def apply_volume_scheme(
         self, scheme: str, hdos_volume: Optional[int] = None

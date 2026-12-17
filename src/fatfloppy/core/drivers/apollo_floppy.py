@@ -121,10 +121,7 @@ class ApolloFloppyDriver(DiskIODriver):
         """Apollo images are archival; in-place formatting is not supported."""
         return False
 
-    @property
-    def supports_new_image_creation(self) -> bool:
-        """Apollo images are archival; new image creation is not supported."""
-        return False
+    supports_new_image_creation: ClassVar[bool] = False
 
     def initialize_new_image(
         self, physical_format: Optional[PhysicalFormat] = None, _profile=None

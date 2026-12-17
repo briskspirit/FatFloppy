@@ -372,15 +372,7 @@ class GreaseweazleDriver(DiskIODriver):
         """
         return True
 
-    @property
-    def supports_new_image_creation(self) -> bool:
-        """
-        Greaseweazle doesn't create image files, it accesses hardware.
-
-        Returns:
-            False as new image creation is not applicable.
-        """
-        return False
+    supports_new_image_creation: ClassVar[bool] = False
 
     @contextlib.contextmanager
     def formatting(self):
