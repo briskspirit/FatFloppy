@@ -312,6 +312,8 @@ class FATFilesystem(Filesystem):
             and config1.bytes_per_sector == config2.bytes_per_sector
             and config1.sectors_per_cluster == config2.sectors_per_cluster
             and config1.sectors_per_fat == config2.sectors_per_fat
+            and config1.reserved_sectors == config2.reserved_sectors
+            and config1.num_fats == config2.num_fats
             and config1.root_entries == config2.root_entries
             and config1.num_heads == config2.num_heads
             and config1.media_descriptor == config2.media_descriptor
@@ -1119,52 +1121,79 @@ class FATFilesystem(Filesystem):
             ):
                 continue
 
-            for spc in (1, 2, 4, 8, 16):
-                for root_entries in (
-                    64,
-                    112,
-                    224,
-                    512,
-                    16,
-                    32,
-                    48,
-                    96,
-                    128,
-                    192,
-                    240,
-                    256,
+            # Matching file sizes and chains constrains the cluster size, but
+            # says nothing about the data offset. A short directory can look
+            # equally valid with 64, 68 or 112 slots. Use the media layout when
+            # known and refuse an ambiguous search on unrecognised geometries.
+            matched = None
+            for spc, spf, root_entries in self._nobpb_layouts(
+                bps, total_sectors, media, reserved
+            ):
+                candidate = FATVolumeInfo(
+                    oem_id="FATFLNBP",
+                    bytes_per_sector=bps,
+                    sectors_per_cluster=spc,
+                    reserved_sectors=reserved,
+                    num_fats=num_fats,
+                    root_entries=root_entries,
+                    total_sectors=total_sectors,
+                    media_descriptor=media,
+                    sectors_per_fat=spf,
+                    sectors_per_track=spt,
+                    num_heads=heads,
+                    volume_label="",
+                    fs_type="FAT12",
+                )
+                if not candidate.is_valid() or not self._verify_nobpb_structure(
+                    candidate
                 ):
-                    if (root_entries * 32) % bps != 0:
-                        continue
-                    spf = self._solve_sectors_per_fat(
-                        total_sectors, reserved, num_fats, root_entries, spc, bps
-                    )
-                    if spf is None:
-                        continue
-                    candidate = FATVolumeInfo()
-                    candidate.oem_id = "FATFLNBP"
-                    candidate.bytes_per_sector = bps
-                    candidate.sectors_per_cluster = spc
-                    candidate.reserved_sectors = reserved
-                    candidate.num_fats = num_fats
-                    candidate.root_entries = root_entries
-                    candidate.total_sectors = total_sectors
-                    candidate.media_descriptor = media
-                    candidate.sectors_per_fat = spf
-                    candidate.sectors_per_track = spt
-                    candidate.num_heads = heads
-                    candidate.volume_label = ""
-                    candidate.fs_type = "FAT12"
-                    if not candidate.is_valid():
-                        continue
-                    if self._verify_nobpb_structure(candidate):
-                        self.logger.info(
-                            f"Recognised no-BPB FAT12: media=0x{media:02x} "
-                            f"reserved={reserved} spc={spc} spf={spf} "
-                            f"root={root_entries} total={total_sectors}"
-                        )
-                        return candidate
+                    continue
+                if matched is not None:
+                    self.logger.warning("Ambiguous FAT12 layout without a BPB")
+                    return None
+                matched = candidate
+            if matched is not None:
+                self.logger.info(f"Recognised no-BPB FAT12: {matched}")
+                return matched
         return None
+
+    @classmethod
+    def _nobpb_layouts(
+        cls, bps: int, total_sectors: int, media: int, reserved: int
+    ) -> Iterable[tuple[int, int, int]]:
+        """Yield plausible cluster sizes, FAT lengths and root entry counts."""
+        key = (bps, total_sectors, media, reserved)
+        # SCP 86-DOS reserves two tracks, unlike later 8-inch MS-DOS
+        # disks with the same capacity and descriptor but a 68-entry root.
+        if key == (128, 2002, 0xFE, 52):
+            yield 4, 6, 64
+            return
+
+        layouts = set()
+        for profile in cls.get_format_definitions().values():
+            cfg = profile.filesystem_config
+            if key == (
+                cfg.bytes_per_sector,
+                cfg.total_sectors,
+                cfg.media_descriptor,
+                cfg.reserved_sectors,
+            ):
+                layouts.add(
+                    (cfg.sectors_per_cluster, cfg.sectors_per_fat, cfg.root_entries)
+                )
+        if layouts:
+            yield from layouts
+            return
+
+        for spc in (1, 2, 4, 8, 16):
+            for entries in (16, 32, 48, 64, 68, 96, 112, 128, 192, 224, 240, 256, 512):
+                if (entries * 32) % bps:
+                    continue
+                spf = cls._solve_sectors_per_fat(
+                    total_sectors, reserved, 2, entries, spc, bps
+                )
+                if spf is not None:
+                    yield spc, spf, entries
 
     @staticmethod
     def _solve_sectors_per_fat(
