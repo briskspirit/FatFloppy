@@ -6,9 +6,11 @@ from pathlib import Path
 import pytest
 
 from fatfloppy.core.apollo_aegis import parse_lv_label
+from fatfloppy.core.cbm_layout import layout_for_variant
 from fatfloppy.core.controller import DiskController
 from fatfloppy.gui.extraction import Extraction, Output
 
+from .test_42_cbm_filesystem_read import d64_with_file
 from .test_53_aegis_parser import AegisVolumeBuilder
 
 
@@ -78,3 +80,57 @@ def test_aegis_damaged_page_counts_as_partial_even_at_full_length(controller, tm
     assert result.partial == ["/file"]
     assert result.copied == 0
     assert target.read_bytes() == bytes(100)
+
+
+@pytest.mark.parametrize(
+    "fault,size",
+    [
+        ("cycle", 254),
+        ("bad_link", 254),
+        ("bad_start", 0),
+        ("bad_end", 254),
+        ("unclosed", 300),
+    ],
+)
+def test_cbm_broken_chain_salvage_requires_a_new_file(
+    controller, tmp_path, fault, size
+):
+    raw = d64_with_file(b"C" * 300)
+    layout = layout_for_variant("D64", 35)
+    first = layout.sectors_before(17) * 256
+    directory = (layout.sectors_before(18) + 1) * 256
+    if fault == "cycle":
+        raw[first : first + 2] = bytes([17, 0])
+    elif fault == "bad_link":
+        raw[first] = 99
+    elif fault == "bad_start":
+        raw[directory + 3] = 99
+    elif fault == "bad_end":
+        raw[first + 10 * 256 + 1] = 0
+    else:
+        raw[directory + 2] &= 0x7F
+    image = tmp_path / "broken.d64"
+    image.write_bytes(raw)
+    assert controller.open_disk(str(image))
+    source = controller.list_directory()[0]["path"]
+    target = tmp_path / "HELLO"
+    target.write_bytes(b"existing host copy")
+    transfer = Extraction(controller)
+    result = transfer.run([Output(source, target, False, replace=True)])
+    assert "cannot replace" in result.errors[0]
+    assert target.read_bytes() == b"existing host copy"
+    recovered = tmp_path / "recovered"
+    result = transfer.run([Output(source, recovered, False)])
+    assert result.partial == [source]
+    assert recovered.read_bytes() == b"C" * size
+    assert image.read_bytes() == raw
+
+
+def test_cbm_closed_empty_file_is_complete(controller, tmp_path):
+    image = tmp_path / "empty.d64"
+    image.write_bytes(d64_with_file(b""))
+    assert controller.open_disk(str(image))
+    target = tmp_path / "empty"
+    result = Extraction(controller).run([Output("/HELLO", target, False)])
+    assert result.summary() == "1 copied, 0 partial, 0 skipped, 0 failed."
+    assert target.read_bytes() == b""

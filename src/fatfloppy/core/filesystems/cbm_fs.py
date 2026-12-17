@@ -1217,9 +1217,11 @@ class CBMFilesystem(Filesystem):
             t, s = data[0], data[1]
         return chain
 
-    def _read_chain(self, track: int, sector: int) -> bytes:
+    def _read_chain(self, track: int, sector: int) -> tuple[bytes, bool]:
         # Tolerant: a broken link ends the chain at the last valid block,
         # whose full 254-byte payload is kept (its link bytes are data).
+        # Only a valid end marker proves that the entire chain was read.
+        partial = True
         out = bytearray()
         for t, s in self._follow_chain(track, sector, tolerant=True):
             data = self._read_ts(t, s)
@@ -1230,12 +1232,13 @@ class CBMFilesystem(Filesystem):
                         f"Last sector {t}/{s} claims 0 valid bytes; treating as empty"
                     )
                     continue
+                partial = False
                 if last == 1:
                     continue  # canonical empty encoding: pointer 1, no payload
                 out += data[2 : last + 1]
             else:
                 out += data[2:256]
-        return bytes(out)
+        return bytes(out), partial
 
     def _chain_length_bytes(self, track: int, sector: int) -> int:
         """Exact byte length of a T/S chain. O(chain) disk I/O: walks every
@@ -1841,17 +1844,24 @@ class CBMFilesystem(Filesystem):
         raise FileNotFoundError(f"No such file: {self.display_name(path)}")
 
     def read_file(self, path: str) -> bytes:
+        return self.read_file_with_status(path)[0]
+
+    def read_file_with_status(self, path: str) -> tuple[bytes, bool]:
+        """Return the available bytes and flag broken chains or unclosed files."""
         part, inner = self._resolve(path)
         if part is not None:
-            return self._sub_fs(part).read_file("/" + inner)
+            return self._sub_fs(part).read_file_with_status("/" + inner)
         _t, _s, _k, entry = self._find_entry(path)
-        if not entry[2] & 0x80:
+        unclosed = not entry[2] & 0x80
+        if unclosed:
             self.logger.warning(f"Reading splat (unclosed) file {path!r}")
         if (entry[2] & 0x0F) == 5:  # CBM partition: raw contiguous blocks
-            return b"".join(
+            data = b"".join(
                 self._read_ts(t, s) for t, s in self._partition_ts_list(entry)
             )
-        return self._read_chain(entry[3], entry[4])
+            return data, unclosed
+        data, partial = self._read_chain(entry[3], entry[4])
+        return data, partial or unclosed
 
     def get_file_allocation_units(self, path: str) -> list[int]:
         try:
