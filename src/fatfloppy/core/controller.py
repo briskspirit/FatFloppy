@@ -803,6 +803,37 @@ class DiskController:
             )
             raise
 
+    def import_directory(self, source: Path, destination: str) -> bool:
+        """Commit a host directory and its entire subtree as one image edit."""
+
+        def copy_tree(fs, local, path):
+            if local.is_symlink():
+                raise ValueError(f"Cannot import directory link {local}")
+            if not self.create_directory(path):
+                raise OSError(f"Could not create {path}")
+            existing = {item.name for item in fs.list_directory(path)}
+            for child in sorted(local.iterdir()):
+                if child.is_symlink() or not (child.is_file() or child.is_dir()):
+                    raise ValueError(f"Cannot import link or special file {child}")
+                name = fs.suggest_import_name(
+                    child.name, existing, is_dir=child.is_dir()
+                )
+                existing.add(name)
+                if child.is_dir():
+                    copy_tree(fs, child, path.rstrip("/") + "/" + name)
+                elif not self.import_file(path, name, child.read_bytes()):
+                    raise OSError(f"Could not import {child}")
+
+        def import_tree(fs):
+            token = self._write_target.set(fs)
+            try:
+                copy_tree(fs, source, destination)
+            finally:
+                self._write_target.reset(token)
+            return True
+
+        return self._mutate(import_tree)
+
     def import_file(self, parent: str, name: str, data: bytes) -> bool:
         """Create a new entry. Never interpret import as an editor replacement."""
 
@@ -840,6 +871,9 @@ class DiskController:
         if not self.filesystem:
             return False
         self._require_writable()
+        nested_target = self._write_target.get()
+        if nested_target is not None:
+            return operation(nested_target) is not False
         if self.driver.driver_category == "physical":
             return operation(self.filesystem) is not False
         original_path = getattr(self.driver, "file_path", None)

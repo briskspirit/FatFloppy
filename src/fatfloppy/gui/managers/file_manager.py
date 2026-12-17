@@ -502,110 +502,45 @@ class FileManager(QObject):
                     file_paths_with_names.append((local_path, new_name))
                     reserved_names.add(new_name)
 
-        self.logger.info(
-            f"Importing {len(file_paths_with_names)} items to '{target_path}'."
-        )
-
-        is_physical = (
-            self.parent.controller.driver
-            and self.parent.controller.driver.driver_category == "physical"
-        )
-
-        if is_physical:
-
-            def import_multiple_op(progress_callback=None):
-                total = len(file_paths_with_names)
-
-                for idx, (local_path, dest_name) in enumerate(file_paths_with_names):
-                    if progress_callback:
-                        progress_callback(idx, total, f"Importing {dest_name}...")
-
-                    if Path(local_path).is_file():
-                        self._add_file_to_disk(local_path, dest_name, target_path)
-                    elif Path(local_path).is_dir():
-                        new_dir_path = (
-                            f"{target_path}/{dest_name}"
-                            if target_path != "/"
-                            else f"/{dest_name}"
-                        )
-
-                        success = self.parent.controller.create_directory(new_dir_path)
-                        if not success:
-                            self.logger.error(f"Failed to create directory {dest_name}")
-                            continue
-
-                        self._import_directory_recursive(
-                            local_path, new_dir_path, progress_callback
-                        )
-
+        def transfer(progress_callback=None):
+            failures = []
+            total = len(file_paths_with_names)
+            for index, (local_path, dest_name) in enumerate(file_paths_with_names):
                 if progress_callback:
-                    progress_callback(total, total, "Complete")
-                return total
-
-            def on_success(count):
-                self.refresh_needed.emit(target_path)
-                item_word = "item" if count == 1 else "items"
-                self.operation_complete.emit(
-                    f"Imported {count} {item_word} to '{target_path}'"
-                )
-
-            def on_error(exception):
-                self.error_occurred.emit(
-                    "Error", f"Failed to import items: {str(exception)}"
-                )
-                self.logger.exception("Error importing items.")
-
-            item_word = "item" if len(file_paths_with_names) == 1 else "items"
-            self.parent._run_threaded_operation(
-                import_multiple_op,
-                f"Importing {len(file_paths_with_names)} {item_word}",
-                on_success=on_success,
-                on_error=on_error,
-                cancelable=False,
-            )
-        else:
-            failed_imports: list[str] = []
-            for local_path, dest_name in file_paths_with_names:
+                    progress_callback(index, total, f"Importing {dest_name}...")
                 try:
                     if Path(local_path).is_file():
                         self._add_file_to_disk(local_path, dest_name, target_path)
-                    elif Path(local_path).is_dir():
-                        new_dir_path = (
-                            f"{target_path}/{dest_name}"
-                            if target_path != "/"
-                            else f"/{dest_name}"
-                        )
-                        success = self.parent.controller.create_directory(new_dir_path)
-                        if not success:
-                            self.logger.error(f"Failed to create directory {dest_name}")
-                            failed_imports.append(dest_name)
-                            continue
+                    elif not controller.import_directory(
+                        Path(local_path), _source_child_path(target_path, dest_name)
+                    ):
+                        raise OSError(f"Could not create {dest_name}")
+                except Exception as exc:
+                    self.logger.exception("Failed to import %s", dest_name)
+                    failures.append(f"{dest_name}: {exc}")
+            return total - len(failures), failures
 
-                        items = [p.name for p in Path(local_path).iterdir()]
-                        sub_paths = [str(Path(local_path) / item) for item in items]
-                        self.import_multiple_paths(
-                            sub_paths, new_dir_path, auto_name=True
-                        )
-                except (OSError, ValueError, NotImplementedError) as e:
-                    # Surface the failure (e.g. a read-only filesystem, or a
-                    # filesystem that doesn't support directories) in a dialog:
-                    # an exception escaping this Qt slot would be fatal to the
-                    # application.
-                    self.logger.error(f"Error importing {dest_name}: {e}")
-                    failed_imports.append(f"{dest_name}: {e}")
-
+        def finish(result):
+            count, failures = result
             self.refresh_needed.emit(target_path)
-            if failed_imports:
+            word = "item" if count == 1 else "items"
+            status = f"Imported {count} {word} to '{target_path}'"
+            if failures:
+                status += f", {len(failures)} failed"
                 QMessageBox.warning(
-                    self.parent,
-                    "Import Failed",
-                    "Failed to import:\n" + "\n".join(failed_imports),
+                    self.parent, "Import Failed", status + "\n" + "\n".join(failures)
                 )
-            imported = len(file_paths_with_names) - len(failed_imports)
-            item_word = "item" if imported == 1 else "items"
-            self.operation_complete.emit(
-                f"Imported {imported} {item_word} to '{target_path}'"
+            self.operation_complete.emit(status)
+
+        if controller.driver and controller.driver.driver_category == "physical":
+            self.parent._run_threaded_operation(
+                transfer,
+                f"Importing {len(file_paths_with_names)} item(s)",
+                on_success=finish,
+                cancelable=False,
             )
+        else:
+            finish(transfer())
 
     def read_file_threaded(self, path: str, on_success: Callable) -> None:
         """
@@ -952,36 +887,3 @@ class FileManager(QObject):
         """Returns the active filesystem's naming-rules hint for dialog labels."""
         fs = _active_filesystem(self)
         return fs.name_hint() if fs else "8.3 format"
-
-    def _import_directory_recursive(
-        self, local_path: str, target_path: str, progress_callback=None
-    ) -> None:
-        """
-        Recursively imports the contents into an existing disk-image directory.
-
-        Args:
-            local_path: Local directory path to import.
-            target_path: Existing destination directory on the disk image.
-            progress_callback: Optional callback for progress reporting.
-        """
-        items = [p.name for p in Path(local_path).iterdir()]
-        total_items = len(items)
-
-        for idx, item in enumerate(items):
-            if progress_callback:
-                progress_callback(idx, total_items, f"Importing {item}...")
-
-            item_path = str(Path(local_path) / item)
-            if Path(item_path).is_file():
-                item_name = self._generate_unique_83_name(
-                    Path(item_path).name, target_path, is_dir=False
-                )
-                self._add_file_to_disk(item_path, item_name, target_path)
-            elif Path(item_path).is_dir():
-                item_name = self._generate_unique_83_name(
-                    Path(item_path).name, target_path, is_dir=True
-                )
-                new_path = _source_child_path(target_path, item_name)
-                if not self.parent.controller.create_directory(new_path):
-                    raise OSError(f"Failed to create directory {item_name}")
-                self._import_directory_recursive(item_path, new_path, progress_callback)

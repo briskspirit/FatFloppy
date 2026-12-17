@@ -102,3 +102,21 @@ def test_directory_import_preserves_hierarchy_and_planned_top_level_names(
         if controller.driver:
             controller.driver.driver_category = original_category
         controller.close_disk()
+
+
+def test_nested_import_failure_discards_whole_directory(tmp_path):
+    c = DiskController()
+    image = tmp_path / "disk.img"
+    assert c.format_disk_media("ibm_5.25_160k", file_path=str(image))
+    assert c.write_file("/KEEP", b"unrelated")
+    before = image.read_bytes()
+    tree = tmp_path / "tree"
+    nested = tree / "nested"
+    nested.mkdir(parents=True)
+    (tree / "first").write_bytes(b"first file fits")
+    (nested / "last").write_bytes(b"x" * 200000)
+    with pytest.raises(OSError):
+        c.import_directory(tree, "/TREE")
+    assert [item["name"] for item in c.list_directory()] == ["KEEP"]
+    c.close_disk()
+    assert image.read_bytes() == before
