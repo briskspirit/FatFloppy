@@ -305,6 +305,15 @@ class H17ImageDriver(DiskIODriver):
             return list(cls.driver_file_extensions)
         return []
 
+    @property
+    def read_only(self) -> bool:
+        """Respect the protection flag from the existing DskF block."""
+        return bool(self.disk_format and self.disk_format.read_only)
+
+    def _require_writable(self) -> None:
+        if self.read_only:
+            raise PermissionError("The H17 image is marked read-only")
+
     def apply_volume_scheme(
         self, scheme: str, hdos_volume: Optional[int] = None
     ) -> None:
@@ -355,6 +364,7 @@ class H17ImageDriver(DiskIODriver):
             self.logger.debug("Nothing to flush or no format set")
             return
 
+        self._require_writable()
         self.logger.info(f"Flushing H17 image to {self.file_path}")
 
         try:
@@ -684,6 +694,7 @@ class H17ImageDriver(DiskIODriver):
         Args:
             comment: The comment string to set.
         """
+        self._require_writable()
         self.metadata.comment = comment
         self.dirty = True
 
@@ -694,6 +705,7 @@ class H17ImageDriver(DiskIODriver):
         Args:
             label: The label string to set.
         """
+        self._require_writable()
         self.metadata.label = label
         self.dirty = True
 
@@ -732,6 +744,7 @@ class H17ImageDriver(DiskIODriver):
         Raises:
             ValueError: If volume is out of range or metadata not found.
         """
+        self._require_writable()
         if not (0 <= volume <= 255):
             raise ValueError(f"Volume must be 0-255, got {volume}")
 
@@ -758,6 +771,7 @@ class H17ImageDriver(DiskIODriver):
         Raises:
             ValueError: If volume is out of range.
         """
+        self._require_writable()
         if not (0 <= volume <= 255):
             raise ValueError(f"Volume must be 0-255, got {volume}")
 
@@ -829,6 +843,7 @@ class H17ImageDriver(DiskIODriver):
         if not self.physical_format:
             raise ValueError("Physical format not set")
 
+        self._require_writable()
         if len(data) != H17_BYTES_PER_SECTOR:
             raise ValueError(
                 f"Data size must be {H17_BYTES_PER_SECTOR} bytes, got {len(data)}"

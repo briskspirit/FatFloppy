@@ -175,3 +175,28 @@ def test_later_checksumless_draft_record_cannot_reuse_an_earlier_checksum(tmp_pa
         driver.flush()
     assert driver.dirty
     assert path.read_bytes() == image
+
+
+def test_read_only_dskf_protects_data_and_metadata(tmp_path):
+    data, _ = make_v2()
+    image = bytearray(data)
+    image[blocks(data)[b"DskF"][0] + 2] = 1
+    path = tmp_path / "read-only.h17disk"
+    path.write_bytes(image)
+    driver = H17ImageDriver(str(path))
+    assert driver.read_only
+    assert driver.read_sector(0, 0, 0) == image[256:512]
+    for operation in (
+        lambda: driver.write_sector(0, 0, 0, bytes(256)),
+        lambda: driver.set_disk_label("change"),
+        lambda: driver.set_disk_comment("changed"),
+        lambda: driver.set_sector_volume(0, 0, 0, 7),
+        lambda: driver.apply_volume_scheme("hdos", 22),
+    ):
+        with pytest.raises(PermissionError, match="read-only"):
+            operation()
+        assert not driver.dirty
+    driver.dirty = True
+    with pytest.raises(PermissionError, match="read-only"):
+        driver.flush()
+    assert path.read_bytes() == image
