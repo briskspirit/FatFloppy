@@ -761,12 +761,16 @@ class IMDImageDriver(DiskIODriver):
 
         return True, None
 
+    def validate_conversion_source(self) -> None:
+        """Only a byte-for-byte archive copy preserves all duplicate records."""
+        self._require_unambiguous_records()
+
     def _require_unambiguous_records(self) -> None:
         """The keyed model cannot safely rebuild duplicate captured records."""
         if self._has_duplicate_records:
             raise OSError(
-                "Cannot modify IMD archive with duplicate sector or track identities; "
-                "recovery reads and unchanged image copies remain available"
+                "Cannot modify or convert an IMD archive with duplicate sector or track "
+                "identities. Recovery reads and unchanged image copies remain available."
             )
 
     def write_sector(self, cylinder: int, head: int, sector: int, data: bytes) -> None:

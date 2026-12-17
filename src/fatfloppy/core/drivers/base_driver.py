@@ -229,6 +229,10 @@ class DiskIODriver(ABC):
         """
         raise NotImplementedError
 
+    def validate_conversion_source(self) -> None:
+        """Raise if converting through logical sectors would lose captured records."""
+        return
+
     def validate_for_opening(
         self, source: str, **_kwargs
     ) -> tuple[bool, Optional[str]]:

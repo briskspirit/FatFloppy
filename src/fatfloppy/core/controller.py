@@ -368,6 +368,7 @@ class DiskController:
         if source_type == target_disk_type and source_path:
             return self._export_same_format(source_path, target_path, target_disk_type)
 
+        self.driver.validate_conversion_source()
         source_geometry = copy.deepcopy(self.physical_format)
         source_filesystem_config = self.active_filesystem_config
         try:

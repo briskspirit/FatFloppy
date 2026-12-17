@@ -128,3 +128,22 @@ def test_explicit_new_format_discards_ambiguity_and_allows_writes(tmp_path, dupl
     assert len(records) == 40
     assert records[0]["payloads"][0] == b"N" * 512
     assert all(track["ids"] == list(range(1, 9)) for track in records)
+
+
+@pytest.mark.parametrize("duplicate", ["sector", "track"])
+def test_recovery_geometry_cannot_export_a_lossy_conversion(tmp_path, duplicate):
+    source = tmp_path / "duplicate.imd"
+    raw = encode_imd(_small_tracks(duplicate))
+    source.write_bytes(raw)
+    target = tmp_path / "existing.img"
+    target.write_bytes(b"must survive")
+    controller = DiskController()
+    try:
+        assert controller.open_disk(str(source))
+        with pytest.raises(OSError, match="[Dd]uplicate"):
+            controller.export_disk(str(target), "IMG")
+        assert target.read_bytes() == b"must survive"
+        assert source.read_bytes() == raw
+        assert controller.disk.read_sector(0, 0, 0) == b"K" * 128
+    finally:
+        controller.close_disk()
