@@ -3,6 +3,7 @@ import copy
 import shutil
 import tempfile
 from collections.abc import Callable
+from contextlib import nullcontext
 from contextvars import ContextVar
 from dataclasses import replace
 from pathlib import Path
@@ -1119,6 +1120,12 @@ class DiskController:
                         )
                         break
 
+        if self.driver.driver_category == "physical" and getattr(
+            self.driver, "write_block_reason", None
+        ):
+            # The bounded media probe already exhausted credible candidates.
+            # A filesystem-wide blind scan can repeat thousands of failed seeks.
+            return None
         self.logger.debug("No stored config, using filesystem auto-detection")
         return create_filesystem(self.disk)
 
@@ -1306,11 +1313,17 @@ class DiskController:
             else:
                 filesystem_handler = fs_class(self.disk)
 
-            filesystem_handler.format_fs(profile, volume_label=volume_label)
+            scope = (
+                self.driver.formatting()
+                if self.driver.driver_category == "physical"
+                else nullcontext()
+            )
+            with scope:
+                filesystem_handler.format_fs(profile, volume_label=volume_label)
+                self.flush()
             self.filesystem = filesystem_handler
             self.physical_format = self.disk.physical_format
             self.active_filesystem_config = profile.filesystem_config
-            self.flush()
             final_vol_label = self.filesystem.get_volume_label() or volume_label
             self.logger.info(
                 f"Format complete for profile '{profile.name}'. "

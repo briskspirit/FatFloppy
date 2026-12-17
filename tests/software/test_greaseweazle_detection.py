@@ -75,3 +75,21 @@ def test_inconsistent_observations_never_select_or_write(monkeypatch, mismatch):
     with pytest.raises(PermissionError):
         driver.write_sector(0, 0, 0, bytes(512))
     assert not drive.writes
+
+
+def test_unconfirmed_layout_never_triggers_blind_fallback(monkeypatch):
+    c = DiskController()
+    drive = MemoryDrive(monkeypatch, c.known_formats["ibm_3.5_720k"].physical_format)
+    monkeypatch.setattr(
+        gw.GreaseweazleDriver,
+        "scan_track",
+        lambda *_: (_ for _ in ()).throw(OSError("unreadable")),
+    )
+    monkeypatch.setattr(
+        "fatfloppy.core.controller.create_filesystem",
+        lambda *_: pytest.fail("unexpected fallback"),
+    )
+    c.open_disk(None, "physical")
+    assert c.filesystem is None and not drive.writes
+    assert sum(drive.reads.values()) < 5
+    c.close_disk()
