@@ -55,6 +55,16 @@ class IMDFormatDetector(MetadataBasedDetector):
             matched_profile = self._match_to_known_profile(
                 physical_format, parsed_fs_config, strict=False
             )
+            if matched_profile and isinstance(parsed_fs_config, CPMDiskParameterBlock):
+                # Matching sets of IDs do not establish logical interleave.
+                candidate = self.known_formats[matched_profile].physical_format
+                if any(
+                    candidate.get_track_format(c, h).sector_translation_table
+                    != physical_format.get_track_format(c, h).sector_translation_table
+                    for c in range(physical_format.cylinders)
+                    for h in range(physical_format.heads)
+                ):
+                    matched_profile = None
             if matched_profile:
                 self.logger.info(f"Matched known profile: {matched_profile}")
                 return matched_profile, parsed_fs_config, physical_format
@@ -104,6 +114,12 @@ class IMDFormatDetector(MetadataBasedDetector):
         self, physical_format: PhysicalFormat
     ) -> Optional[tuple[str, Any, PhysicalFormat]]:
         """Validate boot-supported CP/M layouts before scalar-skew inference."""
+        marker = "FatFloppy profile="
+        hints = [
+            line.removeprefix(marker)
+            for line in getattr(self.driver, "comment", "").splitlines()
+            if line.startswith(marker)
+        ]
         best = None
         best_rank = (-1, False)
         try:
@@ -120,7 +136,7 @@ class IMDFormatDetector(MetadataBasedDetector):
                     continue
                 try:
                     self.disk.set_geometry(candidate)
-                    if not self._has_boot_translation(
+                    if hints != [name] and not self._has_boot_translation(
                         candidate, profile.filesystem_config
                     ):
                         continue

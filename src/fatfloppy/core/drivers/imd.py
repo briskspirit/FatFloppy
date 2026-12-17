@@ -567,6 +567,18 @@ class IMDImageDriver(DiskIODriver):
             physical_format: The physical format for the new image.
             profile: Optional FormatProfile with additional metadata.
         """
+        # Sector IDs encode rotation, not the filesystem's logical order.
+        # Carry a known CP/M mapping in the comment of newly created images.
+        if profile and profile.get_filesystem_type() == "CPM":
+            from ..filesystem_registry import FilesystemRegistry
+
+            for name, known in FilesystemRegistry.get_all_formats().items():
+                if (
+                    known.filesystem_config == profile.filesystem_config
+                    and known.physical_format == physical_format
+                ):
+                    self.comment += f"\r\nFatFloppy profile={name}"
+                    break
         self.format_imd(
             profile
             if profile

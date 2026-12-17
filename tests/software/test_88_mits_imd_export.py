@@ -221,3 +221,28 @@ def test_cross_container_export_fresh_detection_preserves_files(
         controller.close_disk()
         fresh.close_disk()
     assert (RESOURCES / relative).read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [
+        "cpm_8_sssd_250k_interleave4",
+        "cpm_8_sssd_250k_interleave6",
+        "cpm_8_sssd_250k_sequential",
+        "cpm_8_mits_altair_308k_mits_split",
+        "cpm_8_mits_dsk_308k",
+    ],
+)
+def test_blank_imd_retains_cp_m_logical_layout_through_fresh_open(tmp_path, profile):
+    import random
+
+    path = tmp_path / "new.imd"
+    c = DiskController()
+    assert c.format_disk_media(profile, file_path=str(path), disk_type="IMD")
+    expected = random.Random(101).randbytes(32768)
+    assert c.save_file_to_image("/SAMPLE.BIN", expected)
+    c.close_disk()
+    fresh = DiskController()
+    assert fresh.open_disk(str(path))
+    assert fresh.read_file("/SAMPLE.BIN") == expected
+    fresh.close_disk()
