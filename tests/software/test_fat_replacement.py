@@ -118,3 +118,46 @@ def test_private_staging_copy_can_reuse_clusters_when_full(disk, monkeypatch):
     assert controller.write_file("/OLD.BIN", b"new")
     assert controller.read_file("/OLD.BIN") == b"new"
     assert controller.read_file("/FULL.BIN") == b"F" * free
+
+
+def _mark_old_entry(disk, flags):
+    controller, image = disk
+    controller.close_disk()
+    raw = bytearray(image.read_bytes())
+    slot = raw.index(b"OLD     BIN")
+    raw[slot + 11] = flags
+    # Preserve unknown metadata and the original DOS creation/access fields.
+    raw[slot + 12 : slot + 22] = bytes(range(10))
+    image.write_bytes(raw)
+    assert controller.open_disk(str(image))
+    return slot
+
+
+@pytest.mark.parametrize("flags", [0, 0x06, 0x26])
+@pytest.mark.parametrize("staged", [False, True])
+def test_fat_replacement_keeps_existing_attributes_and_metadata(disk, flags, staged):
+    controller, image = disk
+    slot = _mark_old_entry(disk, flags)
+    metadata = image.read_bytes()[slot : slot + 22]
+    replace = controller.save_file_to_image if staged else controller.write_file
+    assert replace("/old.bin", UPDATED)
+    controller.close_disk()
+    assert image.read_bytes()[slot : slot + 22] == metadata
+    assert controller.open_disk(str(image))
+    assert controller.read_file("/OLD.BIN") == UPDATED
+
+
+@pytest.mark.parametrize("operation", ["write", "staged", "delete"])
+def test_fat_read_only_protection_precedes_mutation(disk, operation):
+    controller, image = disk
+    _mark_old_entry(disk, 0x07)
+    before = image.read_bytes()
+    with pytest.raises(PermissionError, match="read-only"):
+        if operation == "delete":
+            controller.filesystem.delete("/OLD.BIN")
+        elif operation == "staged":
+            controller.save_file_to_image("/OLD.BIN", UPDATED)
+        else:
+            controller.write_file("/OLD.BIN", b"")
+    controller.close_disk()
+    assert image.read_bytes() == before

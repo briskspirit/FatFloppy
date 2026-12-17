@@ -573,6 +573,8 @@ class FATFilesystem(Filesystem):
 
         self._prepare_allocation_mutation()
 
+        if "R" in entry_to_delete.attributes:
+            raise PermissionError(f"Cannot delete read-only FAT entry: {path}")
         if entry_to_delete.is_dir:
             try:
                 dir_contents = self._list_directory_by_cluster(
@@ -1508,6 +1510,8 @@ class FATFilesystem(Filesystem):
                 )
             if existing_entry.attributes == "VOL":
                 raise OSError(f"Cannot overwrite volume label: {path}")
+            if "R" in existing_entry.attributes:
+                raise PermissionError(f"Cannot overwrite read-only FAT entry: {path}")
 
         old_start = existing_entry.starting_cluster if existing_entry else 0
         direct_replace = existing_entry is not None and not self._staged_image_write
@@ -1542,6 +1546,10 @@ class FATFilesystem(Filesystem):
                 size=len(data),
                 dt=datetime.datetime.now(),
             )
+            if existing_entry:
+                # Preserve the original short name, attributes, creation and
+                # access fields. Only the modified time, start and size change.
+                entry = self._read_bytes(offset, 22) + entry[22:]
             if clusters:
                 self._write_cluster_chain_data(clusters, data)
                 if direct_replace:
