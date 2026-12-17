@@ -275,6 +275,7 @@ class FATFilesystem(Filesystem):
         self._cached_allocated_clusters: Optional[list[int]] = None
         self.fat_cache: Optional[bytearray] = None
         self.fat_dirty = False
+        self._staged_image_write = False
         self._cached_validity_score: Optional[int] = None
 
         self._try_initialize()
@@ -1469,7 +1470,8 @@ class FATFilesystem(Filesystem):
         """
         Writes data to a file on the FAT filesystem.
 
-        If the file exists, it will be deleted and overwritten.
+        Direct replacement needs enough spare space for a second chain.
+        A disposable staged image may reuse the original clusters.
 
         Args:
             path: The path of the file to write.
@@ -1490,94 +1492,101 @@ class FATFilesystem(Filesystem):
         if not self._is_valid_83_filename(file_name):
             raise ValueError(f"Invalid 8.3 filename: '{file_name}'")
 
+        self._prepare_allocation_mutation()
         parent_dir_cluster = self._get_directory_cluster(parent_path)
-
-        num_clusters_needed = (
-            (len(data) + self.allocation_unit_size - 1) // self.allocation_unit_size
-            if data
-            else 0
-        )
-
-        existing_entry = None
         try:
-            existing_entry, _ = self._find_entry_in_directory(
+            existing_entry, location = self._find_entry_in_directory(
                 parent_dir_cluster, file_name
             )
-            if existing_entry and existing_entry.is_dir:
+        except FileNotFoundError:
+            existing_entry, location = None, None
+
+        if existing_entry:
+            if existing_entry.is_dir:
                 raise IsADirectoryError(
                     f"Cannot overwrite directory with a file: {path}"
                 )
-        except FileNotFoundError:
-            existing_entry = None
+            if existing_entry.attributes == "VOL":
+                raise OSError(f"Cannot overwrite volume label: {path}")
 
-        self._prepare_allocation_mutation()
-
-        # Verify the new data fits BEFORE destroying the old file, counting the
-        # clusters the old file would release. This guarantees a failed overwrite
-        # can never lose the original (audit fat12_fs.py:1082).
-        existing_cluster_count = 0
-        if (
-            existing_entry
-            and not existing_entry.is_dir
-            and existing_entry.starting_cluster >= 2
-        ):
-            existing_cluster_count = len(
-                self._get_cluster_chain(existing_entry.starting_cluster)
-            )
-        free_bytes, _ = self.get_free_space()
-        free_clusters = free_bytes // self.allocation_unit_size
-        if num_clusters_needed > free_clusters + existing_cluster_count:
-            raise OSError("Not enough free space to write file")
-
-        if existing_entry and not existing_entry.is_dir:
-            self.logger.debug(f"File '{file_name}' exists, deleting before overwrite.")
-            self.delete(path)
-
-        start_cluster = 0
-        if num_clusters_needed > 0:
-            clusters = self._allocate_cluster_chain(num_clusters_needed)
-            if not clusters:
-                raise OSError("Not enough free space to write file")
-            start_cluster = clusters[0]
-            # Roll back the allocation if the data write fails, so a partial
-            # write does not leave lost clusters behind (audit fat12_fs.py:1097).
-            try:
-                self._write_cluster_chain_data(clusters, data)
-            except Exception:
-                self._free_cluster_chain(start_cluster)
-                self._commit_fat()
-                raise
-
-        entry_location = self._find_free_directory_entry(parent_dir_cluster)
-        if entry_location is None:
-            if start_cluster > 0:
-                self._free_cluster_chain(start_cluster)
-                self._commit_fat()
-            raise OSError(f"No space in directory {parent_path}")
-
-        dir_cluster_num, entry_offset_in_cluster = entry_location
-        entry_disk_offset = self._get_offset_for_directory_entry(
-            dir_cluster_num, entry_offset_in_cluster
-        )
-        entry_bytes = self._create_directory_entry_bytes(
-            name=file_name,
-            is_dir=False,
-            starting_cluster=start_cluster,
-            size=len(data),
-            dt=datetime.datetime.now(),
-        )
-        # Roll back the allocation if the directory-entry write fails, so the
-        # clusters are not leaked as lost (audit fat12_fs.py:1117).
+        old_start = existing_entry.starting_cluster if existing_entry else 0
+        direct_replace = existing_entry is not None and not self._staged_image_write
+        original_fat = self.fat_cache.copy()
         try:
-            self._write_bytes(entry_disk_offset, entry_bytes)
+            # Only a private copy that the controller will discard on failure
+            # can safely reuse clusters while the old directory entry is live.
+            if self._staged_image_write and old_start >= 2:
+                self._free_cluster_chain(old_start)
+
+            free_bytes, _ = self.get_free_space()
+            if len(data) > free_bytes:
+                raise OSError("Not enough free space to write file")
+            count = (
+                len(data) + self.allocation_unit_size - 1
+            ) // self.allocation_unit_size
+            clusters = self._allocate_cluster_chain(count)
+            if clusters is None:
+                raise OSError("Not enough free space to write file")
+            if location is None:
+                location = self._find_free_directory_entry(parent_dir_cluster)
+                if location is None:
+                    if clusters:
+                        self._free_cluster_chain(clusters[0])
+                    raise OSError(f"No space in directory {parent_path}")
+
+            offset = self._get_offset_for_directory_entry(*location)
+            entry = self._create_directory_entry_bytes(
+                name=file_name,
+                is_dir=False,
+                starting_cluster=clusters[0] if clusters else 0,
+                size=len(data),
+                dt=datetime.datetime.now(),
+            )
+            if clusters:
+                self._write_cluster_chain_data(clusters, data)
+                if direct_replace:
+                    self.disk.flush()
+                    if self._read_cluster_chain_data(clusters)[: len(data)] != data:
+                        raise OSError(f"Replacement data verification failed: {path}")
+
+            if not direct_replace:
+                self._write_bytes(offset, entry)
         except Exception:
-            if start_cluster > 0:
-                self._free_cluster_chain(start_cluster)
-                self._commit_fat()
+            # None of the new allocation plan has reached the FAT copies.
+            self.fat_cache = original_fat
+            self.fat_dirty = False
+            self._cached_allocated_clusters = None
             raise
+
+        if direct_replace:
+            self._switch_file_chain(offset, entry, old_start)
 
         self._commit_fat()
         self.disk.flush()
+
+    def _switch_file_chain(self, offset: int, entry: bytes, old_start: int) -> None:
+        """Keep both chains allocated until the directory switch is confirmed.
+
+        If metadata I/O fails after publication starts, the on-disk state may
+        be uncertain. An orphan can be recovered, but freeing a chain still
+        referenced by the directory lets later writes destroy a live file.
+        """
+        if self.fat_dirty:
+            self._commit_fat()
+            self.disk.flush()
+            for index in range(self.boot_sector.num_fats):
+                start = self.fat_start_offset + index * self.fat_size_bytes
+                if self._read_bytes(start, self.fat_size_bytes) != self.fat_cache:
+                    raise OSError(
+                        f"Replacement FAT copy {index + 1} verification failed"
+                    )
+
+        self._write_bytes(offset, entry)
+        self.disk.flush()
+        if self._read_bytes(offset, len(entry)) != entry:
+            raise OSError("Replacement directory entry verification failed")
+        if old_start >= 2:
+            self._free_cluster_chain(old_start)
 
     def _prepare_allocation_mutation(self) -> None:
         """Require complete, exclusive ownership before changing allocation.
