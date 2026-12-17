@@ -8,6 +8,7 @@ from PyQt6.QtGui import (
     QBrush,
     QColor,
     QFont,
+    QFontMetricsF,
     QPainter,
     QPen,
     QPixmap,
@@ -32,9 +33,9 @@ RESIZE_DEBOUNCE_MS = 100
 LEGEND_X = 10
 LEGEND_Y = 10
 LEGEND_SQUARE_SIZE = 10
-LEGEND_VERTICAL_SPACING = 15
+LEGEND_COLUMN_GAP = 14
+LEGEND_ROW_GAP = 4
 LEGEND_TEXT_OFFSET = 5
-STATS_X = 10
 DISK_RADIUS_INNER_MULTIPLIER = 0.1
 DISK_RADIUS_OUTER_MULTIPLIER = 0.45
 INDEX_HOLE_RADIUS = 5
@@ -167,18 +168,19 @@ class DiskMapView:
             self.view.size(),
             free_space,
             total_space,
-            QFont(app_font),
+            QFont(self.view.font()),
             QColor(text_color),
         )
         if not selection_only or self._scene_key != scene_key:
             self.clear()
             layout_info = self._get_layout_info(controller.filesystem)
-            self._draw_legend(layout_info, app_font, text_color)
-            self._draw_stats(
-                current_head, free_space, total_space, app_font, text_color
+            # Match the dock controls and respect the system font size.
+            label_font = self.view.font()
+            top = self._draw_legend(layout_info, label_font, text_color)
+            bottom = self._draw_stats(
+                current_head, free_space, total_space, label_font, text_color
             )
-            self._draw_sectors(geometry, current_head, layout_info)
-            self._draw_logical_layout_note(app_font, text_color)
+            self._draw_sectors(geometry, current_head, layout_info, top, bottom)
             self._scene_key = scene_key
 
         name = (
@@ -309,93 +311,48 @@ class DiskMapView:
 
     def _draw_legend(
         self, layout_info: dict[str, Any], font: QFont, color: QColor
-    ) -> None:
-        """
-        Draws the color legend for the disk map.
-
-        Args:
-            layout_info: Dictionary containing legend information.
-            font: Font to use for legend text.
-            color: Color to use for legend text.
-        """
+    ) -> float:
+        """Wrap measured labels above the disk and return their lower edge."""
         legend_items = list(layout_info.get("legend", []))
-
+        metrics = QFontMetricsF(font)
+        row_height = max(LEGEND_SQUARE_SIZE, metrics.height())
+        x, y = LEGEND_X, LEGEND_Y
         if not legend_items:
             self._draw_message(
-                "Filesystem layout unknown",
-                font,
-                color,
-                pos=QPointF(LEGEND_X, LEGEND_Y),
+                "Filesystem layout unknown", font, color, pos=QPointF(x, y)
             )
-            return
+            return y + row_height
 
-        # Keep the selection swatch separate from filesystem type lookup.
-        # FAT1 and the selected file may share the same base color.
+        # Reserve the selection swatch even while hidden. Selecting a file
+        # must not change the disk size or shift existing labels.
         legend_items.append(("★ Selected File", SELECTED_FILE_COLOR))
         damage_color = layout_info.get("type_color_map", {}).get("damaged")
+        text_offset = LEGEND_SQUARE_SIZE + LEGEND_TEXT_OFFSET
         for i, (label, color_hex) in enumerate(legend_items):
-            rect_y = LEGEND_Y + i * LEGEND_VERTICAL_SPACING
-            rect_item = QGraphicsPolygonItem(
-                QPolygonF(
-                    [
-                        QPointF(LEGEND_X, rect_y),
-                        QPointF(LEGEND_X + LEGEND_SQUARE_SIZE, rect_y),
-                        QPointF(
-                            LEGEND_X + LEGEND_SQUARE_SIZE, rect_y + LEGEND_SQUARE_SIZE
-                        ),
-                        QPointF(LEGEND_X, rect_y + LEGEND_SQUARE_SIZE),
-                    ]
-                )
+            text_item = self.scene.addSimpleText(label, font)
+            text_item.setBrush(QBrush(color))
+            text_rect = text_item.boundingRect()
+            width = text_offset + text_rect.width()
+            if x > LEGEND_X and x + width > self.view.width() - LEGEND_X:
+                x = LEGEND_X
+                y += row_height + LEGEND_ROW_GAP
+            text_item.setPos(x + text_offset, y + (row_height - text_rect.height()) / 2)
+            rect_item = self.scene.addRect(
+                x,
+                y + (row_height - LEGEND_SQUARE_SIZE) / 2,
+                LEGEND_SQUARE_SIZE,
+                LEGEND_SQUARE_SIZE,
+                QPen(Qt.GlobalColor.black, 0.5),
             )
             if i == len(legend_items) - 1:
                 rect_item.setBrush(self._hatched_brush(SELECTED_FILE_COLOR))
+                self._selection_legend = (rect_item, text_item)
             elif color_hex == damage_color:
                 rect_item.setBrush(self._hatched_brush(color_hex, damaged=True))
             else:
                 rect_item.setBrush(QBrush(QColor(color_hex)))
-            rect_item.setPen(QPen(Qt.GlobalColor.black, 0.5))
-            self.scene.addItem(rect_item)
-
-            text_item = QGraphicsSimpleTextItem(label)
-            text_item.setFont(font)
-            text_item.setBrush(QBrush(color))
-            text_rect = text_item.boundingRect()
-            text_y_offset = (LEGEND_SQUARE_SIZE - text_rect.height()) / 2
-            text_item.setPos(
-                LEGEND_X + LEGEND_SQUARE_SIZE + LEGEND_TEXT_OFFSET,
-                rect_y + text_y_offset,
-            )
-            self.scene.addItem(text_item)
-            if i == len(legend_items) - 1:
-                self._selection_legend = (rect_item, text_item)
-
-    def _draw_logical_layout_note(self, font: QFont, color: QColor) -> None:
-        """
-        Draws a note explaining this is the logical disk layout.
-
-        Args:
-            font: Font to use for the note.
-            color: Color to use for the note.
-        """
-        note_x = self.view.width() - 10
-        note_y = self.view.height() - 15
-
-        note_text = "Logical order · Hover for physical IDs"
-        text_item = QGraphicsSimpleTextItem(note_text)
-
-        note_font = QFont(font)
-        note_font.setPointSize(max(8, font.pointSize() - 2))
-        note_font.setItalic(True)
-        text_item.setFont(note_font)
-
-        note_color = QColor(color)
-        note_color.setAlpha(180)
-        text_item.setBrush(QBrush(note_color))
-
-        text_rect = text_item.boundingRect()
-        text_item.setPos(note_x - text_rect.width(), note_y)
-
-        self.scene.addItem(text_item)
+            x += width + LEGEND_COLUMN_GAP
+        return y + row_height
 
     def _draw_message(
         self, message: str, font: QFont, color: QColor, pos: Optional[QPointF] = None
@@ -432,7 +389,12 @@ class DiskMapView:
         self._draw_message("No disk loaded or geometry unknown", font, color)
 
     def _draw_sectors(
-        self, geometry: Any, current_head: int, layout_info: dict[str, Any]
+        self,
+        geometry: Any,
+        current_head: int,
+        layout_info: dict[str, Any],
+        top: float,
+        bottom: float,
     ) -> None:
         """
         Draws the cylinders and sectors of the disk in logical order.
@@ -441,9 +403,10 @@ class DiskMapView:
             geometry: The physical format object.
             current_head: The current head being visualized.
             layout_info: Dictionary containing layout information.
+            top, bottom: Space between the legend and the footer.
         """
-        view_width, view_height = self.view.width(), self.view.height()
-        x0, y0 = view_width / 2, view_height / 2
+        view_width, view_height = self.view.width(), max(1, bottom - top)
+        x0, y0 = view_width / 2, top + view_height / 2
         r_min = min(view_width, view_height) * DISK_RADIUS_INNER_MULTIPLIER
         r_max = min(view_width, view_height) * DISK_RADIUS_OUTER_MULTIPLIER
         num_cylinders = max(1, geometry.cylinders)
@@ -595,26 +558,36 @@ class DiskMapView:
         total_space: int,
         font: QFont,
         color: QColor,
-    ) -> None:
-        """
-        Draws the disk space statistics text.
-
-        Args:
-            current_head: The current head number.
-            free_space: The amount of free space.
-            total_space: The total space.
-            font: Font to use for the statistics.
-            color: Color to use for the statistics.
-        """
-        stats_y = self.view.height() - 80
-        unit_name = "units"
-        stats_content = (
-            f"Head: {current_head}\n"
-            f"Total: {total_space} {unit_name}\n"
-            f"Free: {free_space} {unit_name}\n"
-            f"Used: {total_space - free_space} {unit_name}"
-        )
-        self._draw_message(stats_content, font, color, pos=QPointF(STATS_X, stats_y))
+    ) -> float:
+        """Fit the disk statistics and address hint below the sector plot."""
+        head = f"Head {current_head}"
+        lines = [head]
+        metrics = QFontMetricsF(font)
+        available = self.view.width() - 2 * LEGEND_X
+        if total_space:
+            used = total_space - free_space
+            stats = f"{used:,} of {total_space:,} units used · {free_space:,} free"
+            combined = f"{head} · {stats}"
+            if metrics.horizontalAdvance(combined) <= available:
+                lines = [combined]
+            else:
+                lines = [
+                    f"{head} · {total_space:,} units",
+                    f"{used:,} used · {free_space:,} free",
+                ]
+        hint = "Logical order · Hover for physical IDs"
+        if metrics.horizontalAdvance(hint) <= available:
+            lines.append(hint)
+        else:
+            lines.extend(["Logical order", "Hover for physical IDs"])
+        y = self.view.height() - 8
+        for line in reversed(lines):
+            item = self.scene.addSimpleText(line, font)
+            item.setBrush(QBrush(color))
+            bounds = item.boundingRect()
+            y -= bounds.height() + 2
+            item.setPos((self.view.width() - bounds.width()) / 2, y)
+        return y
 
     def _get_app_logger(self) -> Optional[logging.Logger]:
         """

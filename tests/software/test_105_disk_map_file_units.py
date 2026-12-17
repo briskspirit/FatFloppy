@@ -1,6 +1,7 @@
 """F46: selected-file colors and tooltips use filesystem allocation identities."""
 
 import os
+from itertools import combinations
 from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -8,7 +9,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PyQt6 import QtCore
 from PyQt6.QtCore import QItemSelectionModel
-from PyQt6.QtWidgets import QApplication, QMessageBox, QWidget
+from PyQt6.QtWidgets import QApplication, QGraphicsSimpleTextItem, QMessageBox, QWidget
 
 from fatfloppy.core.controller import DiskController
 from fatfloppy.core.physical_format import PhysicalFormat, TrackFormat
@@ -402,3 +403,50 @@ def test_damage_and_selection_hatches_survive_highlight_changes(app):
     assert items[1].brush().color().name() == "#cc4444"
     assert "Selected File" not in items[1].toolTip()
     assert len(layout["legend"]) == 2
+
+
+@pytest.mark.parametrize("compact", [False, True])
+def test_legend_and_stats_stay_clear_of_disk(window, app, tmp_path, compact):
+    controller = DiskController()
+    window.controller = controller
+    assert controller.format_disk_media(
+        "ibm_3.5_1.44m", file_path=str(tmp_path / "layout.img")
+    )
+    assert controller.write_file("/NOTE.TXT", b"text")
+    window.refresh_filesystem_ui()
+    window.resize(1024, 720)
+    if compact:
+        # Minimum dock width and a larger system font exercise footer wrapping.
+        window.disk_map_dock.setFixedWidth(260)
+        font = window.disk_map.view.font()
+        font.setPointSize(14)
+        window.disk_map.view.setFont(font)
+    window.show()
+    app.processEvents()
+    window.file_list.setCurrentItem(
+        window.file_list.topLevelItem(0),
+        0,
+        QItemSelectionModel.SelectionFlag.ClearAndSelect,
+    )
+    window.draw_disk_map()
+    view = window.disk_map
+    sectors = [
+        item.sceneBoundingRect()
+        for item in view.scene.items()
+        if item.toolTip().startswith("LBA:")
+    ]
+    top = min(rect.top() for rect in sectors)
+    bottom = max(rect.bottom() for rect in sectors)
+    assert bottom - top > 0.6 * min(view.view.width(), view.view.height())
+    labels = {
+        item.text(): item.sceneBoundingRect()
+        for item in view.scene.items()
+        if isinstance(item, QGraphicsSimpleTextItem) and item.isVisible()
+    }
+    assert labels["★ Selected File"].bottom() < top
+    assert any("units" in text and rect.top() > bottom for text, rect in labels.items())
+    assert any("Hover" in text and rect.top() > bottom for text, rect in labels.items())
+    for rect in labels.values():
+        assert view.view.sceneRect().contains(rect)
+        assert rect.bottom() < top or rect.top() > bottom
+    assert all(not a.intersects(b) for a, b in combinations(labels.values(), 2))
