@@ -49,6 +49,7 @@ from ..core.drivers import GREASEWEAZLE_AVAILABLE
 from ..core.utils.logging_config import get_logger
 from .disk_map import DiskMapView
 from .file_browser import DragDropTreeWidget
+from .hex_viewer import HexViewer
 from .managers import DiskManager, EditorManager, FileManager, SettingsManager
 from .managers.file_manager import _node_source_path
 from .models import FileSystemNode
@@ -61,7 +62,6 @@ TREE_DOCK_MIN_WIDTH = 320
 TREE_DOCK_MAX_WIDTH = 400
 FILE_LIST_MIN_WIDTH = 400
 DISK_MAP_MIN_WIDTH = 300
-TAB_STOP_SPACES = 8
 
 
 def _get_platform_font_size() -> int:
@@ -171,7 +171,7 @@ class FileBrowserApp(QMainWindow):
         self.save_button: QPushButton
         self.discard_button: QPushButton
         self.hex_viewer_dock: QDockWidget
-        self.hex_viewer: QPlainTextEdit
+        self.hex_viewer: HexViewer
         self.recent_files_menu: QMenu
         self.restore_layout_action: QAction
 
@@ -833,14 +833,7 @@ class FileBrowserApp(QMainWindow):
         hex_viewer_layout.setContentsMargins(2, 2, 2, 2)
         hex_viewer_layout.setSpacing(4)
 
-        self.hex_viewer = QPlainTextEdit()
-        self.hex_viewer.setReadOnly(True)
-        self.hex_viewer.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
-
-        font_metrics = self.hex_viewer.fontMetrics()
-        self.hex_viewer.setTabStopDistance(
-            font_metrics.horizontalAdvance(" ") * TAB_STOP_SPACES
-        )
+        self.hex_viewer = HexViewer(self.hex_viewer_dock)
 
         hex_viewer_layout.addWidget(self.hex_viewer)
         hex_viewer_widget.setLayout(hex_viewer_layout)
@@ -1505,11 +1498,6 @@ class FileBrowserApp(QMainWindow):
         self.toolbar.setFont(self.app_font)
         self.menuBar().setFont(self.app_font)
         self.statusBar().setFont(self.app_font)
-
-        font_metrics = self.hex_viewer.fontMetrics()
-        self.hex_viewer.setTabStopDistance(
-            font_metrics.horizontalAdvance(" ") * TAB_STOP_SPACES
-        )
 
         self.logger.info(
             f"Final font in use: {self.app_font.family()}, "

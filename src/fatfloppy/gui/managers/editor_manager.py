@@ -9,6 +9,7 @@ from typing import Optional
 from PyQt6.QtCore import QObject, pyqtSignal
 from PyQt6.QtWidgets import QMainWindow, QMessageBox
 
+from ..hex_viewer import HexViewer, format_hex_dump
 from .file_manager import _node_source_path, _source_display_name
 
 
@@ -428,37 +429,13 @@ class EditorManager(QObject):
             raise_dock: Whether to raise the hex viewer dock after loading.
         """
         try:
-            hex_lines = []
-            bytes_per_line = 16
-
-            for offset in range(0, len(content_bytes), bytes_per_line):
-                chunk = content_bytes[offset : offset + bytes_per_line]
-
-                offset_str = f"{offset:08X}"
-
-                hex_parts = []
-                for i in range(bytes_per_line):
-                    if i < len(chunk):
-                        hex_parts.append(f"{chunk[i]:02X}")
-                    else:
-                        hex_parts.append("  ")
-
-                hex_str = " ".join(hex_parts[:8]) + "  " + " ".join(hex_parts[8:])
-
-                ascii_chars = []
-                for i in range(bytes_per_line):
-                    if i < len(chunk):
-                        b = chunk[i]
-                        ascii_chars.append(chr(b) if 32 <= b < 127 else ".")
-                    else:
-                        ascii_chars.append(" ")
-                ascii_str = "".join(ascii_chars)
-
-                hex_lines.append(f"{offset_str}  {hex_str}  {ascii_str}")
-
-            hex_content = "\n".join(hex_lines)
-
-            self.parent.hex_viewer.setPlainText(hex_content)
+            viewer = self.parent.hex_viewer
+            if isinstance(viewer, HexViewer):
+                viewer.set_bytes(content_bytes)
+            else:
+                # Editors embedded with a plain Qt text widget still get
+                # precisely the same hexadecimal representation.
+                viewer.setPlainText(format_hex_dump(content_bytes))
             self.current_hex_file_path = file_path
             self.parent.hex_viewer_dock.setWindowTitle(
                 f"Hex Viewer - {filename} ({len(content_bytes)} bytes)"
