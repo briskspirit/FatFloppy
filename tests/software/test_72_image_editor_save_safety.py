@@ -155,7 +155,7 @@ def test_successful_image_save_adopts_connected_state_and_preserves_metadata(
 
 
 @pytest.mark.parametrize(
-    "failure", ["false", "unexpected", "publish", "permissions", "third_flush"]
+    "failure", ["false", "unexpected", "publish", "permissions", "final_flush"]
 )
 def test_failed_fat_save_preserves_preexisting_pending_state(tmp_path, failure):
     controller, path = _create(tmp_path)
@@ -199,14 +199,15 @@ def test_failed_fat_save_preserves_preexisting_pending_state(tmp_path, failure):
             atomic = module.atomic_write
             flushes = 0
 
-            def fail_third(target, data):
+            def fail_final(target, data):
                 nonlocal flushes
                 flushes += 1
-                if flushes == 3:
+                # Staged FAT replacement now commits data and FAT together.
+                if flushes == 2:
                     raise OSError("injected final FAT flush failure")
                 atomic(target, data)
 
-            context = patch.object(module, "atomic_write", side_effect=fail_third)
+            context = patch.object(module, "atomic_write", side_effect=fail_final)
 
         with context:
             if failure == "false":

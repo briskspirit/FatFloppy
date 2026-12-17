@@ -862,7 +862,7 @@ class DiskController:
                     if operation(filesystem) is False:
                         return False
                 finally:
-                    del filesystem._staged_image_write
+                    filesystem._staged_image_write = False
                 driver.flush()
                 if driver.dirty or not staged.is_file():
                     raise OSError("Image mutation was not flushed")
