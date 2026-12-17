@@ -553,8 +553,8 @@ class H17ImageDriver(DiskIODriver):
         hdos_volume = 1
         label = None
 
-        if profile and hasattr(profile, "filesystem_type"):
-            scheme = "cpm" if profile.filesystem_type == "CPM" else "hdos"
+        if profile:
+            scheme = "cpm" if profile.get_filesystem_type() == "CPM" else "hdos"
 
             if profile.filesystem_config and hasattr(
                 profile.filesystem_config, "volume_number"
