@@ -54,14 +54,16 @@ def test_inferred_layout_matches_bootstrap_data_offset(
 @pytest.mark.parametrize(
     "filename,driver",
     [
-        ("msdos125_compaq_320k.img", "IMD"),
-        ("msdos200_scp_8inch.imd", "IMG"),
+        ("nobpb_fat12/msdos125_compaq_320k.img", "IMD"),
+        ("nobpb_fat12/msdos200_scp_8inch.imd", "IMG"),
+        ("dos86/86dos_110_scp.imd", "IMG"),
+        ("dos86/86dos_114_scp.imd", "IMG"),
     ],
 )
 def test_converted_image_keeps_every_file_before_and_after_an_add(
     tmp_path, filename, driver
 ):
-    source = RES / "nobpb_fat12" / filename
+    source = RES / filename
     target = tmp_path / ("converted." + driver.lower())
 
     def snapshot(controller, path="/"):
@@ -78,8 +80,13 @@ def test_converted_image_keeps_every_file_before_and_after_an_add(
     try:
         assert controller.open_disk(str(source))
         expected = snapshot(controller)
-        executables = [data for name, data in expected.items() if name.endswith(".EXE")]
-        assert executables and all(data.startswith(b"MZ") for data in executables)
+        if "86dos" in filename:
+            assert b"COMMAND v. 1.10" in expected["/COMMAND.COM"]
+        else:
+            executables = [
+                data for name, data in expected.items() if name.endswith(".EXE")
+            ]
+            assert executables and all(data.startswith(b"MZ") for data in executables)
         assert controller.export_disk(str(target), driver)
         controller.close_disk()
 

@@ -354,6 +354,29 @@ class IMGFormatDetector(FormatDetector):
                         )
                         continue
 
+                    # Early FAT12 disks can share a geometry while reserving
+                    # different numbers of boot sectors. Supplying a static BPB
+                    # disables the structural probe for those layouts.
+                    if fs_type == FILESYSTEM_TYPE_FAT12 and image_size == expected_size:
+                        inferred = fs_class(self.disk)
+                        score = inferred.get_validity_score()
+                        config = inferred.get_specific_config()
+                        if (
+                            score >= inferred.validity_threshold
+                            and getattr(config, "oem_id", None) == "FATFLNBP"
+                        ):
+                            if score > best_score:
+                                best_score = score
+                                name = (
+                                    profile.name
+                                    if inferred.configs_match(
+                                        config, profile.filesystem_config
+                                    )
+                                    else None
+                                )
+                                best_match = (name, config, temp_format)
+                            continue
+
                     if profile.filesystem_config:
                         try:
                             fs = fs_class(self.disk, config=profile.filesystem_config)
