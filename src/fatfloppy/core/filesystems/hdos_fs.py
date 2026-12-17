@@ -1029,11 +1029,20 @@ class HDOSFilesystem(Filesystem):
             IOError: If the filesystem is not valid.
             NotImplementedError: If path is not root directory.
         """
+        return self._list_directory(path, require_complete=False)
+
+    def list_directory_strict(self, path: str) -> list[FileInfo]:
+        """A recovered directory prefix cannot establish that a name is free."""
+        return self._list_directory(path, require_complete=True)
+
+    def _list_directory(self, path: str, *, require_complete: bool) -> list[FileInfo]:
         if self.get_validity_score() < self.validity_threshold:
             raise OSError("Filesystem is not valid or not recognized as HDOS.")
         if path != "/":
             raise NotImplementedError("HDOS does not support subdirectories.")
         self._initialize()
+        if require_complete:
+            self._dir_entries = self._read_directory_chain(require_complete=True)
         return [
             FileInfo(
                 name=e.get_filename(),
@@ -1922,7 +1931,7 @@ class HDOSFilesystem(Filesystem):
             # image so entries are not duplicated (audit hdos_fs.py:1605).
             if current_block_lba in visited:
                 if require_complete:
-                    raise OSError("Cannot modify a cyclic HDOS directory.")
+                    raise OSError("Cyclic HDOS directory chain.")
                 self.logger.warning(
                     f"Cyclic directory next-block pointer at LBA "
                     f"{current_block_lba}; stopping."
@@ -1947,7 +1956,7 @@ class HDOSFilesystem(Filesystem):
                 dir_data = sector1 + sector2
             except (OSError, ValueError) as e:
                 if require_complete:
-                    raise OSError("Cannot modify an incomplete HDOS directory.") from e
+                    raise OSError("Incomplete HDOS directory.") from e
                 self.logger.error(
                     f"Could not read full 512-byte directory block at LBA "
                     f"{current_block_lba}: {e}"
@@ -1970,7 +1979,7 @@ class HDOSFilesystem(Filesystem):
                 if entry:
                     entries.append(entry)
                 elif require_complete:
-                    raise OSError("Cannot modify an unreadable HDOS directory entry.")
+                    raise OSError("Unreadable HDOS directory entry.")
 
             if end_of_dir_found:
                 break
@@ -1980,7 +1989,7 @@ class HDOSFilesystem(Filesystem):
             )[0]
         else:
             if require_complete and current_block_lba:
-                raise OSError("Cannot modify an incomplete HDOS directory chain.")
+                raise OSError("Incomplete HDOS directory chain.")
 
         return entries
 

@@ -151,7 +151,7 @@ class Filesystem(ABC):
         key = name.upper().rstrip(".")
         if any(
             entry.name.upper().rstrip(".") == key
-            for entry in self.list_directory(parent)
+            for entry in self.list_directory_strict(parent)
         ):
             raise FileExistsError(f"{name} already exists in {parent}")
         return parent.rstrip("/") + "/" + name

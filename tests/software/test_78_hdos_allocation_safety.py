@@ -177,3 +177,42 @@ def test_overlapping_metadata_sectors_refuse_even_an_empty_write(
     fs.disk.flush()
     assert image.read_bytes() == before
     controller.close_disk()
+
+
+def test_partial_listing_cannot_hide_an_import_conflict(tmp_path, monkeypatch):
+    controller, image = _image(tmp_path, None)
+    try:
+        fs = controller.filesystem
+        before = image.read_bytes()
+        fs.list_directory("/")
+        fs._init_completed = False
+        original = fs._read_lba
+
+        def read(lba):
+            if lba == fs.label.dir_start_block:
+                raise OSError("temporary directory failure")
+            return original(lba)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(fs, "_read_lba", read)
+            assert controller.list_directory() == []
+            with pytest.raises(OSError, match="directory"):
+                controller.list_directory_strict()
+            with pytest.raises(OSError, match="directory"):
+                fs.resolve_import_path("/", "SECOND.BIN")
+
+        # The recovery cache is still empty after the read fault clears.
+        # A create-only import must check the disk again before replacement.
+        assert controller.list_directory() == []
+        with pytest.raises(FileExistsError, match="second.bin"):
+            controller.import_file("/", "second.bin", b"replacement")
+        assert image.read_bytes() == before
+        assert [entry["name"] for entry in controller.list_directory_strict()] == [
+            "FIRST.BIN",
+            "SECOND.BIN",
+        ]
+        assert controller.import_file("/", "NEW.BIN", b"new")
+        assert controller.read_file("/SECOND.BIN") == b"B" * 512
+        assert controller.read_file("/NEW.BIN").startswith(b"new")
+    finally:
+        controller.close_disk()
