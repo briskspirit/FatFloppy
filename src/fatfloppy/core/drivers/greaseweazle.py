@@ -22,6 +22,7 @@ except ImportError:
     codec = None
 
 
+MAX_DETECTION_TRACK_READS = 16
 DEFAULT_REVS = 3
 DEFAULT_RETRIES = 2
 DEFAULT_SEEK_RETRIES = 0
@@ -208,9 +209,9 @@ class GreaseweazleDriver(DiskIODriver):
         self.drive_obj: Optional[Any] = None
         self.fmt_cls: Optional[codec.DiskDef] = None
         self.drive_ticks_per_rev: Optional[float] = None
-        self.last_successful_format: Optional[tuple[str, Optional[int]]] = None
         self.using_custom_diskdef: bool = False
         self.scan_track_object: Optional[Any] = None
+        self._probe_cache: Optional[dict[tuple, dict[int, bytes]]] = None
 
     def close(self) -> None:
         """Closes the USB connection to the Greaseweazle device."""
@@ -637,7 +638,6 @@ class GreaseweazleDriver(DiskIODriver):
 
         self.fmt_cls = None
         self.using_custom_diskdef = False
-        self.last_successful_format = None
 
         # Decoded sector data and pending writes were interpreted under the
         # previous geometry; discard them so they are not served or flushed
@@ -824,44 +824,61 @@ class GreaseweazleDriver(DiskIODriver):
             self.using_custom_diskdef = False
             self.logger.error("Failed to set custom diskdef")
 
-    def _get_formats_to_try(self) -> list[tuple[str, Optional[int]]]:
-        """
-        Determines the sequence of formats to attempt when reading a track.
-
-        Returns:
-            A list of format tuples (format_name, rate) to try.
-        """
-        formats = []
-        if self.fmt_cls and self.using_custom_diskdef:
-            formats.append((FORMAT_CUSTOM, None))
-        if self.last_successful_format:
-            formats.append(self.last_successful_format)
-        if not self.fmt_cls or not self.using_custom_diskdef:
-            formats.append((FORMAT_IBM_SCAN, None))
-        if not self.last_successful_format and self.physical_format:
-            formats.append((FORMAT_IBM_MFM, DEFAULT_RATE_MFM))
-        self.logger.debug(f"Formats to try: {formats}")
-        return formats
+    @contextlib.contextmanager
+    def probing(self):
+        """Bound physical reads across all candidates in one detection pass."""
+        self._probe_cache = {}
+        try:
+            yield
+        finally:
+            # Normal reads and verification must be able to retry failures.
+            self._probe_cache = None
 
     def _read_track(self, cylinder: int, head: int) -> bool:
-        """
-        Reads a full track from the disk, trying multiple formats if necessary.
-
-        Args:
-            cylinder: The cylinder number.
-            head: The head number.
-
-        Returns:
-            True if the track was read successfully, False otherwise.
-        """
+        """Read a track using the configured codec, or scan an unknown disk."""
         self.logger.debug(f"Attempting to read track C:{cylinder} H:{head}")
         self.initialize()
-        self.track_data[(cylinder, head)] = {}
-        for fmt in self._get_formats_to_try():
-            if self._read_track_with_format(cylinder, head, fmt):
-                return True
-        self.logger.warning(f"No suitable format found for track C:{cylinder} H:{head}")
-        return False
+        track_id = (cylinder, head)
+        self.track_data[track_id] = {}
+        self.scan_track_object = None
+        if self.fmt_cls and self.using_custom_diskdef:
+            fmt = (FORMAT_CUSTOM, None)
+        else:
+            fmt = (FORMAT_IBM_SCAN, None)
+
+        cache = self._probe_cache
+        if cache is not None:
+            # Different filesystem candidates often use the same physical
+            # track. Cache even incomplete and empty results during probing.
+            key = (track_id, fmt)
+            if fmt[0] == FORMAT_CUSTOM:
+                tf = self.physical_format.get_track_format(cylinder, head)
+                key += (
+                    self.physical_format.rpm,
+                    tf.encoding,
+                    tf.rate,
+                    tf.id_start,
+                    tf.bytes_per_sector,
+                    tf.sectors_per_track,
+                    tf.interleave,
+                    tf.iam_present,
+                    tf.gap1_bytes,
+                    tf.gap2_bytes,
+                    tf.gap3_bytes,
+                    tf.cskew,
+                    tf.hskew,
+                )
+            if key in cache:
+                self.track_data[track_id] = cache[key]
+                return bool(cache[key])
+            if len(cache) >= MAX_DETECTION_TRACK_READS:
+                raise OSError("Physical track read limit reached during detection")
+            cache[key] = {}
+
+        result = self._read_track_with_format(cylinder, head, fmt)
+        if cache is not None and result:
+            cache[key] = result
+        return bool(result)
 
     def _read_track_with_format(
         self, cylinder: int, head: int, format_tuple: tuple[str, Optional[int]]
@@ -951,8 +968,6 @@ class GreaseweazleDriver(DiskIODriver):
                         if format_tuple[0] == FORMAT_IBM_SCAN:
                             self._update_physical_format(dat, len(sector_data))
                             self._create_and_set_custom_diskdef()
-                        if format_tuple[0] != FORMAT_CUSTOM:
-                            self.last_successful_format = format_tuple
                         success = True
             except Exception as e:
                 self.logger.warning(f"Track read error with format {format_tuple}: {e}")

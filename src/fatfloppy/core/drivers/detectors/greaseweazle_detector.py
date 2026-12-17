@@ -95,6 +95,10 @@ class GreaseweazleFormatDetector(FormatDetector):
         Returns:
             Tuple of (format_name, filesystem_config, physical_format).
         """
+        with self.driver.probing():
+            return self._detect()
+
+    def _detect(self) -> tuple[Optional[str], Optional[Any], Optional[PhysicalFormat]]:
         default_geom = self._get_default_geometry()
         temp_profile = FormatProfile(
             "temp", "Temporary", default_geom, filesystem_config=None
