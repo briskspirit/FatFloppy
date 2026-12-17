@@ -126,6 +126,7 @@ class TD0TrackInfo:
 class TD0ImageDriver(DiskIODriver):
     """Read-only disk I/O driver for the Teledisk TD0 container format."""
 
+    read_only: ClassVar[bool] = True
     driver_type: ClassVar[str] = "TD0"
     driver_file_extensions: ClassVar[list[str]] = [".td0"]
     driver_category: ClassVar[str] = "metadata_based"

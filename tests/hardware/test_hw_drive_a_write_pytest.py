@@ -84,6 +84,7 @@ def prepared_controller(
     success = controller.open_disk(
         source=gw_device,
         disk_type="physical",
+        allow_physical_writes=True,
         drive_letter=TARGET_DRIVE,
         drive_size=TARGET_DRIVE_SIZE,
         format_info=format_info_to_pass,

@@ -105,6 +105,7 @@ class AttachResult:
 class ApolloWbakFilesystem(Filesystem):
     """Read-only filesystem over an Apollo wbak backup catalog."""
 
+    read_only: ClassVar[bool] = True
     filesystem_type: ClassVar[str] = "APOLLO_WBAK"
     filesystem_aliases: ClassVar[list[str]] = ["APOLLO", "WBAK"]
     validity_threshold: ClassVar[int] = 40

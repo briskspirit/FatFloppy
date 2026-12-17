@@ -108,6 +108,7 @@ class AegisConfig:
 class ApolloAegisFilesystem(Filesystem):
     """Read-only filesystem over an Apollo AEGIS native volume catalog."""
 
+    read_only: ClassVar[bool] = True
     filesystem_type: ClassVar[str] = "APOLLO_AEGIS"
     filesystem_aliases: ClassVar[list[str]] = ["AEGIS"]
     validity_threshold: ClassVar[int] = 40

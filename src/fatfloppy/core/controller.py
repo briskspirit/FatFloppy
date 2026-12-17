@@ -46,6 +46,27 @@ class DiskController:
         self._cached_format_name: Optional[str] = None
         self._drive_size_hint: str = "3.5"
 
+    @property
+    def write_block_reason(self) -> Optional[str]:
+        """Explain the current mount's mutation policy to both UI and API callers."""
+        if not self.driver or not self.filesystem:
+            return "No writable filesystem mounted"
+        if getattr(self.driver, "read_only", False) is True:
+            if self.driver.driver_category == "physical":
+                return "Physical drive opened read-only"
+            return f"{self.driver.driver_type} image is read-only"
+        reason = getattr(self.driver, "write_block_reason", None)
+        if isinstance(reason, str) and reason:
+            return reason
+        if getattr(self.filesystem, "read_only", False) is True:
+            return f"{self.filesystem.filesystem_type} volume is read-only"
+        return None
+
+    def _require_writable(self) -> None:
+        reason = self.write_block_reason
+        if reason:
+            raise PermissionError(reason)
+
     def close_disk(self) -> None:
         """
         Closes the currently open disk, flushing any pending changes and
@@ -175,6 +196,7 @@ class DiskController:
         if not self.filesystem:
             self.logger.error("create_directory called but no filesystem is active.")
             return False
+        self._require_writable()
         try:
             self.filesystem.create_directory(path)
             self.logger.debug(f"Created directory {path}")
@@ -207,6 +229,7 @@ class DiskController:
         if not self.filesystem:
             self.logger.error("delete_item called but no filesystem is active.")
             return False
+        self._require_writable()
         try:
             self.filesystem.delete(path)
             self.logger.debug(f"Deleted item {path}")
@@ -241,6 +264,7 @@ class DiskController:
                 "delete_item_recursive called but no filesystem is active."
             )
             return False
+        self._require_writable()
         try:
             success = self.filesystem.delete_recursive(path)
             if success:
@@ -602,6 +626,8 @@ class DiskController:
         drive_letter: str = "A",
         drive_size: str = "3.5",
         format_info: Optional[dict[str, Any]] = None,
+        *,
+        allow_physical_writes: bool = False,
     ) -> bool:
         """
         Opens a disk source and prepares it for use.
@@ -613,6 +639,7 @@ class DiskController:
             drive_letter: Drive letter for physical drives.
             drive_size: Physical drive size hint (3.5 or 5.25).
             format_info: Optional format parameters to apply.
+            allow_physical_writes: Explicit opt-in for this physical session only.
 
         Returns:
             True if disk opened successfully, False otherwise.
@@ -627,6 +654,9 @@ class DiskController:
                 drive_letter=drive_letter,
                 drive_size=drive_size,
             )
+
+            if self.driver.driver_category == "physical":
+                self.driver.read_only = not allow_physical_writes
 
             is_valid, error = self.driver.validate_for_opening(
                 source, drive_letter=drive_letter, drive_size=drive_size
@@ -795,6 +825,7 @@ class DiskController:
         if not self.filesystem:
             self.logger.error("write_file called but no filesystem is active.")
             return False
+        self._require_writable()
         try:
             self.filesystem.write_file(path, data)
             self.logger.debug(f"Wrote file {path} with size {len(data)} bytes")
@@ -828,6 +859,7 @@ class DiskController:
         original_path = getattr(self.driver, "file_path", None)
         if not original_path:
             raise ValueError("The image driver has no destination path")
+        self._require_writable()
         path = self.filesystem.resolve_save_path(path)
         # Follow a selected symlink without replacing the link itself; retain
         # the original spelling in the adopted driver and the window title.
@@ -1364,6 +1396,9 @@ class DiskController:
         Returns:
             True if formatting succeeded, False otherwise.
         """
+        if getattr(self.driver, "read_only", False) is True:
+            self.logger.error("Cannot format read-only media")
+            return False
         if not self.driver.supports_in_place_formatting:
             self.logger.error(
                 f"{self.driver.__class__.__name__} does not support "

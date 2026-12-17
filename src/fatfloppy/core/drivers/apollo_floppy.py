@@ -53,6 +53,7 @@ class ApolloFloppyDriver(DiskIODriver):
     real disk5 reads ``\\x00\\x00APOLLOFLPB.SR9``).
     """
 
+    read_only: ClassVar[bool] = True
     driver_type: ClassVar[str] = "APOLLO"
     driver_file_extensions: ClassVar[list[str]] = [".img", ".afd"]
     driver_category: ClassVar[str] = "metadata_based"

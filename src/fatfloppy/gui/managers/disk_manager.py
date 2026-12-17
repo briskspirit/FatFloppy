@@ -257,6 +257,7 @@ class DiskManager(QObject):
                 return
 
             drive_letter, drive_size, format_info = dialog.get_selection()
+            allow_writes = dialog.allow_writes.isChecked()
             self.logger.info(
                 f"Opening physical floppy: Drive {drive_letter}, "
                 f"Size {drive_size}, Format {format_info}"
@@ -278,6 +279,7 @@ class DiskManager(QObject):
                     "physical",
                     drive_letter=drive_letter,
                     drive_size=drive_size,
+                    allow_physical_writes=allow_writes,
                     format_info=format_info,
                 )
 

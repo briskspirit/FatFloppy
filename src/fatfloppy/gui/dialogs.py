@@ -15,7 +15,6 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
-    QRadioButton,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -296,23 +295,11 @@ class DriveSelectionDialog(QDialog):
         drive_layout = QHBoxLayout()
         drive_layout.addWidget(QLabel("Drive:"))
         self.drive_combo = QComboBox()
-        self._update_drive_options(True)
+        for letter in ("A", "B"):
+            self.drive_combo.addItem(letter, letter)
         drive_layout.addWidget(self.drive_combo)
         drive_layout.addStretch()
         layout.addLayout(drive_layout)
-
-    def _create_drive_type_group(self, layout: QVBoxLayout) -> None:
-        """Creates the group for selecting the drive interface type."""
-        drive_type_group = QGroupBox("Drive Interface Type")
-        drive_type_layout = QHBoxLayout()
-        self.ibm_radio = QRadioButton("IBM PC (A/B)")
-        self.ibm_radio.setChecked(True)
-        self.ibm_radio.toggled.connect(self._update_drive_options)
-        self.shugart_radio = QRadioButton("Shugart (0-3)")
-        drive_type_layout.addWidget(self.ibm_radio)
-        drive_type_layout.addWidget(self.shugart_radio)
-        drive_type_group.setLayout(drive_type_layout)
-        layout.addWidget(drive_type_group)
 
     def _create_format_widgets(self, layout: QVBoxLayout) -> None:
         """Creates widgets for format selection."""
@@ -342,8 +329,14 @@ class DriveSelectionDialog(QDialog):
         """Initializes and lays out the UI components."""
         main_layout = QVBoxLayout()
 
-        self._create_drive_type_group(main_layout)
         self._create_drive_selection_widgets(main_layout)
+        self.allow_writes = QCheckBox("Enable experimental writes for this session")
+        main_layout.addWidget(self.allow_writes)
+        warning = QLabel(
+            "Use expendable disks only. A failed physical write can permanently damage data."
+        )
+        warning.setWordWrap(True)
+        main_layout.addWidget(warning)
         self._create_size_widgets(main_layout)
         self._create_format_widgets(main_layout)
 
@@ -407,21 +400,6 @@ class DriveSelectionDialog(QDialog):
                 _populate_params_from_profile(profile, self.format_widgets)
             except Exception as e:
                 logger.error(f"Error loading format definition for '{format_key}': {e}")
-
-    def _update_drive_options(self, _checked: Optional[bool] = None) -> None:
-        """
-        Updates the available drive options based on the selected interface type.
-
-        Args:
-            _checked: Unused parameter from signal.
-        """
-        self.drive_combo.clear()
-        if self.ibm_radio.isChecked():
-            self.drive_combo.addItem("A", "A")
-            self.drive_combo.addItem("B", "B")
-        else:
-            for i in range(4):
-                self.drive_combo.addItem(str(i), str(i))
 
     def _update_format_list(self) -> None:
         """

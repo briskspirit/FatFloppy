@@ -249,7 +249,12 @@ def open_disk_for_rw_tests(
     ):
         mock_with_drive_selected.side_effect = lambda func, *_args, **_kwargs: func()
         success = controller.open_disk(
-            None, "physical", "A", "3.5", format_info=format_info_dict
+            None,
+            "physical",
+            "A",
+            "3.5",
+            format_info=format_info_dict,
+            allow_physical_writes=True,
         )
 
     assert success is True
@@ -378,6 +383,15 @@ def test_open_physical_with_explicit_format(
     assert success
     assert controller.filesystem is not None
     assert isinstance(controller.filesystem, FATFilesystem)
+    assert controller.driver.read_only is True
+    assert controller.write_block_reason == "Physical drive opened read-only"
+    with pytest.raises(PermissionError, match="read-only"):
+        controller.write_file("/TEST", b"x")
+    with pytest.raises(PermissionError, match="read-only"):
+        controller.create_directory("/TEST")
+    with pytest.raises(PermissionError, match="read-only"):
+        controller.delete_item_recursive("/TEST")
+    assert not controller.format_disk_media(FMT_144.name)
     assert controller.disk.physical_format is not None
     geom = controller.disk.physical_format
     assert geom.get_sectors_per_track(
