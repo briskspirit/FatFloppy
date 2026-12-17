@@ -66,6 +66,11 @@ class DiskController:
         reason = getattr(self.driver, "write_block_reason", None)
         if isinstance(reason, str) and reason:
             return reason
+        if (
+            len(getattr(self.filesystem, "inferred_layouts", ())) > 1
+            or len(getattr(self.driver, "layout_candidates", ())) > 1
+        ):
+            return "Ambiguous CP/M layout. Choose a profile before editing."
         if getattr(self.filesystem, "read_only", False) is True:
             return f"{self.filesystem.filesystem_type} volume is read-only"
         return None
@@ -973,6 +978,7 @@ class DiskController:
         elif "format_name" in format_info:
             profile = self.get_format_by_name(format_info["format_name"])
             if profile:
+                self._cached_format_name = profile.name
                 physical_format = profile.physical_format
                 filesystem_config = profile.filesystem_config
                 self.logger.debug(

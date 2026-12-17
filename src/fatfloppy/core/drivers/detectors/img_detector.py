@@ -345,6 +345,8 @@ class IMGFormatDetector(FormatDetector):
 
         best_score = 0
         best_match = None
+        cpm_layouts = {}
+        best_unknown = 0
 
         for geometry_key, profiles in geometry_groups.items():
             cyls, heads, spt, bps, encoding, rate = geometry_key
@@ -418,7 +420,31 @@ class IMGFormatDetector(FormatDetector):
                         # the global floor alone is not sufficient.
                         continue
 
-                    if score > best_score:
+                    if fs_type == "CPM":
+                        if image_size != expected_size:
+                            continue
+                        # Descriptions, aliases and rotation rates can differ
+                        # without changing how logical addresses map to bytes.
+                        mapping = tuple(
+                            (
+                                track.track_start,
+                                track.track_end,
+                                track.head_start,
+                                track.head_end,
+                                track.bytes_per_sector,
+                                tuple(
+                                    n - track.id_start
+                                    for n in track.sector_translation_table
+                                ),
+                            )
+                            for track in temp_format.track_formats
+                        )
+                        key = (mapping, repr(profile.filesystem_config))
+                        cpm_layouts.setdefault(key, profile.name)
+
+                    unknown = getattr(fs, "unrecognized_slots", 0)
+                    if (score, -unknown) > (best_score, -best_unknown):
+                        best_unknown = unknown
                         best_score = score
                         best_match = (
                             profile.name,
@@ -435,6 +461,8 @@ class IMGFormatDetector(FormatDetector):
         # best_score already cleared it); kept as the detector-level floor for
         # hypothetical low-threshold plugins.
         if best_score >= MINIMUM_VALIDITY_SCORE:
+            if best_match[0] in cpm_layouts.values() and len(cpm_layouts) > 1:
+                self.driver.layout_candidates = tuple(cpm_layouts.values())
             logger.info(f"Best match: {best_match[0]} (score={best_score})")
             return best_match
 

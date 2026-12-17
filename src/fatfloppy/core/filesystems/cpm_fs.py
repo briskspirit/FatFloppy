@@ -920,6 +920,12 @@ class CPMFilesystem(Filesystem):
                     self._cached_validity_score = 0
                     return 0
 
+            # Unknown status bytes are weak evidence of data sectors being
+            # mistaken for a directory. Use them only to break profile ties.
+            self.unrecognized_slots = sum(
+                status > 0x21 and status != CPM_DELETED_ENTRY_MARKER
+                for status in all_dir_bytes[::32]
+            )
             complete_directory = (
                 len(all_dir_bytes) == (self.dpb.drm + 1) * 32 and len(all_dir_bytes) > 0
             )

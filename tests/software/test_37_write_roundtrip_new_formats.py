@@ -50,6 +50,20 @@ def test_write_roundtrip(label, relpath, tmp_path):
     sample = sorted(before)[0]
     sample_before = controller.read_file("/" + sample)
 
+    if controller.write_block_reason:
+        with pytest.raises(PermissionError, match="Ambiguous"):
+            controller.write_file("/RT.TST", PAYLOAD)
+        # Explicitly confirm the inspection mapping for these known fixtures.
+        choices = controller.filesystem.inferred_layouts
+        selection = (
+            {
+                "physical_format": controller.physical_format,
+                "filesystem_config": choices[0],
+            }
+            if choices
+            else {"format_name": controller._cached_format_name}
+        )
+        assert controller.open_disk(str(img), format_info=selection)
     controller.write_file("/RT.TST", PAYLOAD)
     controller.flush()
     controller.close_disk()

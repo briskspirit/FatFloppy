@@ -346,3 +346,29 @@ def test_read_only_file_rejects_deletion_and_replacement(tmp_path, readonly_exte
         fs.delete("/BIG.BIN")
     fs.disk.flush()
     assert path.read_bytes() == raw
+
+
+@pytest.mark.parametrize("variant", ["interleave4", "interleave6", "sequential"])
+def test_raw_translation_requires_explicit_choice(tmp_path, variant):
+    import random
+
+    path = tmp_path / "raw.img"
+    profile = f"cpm_8_sssd_250k_{variant}"
+    c = DiskController()
+    assert c.format_disk_media(profile, file_path=str(path))
+    # Each payload leaves multiple plausible directory interpretations.
+    expected = random.Random(123 if variant == "interleave4" else 1217).randbytes(32768)
+    assert c.save_file_to_image("/TEST.BIN", expected)
+    c.close_disk()
+    before = path.read_bytes()
+    assert c.open_disk(str(path))
+    assert profile in c.driver.layout_candidates
+    assert c.read_file("/TEST.BIN") == expected
+    with pytest.raises(PermissionError, match="Ambiguous"):
+        c.save_file_to_image("/OTHER", b"X")
+    c.close_disk()
+    assert path.read_bytes() == before
+    assert c.open_disk(str(path), format_info={"format_name": profile})
+    assert c.read_file("/TEST.BIN") == expected
+    assert c.save_file_to_image("/OTHER", b"X")
+    c.close_disk()
