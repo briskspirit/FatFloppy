@@ -442,7 +442,10 @@ class CreateImageDialog(QDialog):
         """
         super().__init__(parent)
         self.setWindowTitle("Create Disk Image")
-        self.resize(400, 650)
+        self._suggested_name = ""
+        self._chosen_output = None
+        self._loading_profile = False
+        self._geometry_controller = None
 
         self.format_params_group: QGroupBox
         self.format_widgets: dict[str, QWidget]
@@ -474,24 +477,21 @@ class CreateImageDialog(QDialog):
 
         volume_label = self.volume_label_input.text().strip().upper() or "NO NAME"
 
-        # Get output format (driver type) from combo box data
-        # The combo stores tuples of (extension, driver_type)
-        ext_data = self.extension_combo.currentData()
-        if ext_data and isinstance(ext_data, tuple) and len(ext_data) >= 2:
-            output_format = ext_data[1]  # Second element is driver type string
-            logger.debug(f"Selected format: {ext_data[0]} -> {output_format}")
-        else:
-            output_format = "IMG"  # Fallback default
-            logger.warning(
-                f"Could not extract driver type from combo data: {ext_data}, using IMG"
-            )
+        from ..core.driver_factory import DriverFactory
 
-        if not isinstance(output_format, str):
-            logger.error(
-                f"output_format is not a string: {type(output_format)} - {output_format}"
-            )
-            output_format = "IMG"
+        self._match_typed_extension()
+        output = self.extension_combo.currentData()
+        if not output:
+            raise ValueError("No image format supports the selected geometry.")
+        suffix = file_path.suffix.lower()
+        if (
+            suffix in DriverFactory.get_extension_to_drivers_map()
+            and suffix != output[0]
+        ):
+            raise ValueError(f"{suffix} cannot represent this image layout.")
+        return str(file_path), self._format_info(), volume_label, output[1]
 
+    def _format_info(self) -> dict[str, Any]:
         format_info: dict[str, Any] = {}
 
         if self.advanced_checkbox.isChecked():
@@ -530,12 +530,7 @@ class CreateImageDialog(QDialog):
                 )
             format_info = {"profile_name": profile_name}
 
-        logger.debug(
-            f"get_selection returning: path={file_path}, format_info={format_info}, "
-            f"volume={volume_label}, driver_type={output_format} (type: {type(output_format)})"
-        )
-
-        return str(file_path), format_info, volume_label, output_format
+        return format_info
 
     def _create_advanced_settings_widgets(self, layout: QVBoxLayout) -> None:
         """Creates the 'Advanced Settings' checkbox."""
@@ -571,9 +566,8 @@ class CreateImageDialog(QDialog):
         self.file_name_input.setPlaceholderText("Enter file name")
         file_name_layout.addWidget(self.file_name_input)
         self.extension_combo = QComboBox()
-        # Populate dynamically instead of hardcoding
-        self._populate_extension_combo()
-        self.extension_combo.currentIndexChanged.connect(self._update_file_name)
+        self.extension_combo.currentIndexChanged.connect(self._on_output_changed)
+        self.file_name_input.editingFinished.connect(self._match_typed_extension)
         file_name_layout.addWidget(self.extension_combo)
         layout.addLayout(file_name_layout)
 
@@ -635,70 +629,95 @@ class CreateImageDialog(QDialog):
 
         self._update_format_list()
         self.format_combo.currentIndexChanged.connect(self._on_format_changed)
+        for widget in self.format_widgets.values():
+            if isinstance(widget, QSpinBox):
+                widget.valueChanged.connect(self._populate_extension_combo)
+            elif isinstance(widget, QComboBox):
+                widget.currentIndexChanged.connect(self._populate_extension_combo)
 
         self._create_buttons(main_layout)
         self.setLayout(main_layout)
-        self._on_format_changed()
         self._toggle_advanced_settings()
 
     def _on_format_changed(self) -> None:
-        """
-        Handles changes in the format selection combo box.
+        from ..core.filesystem_registry import FilesystemRegistry
 
-        Populates the format parameter fields from the selected profile.
-        """
-        format_key = self.format_combo.currentData()
-        if format_key:
-            try:
-                from ..core.filesystem_registry import FilesystemRegistry
-
-                all_formats = FilesystemRegistry.get_all_formats()
-                profile = all_formats.get(format_key)
-                _populate_params_from_profile(profile, self.format_widgets)
-                self._update_file_name()
-            except Exception as e:
-                logger.error(f"Error processing format change: {e}")
-        else:
-            _set_default_parameters_for_size(
-                self.size_combo.currentData(), self.format_widgets
+        self._loading_profile = True
+        try:
+            profile = FilesystemRegistry.get_all_formats().get(
+                self.format_combo.currentData()
             )
+            if profile:
+                _populate_params_from_profile(profile, self.format_widgets)
+            else:
+                _set_default_parameters_for_size(
+                    self.size_combo.currentData(), self.format_widgets
+                )
+        finally:
+            self._loading_profile = False
+        self._populate_extension_combo()
 
     def _populate_extension_combo(self) -> None:
-        """
-        Dynamically populates the extension combo box from discovered drivers.
-
-        For extensions with multiple drivers (like .dsk), each driver is listed
-        as a separate option so the user can choose which format to create.
-        """
+        """Offer only encoders that can represent the selected track layout."""
+        from ..core.controller import DiskController
         from ..core.driver_factory import DriverFactory
+        from ..core.filesystem_registry import FilesystemRegistry
 
-        self.extension_combo.clear()
-        extension_to_drivers_map = DriverFactory.get_extension_to_drivers_map()
+        if self._loading_profile:
+            return
+        profile = FilesystemRegistry.get_all_formats().get(
+            self.format_combo.currentData()
+        )
+        options = {}
+        if profile:
+            geometry = profile.physical_format
+            if self.advanced_checkbox.isChecked():
+                # Use the same zone and sector-ID rules as the eventual create.
+                if self._geometry_controller is None:
+                    self._geometry_controller = DiskController()
+                try:
+                    geometry = self._geometry_controller._create_physical_format(
+                        self._format_info(), profile
+                    )
+                except ValueError:
+                    geometry = None
+            if geometry:
+                options = DriverFactory.image_outputs(geometry)
 
-        # Flatten to list of (ext, driver_type, description) and sort
-        all_options = []
-        for ext, driver_list in extension_to_drivers_map.items():
-            for driver_type, description, _ in driver_list:
-                all_options.append((ext, driver_type, description))
+        with QSignalBlocker(self.extension_combo):
+            self.extension_combo.clear()
+            indices = {}
+            for name, (description, extensions) in options.items():
+                for ext in extensions:
+                    indices[ext, name] = self.extension_combo.count()
+                    self.extension_combo.addItem(f"{ext} ({description})", (ext, name))
+            defaults = [
+                (options[name][1][0], name)
+                for name in ("CBM", "MITS_DSK", "IMG")
+                if name in options
+            ]
+            for choice in [self._chosen_output, *defaults]:
+                if choice in indices:
+                    self.extension_combo.setCurrentIndex(indices[choice])
+                    break
+            if self.file_name_input.text() != self._suggested_name:
+                self._match_typed_extension()
+        self._update_file_name()
 
-        # Sort by extension first, then by driver type
-        all_options.sort(key=lambda x: (x[0], x[1]))
+    def _on_output_changed(self) -> None:
+        self._chosen_output = self.extension_combo.currentData()
+        self._update_file_name()
 
-        # Track IMG default index
-        default_index = 0
-        img_found = False
-
-        for i, (ext, driver_type, description) in enumerate(all_options):
-            display_text = f"{ext} ({description})"
-            self.extension_combo.addItem(display_text, (ext, driver_type))
-            if not img_found and driver_type == "IMG" and ext in [".img", ".ima"]:
-                default_index = i
-                img_found = True
-
-        if self.extension_combo.count() > 0:
-            self.extension_combo.setCurrentIndex(default_index)
-        else:
-            logger.warning("No disk image drivers discovered for extension combo")
+    def _match_typed_extension(self) -> None:
+        """Honor a manually entered suffix when it identifies an available encoder."""
+        suffix = Path(self.file_name_input.text().strip()).suffix.lower()
+        current = self.extension_combo.currentData()
+        if not current or not suffix or current[0] == suffix:
+            return
+        for i in range(self.extension_combo.count()):
+            if self.extension_combo.itemData(i)[0] == suffix:
+                self.extension_combo.setCurrentIndex(i)
+                return
 
     def _select_directory(self) -> None:
         """Opens a dialog to select a directory."""
@@ -717,28 +736,26 @@ class CreateImageDialog(QDialog):
         """
         is_checked = self.advanced_checkbox.isChecked()
         self.format_params_group.setVisible(is_checked)
+        self._populate_extension_combo()
         self.adjustSize()
 
     def _update_file_name(self) -> None:
-        """
-        Updates the file name with the correct extension.
+        from ..core.driver_factory import DriverFactory
 
-        Uses a default name based on the selected format if no name is entered.
-        """
-        current_text = self.file_name_input.text().strip()
-        path = Path(current_text)
-        base_name = path.stem
-
-        if not base_name and self.format_combo.currentData():
-            base_name = (
-                self.format_combo.currentData().replace('"', "").replace(" ", "_")
-            )
-
-        ext_data = self.extension_combo.currentData()
-        extension = ext_data[0] if ext_data and isinstance(ext_data, tuple) else ".img"
-
-        if base_name:
-            self.file_name_input.setText(f"{base_name}{extension}")
+        output = self.extension_combo.currentData()
+        if not output:
+            return
+        extension = output[0]
+        current = self.file_name_input.text().strip()
+        if not current or current == self._suggested_name:
+            self._suggested_name = f"{self.format_combo.currentData()}{extension}"
+            self.file_name_input.setText(self._suggested_name)
+        elif (
+            Path(current).suffix.lower() != extension
+            and Path(current).suffix.lower()
+            in DriverFactory.get_extension_to_drivers_map()
+        ):
+            self.file_name_input.setText(str(Path(current).with_suffix(extension)))
 
     def _update_format_list(self) -> None:
         """List writable filesystems with declared support for this medium."""
