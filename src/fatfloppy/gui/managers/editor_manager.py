@@ -239,7 +239,7 @@ class EditorManager(QObject):
         self.clear_hex_viewer_state()
 
         def read_saved():
-            data = controller.read_file(file_path)
+            data = controller.read_stored_file(file_path)
             if data is None:
                 raise OSError("The saved file could not be read.")
             return data
@@ -324,7 +324,7 @@ class EditorManager(QObject):
             self.parent.file_manager.read_file_threaded(file_path, on_read_success)
         else:
             try:
-                content_bytes = self.parent.controller.read_file(file_path)
+                content_bytes = self.parent.controller.read_stored_file(file_path)
                 if content_bytes is None:
                     QMessageBox.warning(
                         self.parent, "Warning", f"Could not read file: {node.name}"

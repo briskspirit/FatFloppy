@@ -554,7 +554,7 @@ class FileManager(QObject):
         filename = _source_display_name(self.parent.controller, path)
 
         def operation():
-            return self.parent.controller.read_file(path)
+            return self.parent.controller.read_stored_file(path)
 
         def success_handler(content):
             if content is not None:

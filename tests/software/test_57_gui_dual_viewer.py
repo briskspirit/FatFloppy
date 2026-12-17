@@ -91,6 +91,7 @@ def _make_env(content, *, fs_type="FAT12", physical=False):
             get_display_info=lambda: {"Filesystem Type": fs_type}
         ),
         read_file=lambda _path: content,
+        read_stored_file=lambda path: window.controller.read_file(path),
     )
     if physical:
         window.file_manager.read_file_threaded = lambda _path, on_success: on_success(

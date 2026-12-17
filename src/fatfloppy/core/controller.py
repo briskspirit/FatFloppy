@@ -688,6 +688,11 @@ class DiskController:
             self.close_disk()
             return False
 
+    def read_stored_file(self, path: str) -> Optional[bytes]:
+        """Read all stored bytes for export or preview, including HDOS padding."""
+        reader = getattr(self.filesystem, "read_file_raw", None)
+        return reader(path) if reader is not None else self.read_file(path)
+
     def read_file(self, path: str) -> Optional[bytes]:
         """
         Reads the contents of a file from the disk.

@@ -3,6 +3,7 @@
 import pytest
 
 from fatfloppy.core.controller import DiskController
+from fatfloppy.gui.extraction import Extraction, Output
 
 
 @pytest.mark.parametrize(
@@ -27,6 +28,10 @@ def test_raw_read_preserves_all_stored_bytes_after_reopen(tmp_path, path, payloa
         fs = controller.filesystem
         (entry,) = fs.list_directory("/")
         raw = fs.read_file_raw(path)
+        assert controller.read_stored_file(path) == raw
+        host = tmp_path / "extracted"
+        assert Extraction(controller).run([Output(path, host, False)]).copied == 1
+        assert host.read_bytes() == raw
         assert len(raw) == entry.size
         assert raw == payload + bytes((-len(payload)) % 256)
         if path == "/TEXT.TXT":

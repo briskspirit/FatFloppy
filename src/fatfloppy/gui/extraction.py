@@ -209,7 +209,10 @@ class Extraction:
                     continue
                 if self.before_read:
                     self.before_read(output.source)
-                data = self.controller.read_file(output.source)
+                reader = getattr(
+                    self.controller, "read_stored_file", self.controller.read_file
+                )
+                data = reader(output.source)
                 if data is None:
                     raise OSError("Could not read file data")
                 partial = self._partial(output.source)
