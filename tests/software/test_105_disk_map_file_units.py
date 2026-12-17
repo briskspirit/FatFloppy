@@ -224,3 +224,48 @@ def test_legacy_numeric_layouts_keep_zero_based_and_absolute_units(
         color == ("#00ff00" if lba in expected else "#123456")
         for lba, color, _tip in rendered.values()
     )
+
+
+def _selected_lbas(window):
+    return {
+        int(item.toolTip().splitlines()[0].split()[-1])
+        for item in window.disk_map.scene.items()
+        if "★ Selected File:" in item.toolTip()
+    }
+
+
+def test_highlight_tracks_committed_allocation_and_disappears_on_delete(
+    window, tmp_path
+):
+    path = tmp_path / "refresh.img"
+    controller = DiskController()
+    window.controller = controller
+    assert controller.format_disk_media("ibm_5.25_160k", file_path=str(path))
+    assert controller.write_file("/NOTE.TXT", b"short")
+    assert controller.write_file("/OTHER.TXT", b"keep")
+    window.refresh_filesystem_ui()
+    item = next(
+        window.file_list.topLevelItem(i)
+        for i in range(window.file_list.topLevelItemCount())
+        if window.file_list.topLevelItem(i).node.name == "NOTE.TXT"
+    )
+    window.file_list.setCurrentItem(
+        item, 0, QItemSelectionModel.SelectionFlag.ClearAndSelect
+    )
+    window.view_file_content()
+    window.text_viewer.setPlainText("n" * 2500)
+    assert window.save_file()
+
+    _, _, _, _, files = fat_oracle(path.read_bytes())
+    clusters, expected_lbas, data = files["NOTE.TXT"]
+    assert data == b"n" * 2500
+    assert window.disk_manager.selected_file_path == "/NOTE.TXT"
+    assert window.disk_manager.selected_file_units == clusters
+    assert _selected_lbas(window) == set(expected_lbas)
+
+    assert controller.delete_item("/NOTE.TXT")
+    window.refresh_filesystem_ui("/")
+    assert not window.file_list.selectedItems()
+    assert window.disk_manager.selected_file_path is None
+    assert window.disk_manager.selected_file_units == []
+    assert not _selected_lbas(window)

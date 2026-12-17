@@ -304,7 +304,10 @@ class FileBrowserApp(QMainWindow):
         self.disk_manager.update_detected_format_info()
         self.disk_manager.update_geometry_info()
         self.disk_manager.update_filesystem_info()
-        self.draw_disk_map()
+        # A saved file may have moved or changed size. Model refresh restores
+        # surviving rows with selection signals blocked, so re-resolve the
+        # accepted selection against the committed allocation table here.
+        self.disk_manager.update_file_selection(self._selected_map_path())
         self.statusBar().showMessage(f"Current path: {self.current_path}")
         self.logger.debug("Filesystem UI refresh complete.")
 
@@ -1119,6 +1122,16 @@ class FileBrowserApp(QMainWindow):
             self.logger.debug(f"Navigated to directory: {new_path}")
         else:
             self.view_file_content()
+
+    def _selected_map_path(self) -> Optional[str]:
+        """Return a single selected file's operation path, or clear the map."""
+        items = self.file_list.selectedItems()
+        if len(items) != 1:
+            return None
+        node = getattr(items[0], "node", None)
+        if not node or node.is_dir:
+            return None
+        return _node_source_path(self.current_path, node)
 
     @pyqtSlot()
     def _on_file_list_selection_changed(self) -> None:
