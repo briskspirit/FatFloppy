@@ -38,3 +38,11 @@ def test_shared_hook_collects_every_plugin_module():
             if module.name == "__init__.py":
                 module = module.parent
             assert ".".join(module.relative_to(source).with_suffix("").parts) in imports
+
+
+def test_greaseweazle_hook_includes_disk_definition_resources():
+    pytest.importorskip("PyInstaller.utils.hooks")
+    hook = runpy.run_path(str(HOOK.with_name("hook-greaseweazle.py")))
+    assert "greaseweazle.data" in hook["hiddenimports"]
+    filenames = {Path(source).name for source, _ in hook["datas"]}
+    assert {"diskdefs.cfg", "diskdefs_ibm.cfg"} <= filenames
