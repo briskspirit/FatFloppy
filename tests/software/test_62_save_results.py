@@ -185,3 +185,44 @@ def test_gui_unmodified_editor_closes_without_writing(editor_window, monkeypatch
     window.closeEvent(event)
     assert event.isAccepted()
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("discard", [False, True])
+def test_delete_resolves_edits_and_invalidates_only_on_success(
+    editor_window, monkeypatch, discard
+):
+    window, _, _errors = editor_window
+    window.refresh_filesystem_ui()
+    window.file_list.setCurrentItem(window.file_list.topLevelItem(0))
+    window.view_file_content()
+    edit(window)
+    answers = iter(
+        [
+            QMessageBox.StandardButton.Yes,
+            QMessageBox.StandardButton.Discard
+            if discard
+            else QMessageBox.StandardButton.Cancel,
+        ]
+    )
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: next(answers))
+    window.delete_selected_items()
+    if not discard:
+        assert window.controller.read_file("/NOTE.TXT") == b"original"
+        assert window.editor_manager.has_unsaved_changes()
+        return
+    assert window.editor_manager.current_file_path is None
+    assert window.editor_manager.current_hex_file_path is None
+    assert not window.save_button.isEnabled()
+    assert window.controller.import_file("/", "NOTE.TXT", b"new")
+    window.save_file()
+    assert window.controller.read_file("/NOTE.TXT") == b"new"
+
+
+def test_editor_refuses_changed_file_and_keeps_buffer(editor_window):
+    window, _, warnings = editor_window
+    edit(window)
+    assert window.controller.save_file_to_image("/NOTE.TXT", b"someone else")
+    assert not window.save_file()
+    assert warnings
+    assert window.editor_manager.has_unsaved_changes()
+    assert window.controller.read_file("/NOTE.TXT") == b"someone else"

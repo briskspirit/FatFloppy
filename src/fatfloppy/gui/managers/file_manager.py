@@ -226,6 +226,26 @@ class FileManager(QObject):
             self.logger.debug("Deletion cancelled by user.")
             return
 
+        editor = getattr(self.parent, "editor_manager", None)
+        affected = []
+        if editor and editor.current_file_path:
+            affected = [
+                path
+                for item, path in zip(selected_items, paths_to_delete)
+                if editor.current_file_path == path
+                or (
+                    item.node.is_dir and editor.current_file_path.startswith(path + "/")
+                )
+            ]
+            if affected and not editor.confirm_pending_changes():
+                return
+
+        def invalidate_deleted(failures):
+            if any(path not in failures for path in affected):
+                editor.clear_text_viewer_state()
+                editor.clear_hex_viewer_state()
+                editor.modified_changed.emit(False)
+
         current_path = self.parent.current_path
         is_physical = (
             self.parent.controller.driver
@@ -260,6 +280,7 @@ class FileManager(QObject):
                 return failed_paths
 
             def on_delete_success(failed_paths):
+                invalidate_deleted(failed_paths)
                 self.refresh_needed.emit(current_path)
 
                 if not failed_paths:
@@ -300,6 +321,7 @@ class FileManager(QObject):
                     failed_paths.append(path)
                     self.logger.error(f"Error deleting item {path}: {e}", exc_info=True)
 
+            invalidate_deleted(failed_paths)
             self.refresh_needed.emit(current_path)
 
             if not failed_paths:
@@ -577,6 +599,8 @@ class FileManager(QObject):
         content_bytes: bytes,
         original_text: str,
         on_success: Callable,
+        *,
+        expected: Optional[bytes] = None,
     ) -> bool:
         """
         Saves file content to the disk image.
@@ -597,10 +621,21 @@ class FileManager(QObject):
             and self.parent.controller.driver.driver_category == "physical"
         )
 
+        def verify_current_entry():
+            if expected is None:
+                return
+            fs = self.parent.controller.filesystem
+            read = getattr(fs, "read_file_raw", fs.read_file)
+            if read(file_path) != expected:
+                raise OSError(
+                    f"{filename} changed since it was opened. Reopen the file before saving."
+                )
+
         if is_physical:
             saved = False
 
             def save_op():
+                verify_current_entry()
                 path = self.parent.controller.filesystem.resolve_save_path(file_path)
                 if not self.parent.controller.write_file(path, content_bytes):
                     raise OSError("Write operation failed")
@@ -629,6 +664,7 @@ class FileManager(QObject):
             )
             return saved
         else:
+            verify_current_entry()
             if self.parent.controller.save_file_to_image(file_path, content_bytes):
                 self.operation_complete.emit(f"Saved changes to {filename}")
                 on_success(original_text)

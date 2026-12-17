@@ -35,6 +35,7 @@ class EditorManager(QObject):
         self.current_file_path: Optional[str] = None
         self.text_editor_modified: bool = False
         self.original_text_content: Optional[str] = None
+        self._original_bytes: Optional[bytes] = None
         self.current_hex_file_path: Optional[str] = None
         self._text_encoding = "cp437"
         self._line_ending = "\r\n"
@@ -58,6 +59,7 @@ class EditorManager(QObject):
         self.parent.text_viewer.setReadOnly(False)
         self.parent.text_viewer.setToolTip("")
         self.original_text_content = None
+        self._original_bytes = None
         self.current_file_path = None
         self.text_editor_modified = False
         self.parent.save_button.setEnabled(False)
@@ -205,6 +207,7 @@ class EditorManager(QObject):
 
             def on_save_success(saved_text):
                 self.original_text_content = saved_text
+                self._original_bytes = content_bytes
                 self.text_editor_modified = False
                 self.parent.save_button.setEnabled(False)
                 self.parent.discard_button.setEnabled(False)
@@ -215,7 +218,11 @@ class EditorManager(QObject):
                 self.logger.info(f"Successfully saved {file_path}")
 
             return self.parent.file_manager.save_file(
-                file_path, content_bytes, current_text, on_save_success
+                file_path,
+                content_bytes,
+                current_text,
+                on_save_success,
+                expected=self._original_bytes,
             )
 
         except UnicodeEncodeError as e:
@@ -245,6 +252,7 @@ class EditorManager(QObject):
             return data
 
         def show_saved(data):
+            self._original_bytes = data
             self._load_hex_viewer(file_path, filename, data, raise_dock=False)
 
         def preview_error(error):
@@ -540,6 +548,7 @@ class EditorManager(QObject):
             else:
                 self.original_text_content = displayed_text
                 self.parent.text_viewer_dock.setWindowTitle(f"Text Editor - {filename}")
+            self._original_bytes = content_bytes
             self.current_file_path = file_path
             self.text_editor_modified = False
             self.parent.save_button.setEnabled(False)
