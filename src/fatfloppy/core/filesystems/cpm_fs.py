@@ -1034,25 +1034,18 @@ class CPMFilesystem(Filesystem):
                     entry_bytes = all_dir_bytes[i * 32 : (i + 1) * 32]
                     user_num = entry_bytes[0]
 
-                    if user_num != CPM_DELETED_ENTRY_MARKER and 0 <= user_num <= 15:
-                        if self.dpb.dsm > 255:
-                            for j in range(8):
-                                ptr_bytes = entry_bytes[16 + j * 2 : 16 + j * 2 + 2]
-                                if len(ptr_bytes) == 2:
-                                    block = struct.unpack("<H", ptr_bytes)[0]
-                                    if block == 0:
-                                        continue
-                                    total_blocks += 1
-                                    if 0 < block <= self.dpb.dsm:
-                                        valid_blocks += 1
-                        else:
-                            for j in range(16):
-                                block = entry_bytes[16 + j]
-                                if block == 0:
-                                    continue
-                                total_blocks += 1
-                                if 0 < block <= self.dpb.dsm:
-                                    valid_blocks += 1
+                    if user_num > 15 or not any(entry_bytes):
+                        continue
+                    entry = self._parse_directory_entry(entry_bytes)
+                    if entry is None or entry.rc > CPM_RECORDS_PER_EXTENT:
+                        self._cached_validity_score = 0
+                        return 0
+                    blocks = [block for block in entry.blks if block]
+                    if len(blocks) < self._required_blocks(entry):
+                        self._cached_validity_score = 0
+                        return 0
+                    total_blocks += len(blocks)
+                    valid_blocks += sum(block <= self.dpb.dsm for block in blocks)
 
                 if total_blocks > 0:
                     block_ratio = valid_blocks / total_blocks
@@ -1371,6 +1364,10 @@ class CPMFilesystem(Filesystem):
         records only within that final logical extent (cpmtools cpm(5)).
         """
         return (entry.extent_number & self.dpb.exm) * CPM_RECORDS_PER_EXTENT + entry.rc
+
+    def _required_blocks(self, entry: CPMDirectoryEntry) -> int:
+        """Number of allocation pointers required by the recorded file length."""
+        return (self._extent_record_count(entry) + self.dpb.blm) >> self.dpb.bsh
 
     def suggest_import_name(
         self, host_name: str, existing_names: Iterable[str], is_dir: bool = False
@@ -1760,6 +1757,10 @@ class CPMFilesystem(Filesystem):
         Callers supply a fresh complete directory. Read-only recovery remains
         lenient, but no mutation may turn ambiguous ownership into data loss.
         """
+        try:
+            self.dpb.validate(self.disk.physical_format)
+        except ValueError as exc:
+            raise OSError(f"Invalid CP/M allocation parameters: {exc}") from exc
         reserved = set(range(self.dpb.directory_blocks))
         owned: set[int] = set()
         for entry in entries:
@@ -1767,6 +1768,16 @@ class CPMFilesystem(Filesystem):
                 continue
             if not 0 <= entry.user <= 15:
                 raise OSError("Cannot modify unsupported CP/M allocation metadata.")
+            # Do not compact sparse vectors or discard unaccounted pointers
+            # when a malformed file is replaced. Recheck after every reread.
+            count = self._required_blocks(entry)
+            if (
+                entry.rc > CPM_RECORDS_PER_EXTENT
+                or count > len(entry.blks)
+                or not all(entry.blks[:count])
+                or any(entry.blks[count:])
+            ):
+                raise OSError("CP/M extent length disagrees with allocation pointers.")
             for block in entry.blks:
                 if block == 0:
                     continue
@@ -1779,6 +1790,16 @@ class CPMFilesystem(Filesystem):
                         f"Conflicting or invalid CP/M allocation at block {block}."
                     )
                 owned.add(block)
+        # A packed entry spans EXM+1 logical extents. A missing or duplicate
+        # physical extent makes concatenating the remaining records unsafe.
+        for group in self._group_extents(entries).values():
+            for index, entry in enumerate(group):
+                if entry.extent_number // (self.dpb.exm + 1) != index or (
+                    index < len(group) - 1
+                    and self._extent_record_count(entry)
+                    != (self.dpb.exm + 1) * CPM_RECORDS_PER_EXTENT
+                ):
+                    raise OSError("Inconsistent CP/M extent allocation sequence.")
         return reserved | owned
 
     def _load_allocation_map(

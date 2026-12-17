@@ -169,3 +169,63 @@ def test_zenith_z100_infers_packed_extents(tmp_path):
             assert hashlib.sha256(data).hexdigest() == digest
     finally:
         controller.close_disk()
+
+
+def _raw_720(path, *, rc=128):
+    """A 2 KiB layout with 128 slots and a single 16 KiB file."""
+    raw = bytearray(80 * 2 * 9 * 512)
+    raw[9216:13312] = b"\xe5" * 4096
+    entry = bytearray(32)
+    entry[1:12] = b"BIG     BIN"
+    entry[15] = rc
+    entry[16:] = bytes.fromhex("02 00 03 00 04 00 05 00 06 00 07 00 08 00 09 00")
+    raw[9216:9248] = entry
+    raw[13312:29696] = b"".join(bytes([i]) * 128 for i in range(128))
+    path.write_bytes(raw)
+    return raw
+
+
+@pytest.mark.parametrize("rc,pointers", [(129, 8), (128, 7), (1, 0)])
+def test_extent_must_fit_actual_allocated_blocks(tmp_path, rc, pointers):
+    path = tmp_path / "short.img"
+    raw = _raw_720(path, rc=rc)
+    raw[9232 + pointers * 2 : 9248] = bytes((8 - pointers) * 2)
+    path.write_bytes(raw)
+    dpb = CPMFilesystem.create_config_from_params({"drm": 127}, _geometry())
+    fs = _open(path, _geometry(), dpb)
+    assert fs.get_validity_score() < fs.validity_threshold
+    with pytest.raises(OSError):
+        fs.write_file("/NEW.BIN", b"X" * 2048)
+    assert path.read_bytes() == raw
+
+
+@pytest.mark.parametrize(
+    "offset,replacement",
+    [
+        (12, 1),  # missing initial extent
+        (15, 1),  # surplus pointers
+        (15, 129),  # invalid record count
+        (16, 0),  # hole in the allocation vector
+        (30, 0),  # missing last block
+    ],
+)
+@pytest.mark.parametrize("operation", ["write", "delete"])
+def test_extent_consistency_rechecked_after_scoring(
+    tmp_path, offset, replacement, operation
+):
+    path = tmp_path / "changed.img"
+    before = _raw_720(path)
+    dpb = CPMFilesystem.create_config_from_params({"drm": 127}, _geometry())
+    fs = _open(path, _geometry(), dpb)
+    assert fs.get_validity_score() >= fs.validity_threshold
+    assert fs.read_file("/BIG.BIN") == before[13312:29696]
+    before[9216 + offset] = replacement
+    fs.disk.write_sector(1, 0, 0, bytes(before[9216:9728]))
+    fs.disk.flush()
+    with pytest.raises(OSError, match="allocation"):
+        if operation == "write":
+            fs.write_file("/NEW.BIN", b"X" * 2048)
+        else:
+            fs.delete("/BIG.BIN")
+    fs.disk.flush()
+    assert path.read_bytes() == before
