@@ -1174,6 +1174,12 @@ class FATFilesystem(Filesystem):
             yield 4, 6, 64
             return
 
+        # SCP double-sided MS-DOS 2.00 uses F8 on its 77x2x8x1024 media.
+        # The loader starts at sector 12 (LBA 11), after a six-sector root.
+        if key == (1024, 1232, 0xF8, 1):
+            yield 1, 2, 192
+            return
+
         layouts = set()
         for profile in cls.get_format_definitions().values():
             cfg = profile.filesystem_config

@@ -115,3 +115,26 @@ def test_unknown_layout_does_not_pick_first_plausible_root_length(monkeypatch):
         assert fs._try_synthesize_nobpb_bpb() is None
     finally:
         controller.close_disk()
+
+
+def test_scp_double_sided_8inch_media_uses_six_root_sectors(tmp_path):
+    """The SCP MS-DOS 2.00 bootstrap loads physical sector 12 (LBA 11)."""
+    target = tmp_path / "scp.img"
+    raw = bytearray(77 * 2 * 8 * 1024)
+    for sector in (1, 3):
+        raw[sector * 1024 : sector * 1024 + 5] = b"\xf8\xff\xff\xff\x0f"
+    offset = 5 * 1024
+    raw[offset : offset + 11] = b"COMMAND COM"
+    raw[offset + 26] = 2
+    raw[offset + 28] = 4
+    raw[11 * 1024 : 11 * 1024 + 4] = b"test"
+    target.write_bytes(raw)
+    controller = DiskController()
+    try:
+        assert controller.open_disk(str(target))
+        assert isinstance(controller.filesystem, FATFilesystem)
+        assert controller.active_filesystem_config.media_descriptor == 0xF8
+        assert controller.active_filesystem_config.root_entries == 192
+        assert controller.read_file("/COMMAND.COM") == b"test"
+    finally:
+        controller.close_disk()
