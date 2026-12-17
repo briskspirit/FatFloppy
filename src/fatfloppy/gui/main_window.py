@@ -1516,17 +1516,14 @@ class FileBrowserApp(QMainWindow):
     @pyqtSlot()
     def _update_theme(self) -> None:
         """Updates application theme based on system color scheme."""
-        color_scheme = QApplication.styleHints().colorScheme()
-        if color_scheme == Qt.ColorScheme.Dark:
-            style_sheet = get_dark_theme()
-            self.logger.debug("Applying dark theme.")
-        elif color_scheme == Qt.ColorScheme.Light:
-            style_sheet = get_light_theme()
-            self.logger.debug("Applying light theme.")
-        else:
-            style_sheet = get_dark_theme()
-            self.logger.debug("Applying default dark theme.")
-        self.setStyleSheet(style_sheet)
+        scheme = QApplication.styleHints().colorScheme()
+        use_dark = scheme == Qt.ColorScheme.Dark or (
+            scheme == Qt.ColorScheme.Unknown
+            and QApplication.palette().window().color().lightness() < 128
+        )
+        self.setStyleSheet(get_dark_theme() if use_dark else get_light_theme())
+        if hasattr(self, "disk_manager"):
+            self.draw_disk_map()
 
 
 def run_gui() -> None:

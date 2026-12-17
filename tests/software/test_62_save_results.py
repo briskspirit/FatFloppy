@@ -332,3 +332,18 @@ def test_compact_browser_keeps_filename_and_controls_visible(editor_window):
     assert window.file_list.isColumnHidden(2)
     window.columns_menu.actions()[1].trigger()
     assert not window.file_list.isColumnHidden(2)
+
+
+@pytest.mark.parametrize("dark", [True, False])
+def test_disk_map_has_contrasting_text_in_both_themes(editor_window, dark):
+    from PyQt6.QtGui import QPalette
+
+    from fatfloppy.gui.themes import get_dark_theme, get_light_theme
+
+    window, _path, _warnings = editor_window
+    window.setStyleSheet(get_dark_theme() if dark else get_light_theme())
+    window.show()
+    QApplication.processEvents()
+    ink = window.palette().color(QPalette.ColorRole.WindowText).lightness()
+    background = window.disk_map_view.palette().base().color().lightness()
+    assert abs(ink - background) > 125

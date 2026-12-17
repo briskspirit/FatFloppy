@@ -1,92 +1,81 @@
-# src/fatfloppy/gui/themes.py
-"""
-Provides stylesheet strings for theming the PyQt6 application.
+"""Use paired text and surface colors for native and fallback Qt palettes."""
 
-This module contains functions that return Qt StyleSheet (QSS) strings
-for dark and light application themes. These can be applied to the main
-QApplication instance to control the look and feel of the GUI.
-"""
+
+def _theme(*, panel, surface, text, muted, border, accent, hover):
+    return f"""
+    QMainWindow, QMenuBar, QMenu, QToolBar, QStatusBar, QDockWidget,
+    QGroupBox, QScrollArea, QScrollArea > QWidget > QWidget {{
+        background-color: {panel};
+        color: {text};
+    }}
+    QMainWindow::separator {{
+        background: {border};
+        width: 4px;
+        height: 4px;
+    }}
+    QMainWindow::separator:hover {{ background: {accent}; }}
+    QMenuBar, QMenu, QToolBar {{ padding: 3px; spacing: 3px; }}
+    QDockWidget::title {{
+        padding: 5px;
+        color: {text};
+        background: {panel};
+    }}
+    QToolButton {{
+        background: transparent;
+        color: {text};
+        padding: 5px;
+        border: none;
+        border-radius: 4px;
+    }}
+    QToolButton:disabled, QMenu::item:disabled {{ color: {muted}; }}
+    QToolButton:hover, QMenu::item:selected, QMenuBar::item:selected {{
+        background: {hover};
+        color: {text};
+    }}
+    QToolBar#MediaToolbar, QToolBar#MediaToolbar QLabel {{
+        background: {surface};
+        color: {text};
+        font-weight: 600;
+    }}
+    QToolBar#MediaToolbar QToolButton:enabled {{ color: {accent}; }}
+    QTreeWidget, QPlainTextEdit, QTableView, QGraphicsView {{
+        background: {surface};
+        color: {text};
+        border: none;
+        selection-background-color: #2469a8;
+        selection-color: #ffffff;
+    }}
+    QTreeWidget::item {{ padding: 3px; }}
+    QGroupBox QLabel, QStatusBar QLabel {{ color: {text}; background: transparent; }}
+    QHeaderView::section {{
+        color: {muted};
+        background: {surface};
+        padding: 4px;
+        border: none;
+        border-bottom: 1px solid {border};
+    }}
+    """
 
 
 def get_dark_theme() -> str:
-    """
-    Returns a QSS string for a dark application theme.
-
-    The theme uses dark backgrounds with light text, suitable for
-    low-light environments or user preference.
-
-    Returns:
-        A string containing the dark theme Qt StyleSheet.
-    """
-    return """
-    QMainWindow {
-        background-color: #2b2b2b;
-        color: #ffffff;
-    }
-    QMenuBar {
-        background-color: #1e1e1e;
-        color: #ffffff;
-        min-height: 20px;
-        max-height: 25px;
-    }
-    QMenu {
-        background-color: #1e1e1e;
-        color: #ffffff;
-        padding: 5px;
-    }
-    QToolBar {
-        background-color: #1e1e1e;
-        color: #ffffff;
-        spacing: 5px;
-    }
-    QDockWidget {
-        background-color: #2b2b2b;
-        color: #ffffff;
-    }
-    QTreeWidget, QPlainTextEdit, QLabel {
-        background-color: #3c3c3c;
-        color: #ffffff;
-    }
-    """
+    return _theme(
+        panel="#242930",
+        surface="#191e24",
+        text="#ecf1f7",
+        muted="#b3bfcd",
+        border="#3b4651",
+        accent="#94cfff",
+        hover="#354250",
+    )
 
 
 def get_light_theme() -> str:
-    """
-    Returns a QSS string for a light application theme.
-
-    The theme uses light backgrounds with dark text, following a more
-    traditional desktop application appearance.
-
-    Returns:
-        A string containing the light theme Qt StyleSheet.
-    """
-    return """
-    QMainWindow {
-        background-color: #ffffff;
-        color: #000000;
-    }
-    QMenuBar {
-        background-color: #f0f0f0;
-        color: #000000;
-        min-height: 20px;
-        max-height: 25px;
-    }
-    QMenu {
-        background-color: #f0f0f0;
-        color: #000000;
-        padding: 5px;
-    }
-    QToolBar {
-        background-color: #f0f0f0;
-        color: #000000;
-        spacing: 5px;
-    }
-    QDockWidget {
-        background-color: #ffffff;
-        color: #000000;
-    }
-    QTreeWidget, QPlainTextEdit, QLabel {
-        background-color: #ffffff;
-        color: #000000;
-    }
-    """
+    return _theme(
+        panel="#eff2f6",
+        surface="#ffffff",
+        text="#1d2733",
+        muted="#526175",
+        border="#d4dbe4",
+        accent="#145c9b",
+        hover="#d9e6f4",
+    )
