@@ -4,7 +4,6 @@ Manages file operations including import, export, deletion, and editing.
 """
 
 import logging
-import os
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -441,6 +440,7 @@ class FileManager(QObject):
             )
             return
 
+        planning_errors = []
         if len(file_paths) == 1 and Path(file_paths[0]).is_file() and not auto_name:
             local_path = file_paths[0]
             hint = self._name_hint()
@@ -495,43 +495,38 @@ class FileManager(QObject):
                 self.operation_complete.emit(f"Imported 1 item to '{target_path}'")
                 return
 
-            file_paths_with_names = [(local_path, new_name)]
+            file_paths_with_names = [(local_path, new_name, False)]
         else:
             file_paths_with_names = []
             reserved_names: set[str] = set()
             for local_path in file_paths:
-                local_path = os.path.normpath(local_path)
-                if Path(local_path).is_file():
-                    original_name = Path(local_path).name
+                source = Path(local_path)
+                try:
+                    directory = source.is_dir()
+                    if not source.name or not (directory or source.is_file()):
+                        raise OSError("Select an accessible file or folder")
                     new_name = self._generate_unique_83_name(
-                        original_name,
+                        source.name,
                         target_path,
-                        is_dir=False,
+                        is_dir=directory,
                         reserved_names=reserved_names,
                     )
-                    file_paths_with_names.append((local_path, new_name))
-                    reserved_names.add(new_name)
-                elif Path(local_path).is_dir():
-                    original_name = Path(local_path).name
-                    if not original_name:
-                        continue
-                    new_name = self._generate_unique_83_name(
-                        original_name,
-                        target_path,
-                        is_dir=True,
-                        reserved_names=reserved_names,
-                    )
-                    file_paths_with_names.append((local_path, new_name))
-                    reserved_names.add(new_name)
+                except Exception as exc:
+                    planning_errors.append(f"{source}: {exc}")
+                    continue
+                file_paths_with_names.append((str(source), new_name, directory))
+                reserved_names.add(new_name)
 
         def transfer(progress_callback=None):
             failures = []
             total = len(file_paths_with_names)
-            for index, (local_path, dest_name) in enumerate(file_paths_with_names):
+            for index, (local_path, dest_name, directory) in enumerate(
+                file_paths_with_names
+            ):
                 if progress_callback:
                     progress_callback(index, total, f"Importing {dest_name}...")
                 try:
-                    if Path(local_path).is_file():
+                    if not directory:
                         self._add_file_to_disk(local_path, dest_name, target_path)
                     elif not controller.import_directory(
                         Path(local_path), _source_child_path(target_path, dest_name)
@@ -540,7 +535,7 @@ class FileManager(QObject):
                 except Exception as exc:
                     self.logger.exception("Failed to import %s", dest_name)
                     failures.append(f"{dest_name}: {exc}")
-            return total - len(failures), failures
+            return total - len(failures), [*planning_errors, *failures]
 
         def finish(result):
             count, failures = result

@@ -142,3 +142,35 @@ def test_failed_single_import_does_not_fall_through_to_batch(tmp_path, monkeypat
     failure.assert_called_once()
     warning.assert_called_once()
     c.close_disk()
+
+
+def test_batch_reports_missing_sources_and_rejected_names(tmp_path, monkeypatch):
+    c = DiskController()
+    assert c.format_disk_media("ibm_5.25_160k", file_path=str(tmp_path / "disk.img"))
+    try:
+        manager = FileManager.__new__(FileManager)
+        QObject.__init__(manager)
+        manager.parent = SimpleNamespace(controller=c)
+        manager.logger = logging.getLogger(__name__)
+        statuses, errors = [], []
+        manager.operation_complete.connect(statuses.append)
+        monkeypatch.setattr(
+            "fatfloppy.gui.managers.file_manager.QMessageBox.warning",
+            lambda _parent, _title, msg: errors.append(msg),
+        )
+        sources = [tmp_path / f"{name}.txt" for name in ("lost", "bad", "good")]
+        for source in sources[1:]:
+            source.write_bytes(b"ok")
+
+        def name_for(name, *_args, **_kwargs):
+            if name == "bad.txt":
+                raise ValueError("no name available")
+            return "GOOD.TXT"
+
+        monkeypatch.setattr(manager, "_generate_unique_83_name", name_for)
+        manager.import_multiple_paths(list(map(str, sources)), "/")
+        assert statuses == ["Imported 1 item to '/', 2 failed"]
+        assert len(errors) == 1 and "lost.txt" in errors[0] and "bad.txt" in errors[0]
+        assert c.read_file("/GOOD.TXT") == b"ok"
+    finally:
+        c.close_disk()
