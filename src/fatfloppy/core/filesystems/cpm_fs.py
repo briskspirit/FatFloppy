@@ -641,84 +641,48 @@ class CPMFilesystem(Filesystem):
         ):
             return {}
 
-        allocated_data_blocks = self.get_allocated_units()
+        pf = self.disk.physical_format
+        allocated = set(self.get_allocated_units())
+        records_per_block = self.dpb.block_size // CPM_SECTOR_SIZE
+        directory_blocks = self.dpb.directory_blocks
 
-        reserved_logical_sectors = 0
-        for t in range(self.dpb.off):
-            reserved_logical_sectors += self._get_logical_spt(t)
-
-        dir_logical_sectors = ((self.dpb.drm + 1) * 32) // CPM_SECTOR_SIZE
-        first_data_sector = reserved_logical_sectors + dir_logical_sectors
-
-        def get_cpm_sector_type_lba(phys_lba: int) -> str:
-            """
-            Determines sector type based on LBA address.
-
-            For variable sector size disks, we manually walk through tracks to find
-            which logical sector this LBA represents.
-            """
-            try:
-                logical_sector_count = 0
-
-                for cpm_track in range(
-                    self.disk.physical_format.cylinders
-                    * self.disk.physical_format.heads
-                ):
-                    if self.disk.physical_format.heads > 1:
-                        phys_cyl = cpm_track // self.disk.physical_format.heads
-                        phys_head = cpm_track % self.disk.physical_format.heads
-                    else:
-                        phys_cyl = cpm_track
-                        phys_head = 0
-
-                    try:
-                        self.disk.physical_format.get_track_format(phys_cyl, phys_head)
-                    except ValueError:
-                        continue
-
-                    logical_spt = self._get_logical_spt(cpm_track)
-                    track_start_lba = logical_sector_count
-                    track_end_lba = logical_sector_count + logical_spt
-
-                    if track_start_lba <= phys_lba < track_end_lba:
-                        if cpm_track < self.dpb.off:
-                            return "system"
-
-                        if phys_lba < reserved_logical_sectors + dir_logical_sectors:
-                            return "directory"
-
-                        data_logical_sector_offset = phys_lba - (
-                            reserved_logical_sectors + dir_logical_sectors
-                        )
-
-                        if self.dpb.block_size == 0:
-                            return "data_free"
-
-                        logical_sectors_per_block = (
-                            self.dpb.block_size // CPM_SECTOR_SIZE
-                        )
-                        if logical_sectors_per_block == 0:
-                            return "data_free"
-
-                        cpm_alloc_block_num = (
-                            data_logical_sector_offset // logical_sectors_per_block
-                        )
-
-                        return (
-                            "data_used"
-                            if cpm_alloc_block_num in allocated_data_blocks
-                            else "data_free"
-                        )
-
-                    logical_sector_count += logical_spt
-
-                return "unknown"
-
-            except Exception as e:
-                self.logger.error(
-                    f"Error determining sector type for LBA {phys_lba}: {e}"
+        # The map counts disk sectors. CP/M addresses 128-byte records, with
+        # allocation block zero starting immediately after the system tracks.
+        # Invert the same soft-skew translation that file reads use. The
+        # driver and renderer each apply the track's physical ID table later.
+        data_units: dict[int, int] = {}
+        sector_types: dict[int, str] = {}
+        track_lba = 0
+        record = 0
+        for track in range(pf.cylinders * pf.heads):
+            tf = pf.get_track_format(*self._cpm_track_to_chs_coords(track))
+            records_per_sector = tf.bytes_per_sector // CPM_SECTOR_SIZE
+            for index in range(tf.sectors_per_track):
+                if track < self.dpb.off:
+                    sector_types[track_lba + index] = "system"
+                    continue
+                _, _, sector, _ = self._map_logical_to_sector_location(
+                    track, index * records_per_sector
                 )
-                return "unknown"
+                lba = track_lba + sector
+                block = record // records_per_block
+                record += records_per_sector
+                if (record - 1) // records_per_block != block:
+                    # A sector spanning multiple units has no single owner.
+                    sector_types[lba] = "unknown"
+                elif block < directory_blocks:
+                    sector_types[lba] = "directory"
+                elif block > self.dpb.dsm:
+                    sector_types[lba] = "system"
+                else:
+                    data_units[lba] = block
+                    sector_types[lba] = (
+                        "data_used" if block in allocated else "data_free"
+                    )
+            track_lba += tf.sectors_per_track
+
+        def get_cpm_sector_type_lba(lba: int) -> str:
+            return sector_types.get(lba, "unknown")
 
         legend_colors = {
             "System Tracks": "#A0A0A0",
@@ -740,18 +704,19 @@ class CPMFilesystem(Filesystem):
             "unknown": "#008B8B",
         }
 
-        data_track_format = self.disk.physical_format.get_track_format(self.dpb.off, 0)
-        alloc_unit_phys_sectors = (
-            self.dpb.block_size // data_track_format.bytes_per_sector
-            if data_track_format.bytes_per_sector > 0
-            else 1
+        data_track_format = pf.get_track_format(
+            *self._cpm_track_to_chs_coords(self.dpb.off)
+        )
+        alloc_unit_phys_sectors = max(
+            1, self.dpb.block_size // data_track_format.bytes_per_sector
         )
 
         return {
             "legend": legend,
             "get_sector_type": get_cpm_sector_type_lba,
             "allocation_unit_size_sectors": alloc_unit_phys_sectors,
-            "first_data_sector": first_data_sector,
+            "get_allocation_unit": data_units.get,
+            "first_data_sector": min(data_units, default=track_lba),
             "type_color_map": type_map,
         }
 
