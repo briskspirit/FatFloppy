@@ -576,7 +576,7 @@ class DiskManager(QObject):
 
         geometry = self.parent.controller.physical_format
         total_sectors = geometry.total_sectors
-        total_bytes = total_sectors * geometry.bytes_per_sector
+        capacity_kib = f"{geometry.total_bytes / 1024:,.3f}".rstrip("0").rstrip(".")
 
         imd_comment = ""
         if (
@@ -588,27 +588,21 @@ class DiskManager(QObject):
             # Generic label used for both IMD and TD0 archive comments.
             imd_comment = f"Archive Comment: {display_comment}\n"
 
-        encoding_text, rate_text, spt_text = "N/A", "N/A", "N/A"
-        if geometry.track_formats:
-            encodings = {tf.encoding for tf in geometry.track_formats}
-            rates = {tf.rate for tf in geometry.track_formats}
-            spts = {tf.sectors_per_track for tf in geometry.track_formats}
-
-            encoding_text = list(encodings)[0] if len(encodings) == 1 else "variable"
-            rate_text = f"{list(rates)[0]} kbps" if len(rates) == 1 else "variable"
-            spt_text = str(list(spts)[0]) if len(spts) == 1 else "variable"
+        def values(field: str) -> str:
+            distinct = {getattr(track, field) for track in geometry.track_formats}
+            return " / ".join(str(value) for value in sorted(distinct)) or "N/A"
 
         info = (
             f"{imd_comment}"
-            f"Encoding: {encoding_text}\n"
-            f"Data Rate: {rate_text}\n"
+            f"Encoding: {values('encoding')}\n"
+            f"Data Rate: {values('rate')} kbps\n"
             f"Rotation Speed: {geometry.rpm} RPM\n"
-            f"Bytes per Sector: {geometry.bytes_per_sector}\n"
-            f"Sectors per Track: {spt_text}\n"
+            f"Bytes per Sector: {values('bytes_per_sector')}\n"
+            f"Sectors per Track: {values('sectors_per_track')}\n"
             f"Number of Heads: {geometry.heads}\n"
             f"Number of Cylinders: {geometry.cylinders}\n"
             f"Total Sectors: {total_sectors}\n"
-            f"Total Size: {total_bytes / 1024:.1f} KB"
+            f"Total Size: {capacity_kib} KiB"
         )
         self.parent.physical_format_info.setText(info)
         self.logger.debug("Physical geometry info updated.")
@@ -646,7 +640,7 @@ class DiskManager(QObject):
                     (free_bytes / total_bytes * 100) if total_bytes > 0 else 0
                 )
                 space_str = (
-                    f"Free Space: {free_kb:.1f} KB / {total_kb:.1f} KB "
+                    f"Free Space: {free_kb:.1f} KiB / {total_kb:.1f} KiB "
                     f"({percent_free:.1f}%)"
                 )
             else:

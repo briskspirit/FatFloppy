@@ -100,3 +100,20 @@ def test_detected_format_shows_cbm_driver_and_d81_profile():
     assert "Container: CBM" in text
     assert "cbm_1581_d81" in text
     assert "Commodore 1581" in text  # the profile description
+
+
+def test_geometry_shows_actual_density_values_and_capacity():
+    controller = DiskController()
+    geometry = controller.get_format_by_name("cpm_8_ssdd_imsai_mixed").physical_format
+    label = MagicMock()
+    manager = DiskManager.__new__(DiskManager)
+    manager.logger = logging.getLogger("test")
+    manager.parent = SimpleNamespace(
+        controller=SimpleNamespace(driver=None, physical_format=geometry),
+        physical_format_info=label,
+    )
+    manager.update_geometry_info()
+    text = label.setText.call_args[0][0]
+    assert "Encoding: FM / MFM" in text
+    assert "Bytes per Sector: 128 / 256" in text
+    assert "Total Size: 497.25 KiB" in text
