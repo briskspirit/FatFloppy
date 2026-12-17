@@ -119,6 +119,8 @@ class DiskMapView:
             selected_file_units: Optional list of allocation units for selected file.
             selected_file_path: Optional path of the selected file for tooltip.
         """
+        # This draw already uses the current size, superseding any queued resize.
+        self.view._resize_timer.stop()
         self.scene.clear()
 
         if not controller or not controller.disk or not controller.physical_format:

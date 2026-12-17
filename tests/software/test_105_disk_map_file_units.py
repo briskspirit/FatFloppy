@@ -269,3 +269,39 @@ def test_highlight_tracks_committed_allocation_and_disappears_on_delete(
     assert window.disk_manager.selected_file_path is None
     assert window.disk_manager.selected_file_units == []
     assert not _selected_lbas(window)
+
+
+@pytest.mark.parametrize("save_pending", [False, True])
+def test_one_map_draw_per_accepted_selection(
+    window, tmp_path, monkeypatch, save_pending
+):
+    controller = DiskController()
+    window.controller = controller
+    assert controller.format_disk_media(
+        "ibm_5.25_160k", file_path=str(tmp_path / "draw.img")
+    )
+    assert controller.write_file("/A.TXT", b"alpha")
+    assert controller.write_file("/B.TXT", b"beta")
+    window.refresh_filesystem_ui()
+    calls = []
+    draw = window.disk_map.draw_disk_map
+
+    def record(*args, **kwargs):
+        calls.append(kwargs["selected_file_path"])
+        draw(*args, **kwargs)
+
+    monkeypatch.setattr(window.disk_map, "draw_disk_map", record)
+    flag = QItemSelectionModel.SelectionFlag.ClearAndSelect
+    window.file_list.setCurrentItem(window.file_list.topLevelItem(0), 0, flag)
+    if save_pending:
+        window.view_file_content()
+        window.text_viewer.setPlainText("new text")
+        for method in ("question", "warning"):
+            monkeypatch.setattr(
+                QMessageBox, method, lambda *_: QMessageBox.StandardButton.Save
+            )
+    window.file_list.setCurrentItem(window.file_list.topLevelItem(1), 0, flag)
+    window.file_list.clearSelection()
+    assert calls == ["/A.TXT", "/B.TXT", None]
+    if save_pending:
+        assert controller.read_file("/A.TXT") == b"new text"

@@ -144,6 +144,7 @@ class FileBrowserApp(QMainWindow):
         self.controller: Optional[DiskController] = None
         self._selected_file_paths: set[str] = set()
         self._selection_directory = "/"
+        self._changing_selection = False
 
         self.greaseweazle_available: bool = GREASEWEAZLE_AVAILABLE
         self.extension_to_driver_map: dict[str, str] = {}
@@ -307,7 +308,8 @@ class FileBrowserApp(QMainWindow):
         # A saved file may have moved or changed size. Model refresh restores
         # surviving rows with selection signals blocked, so re-resolve the
         # accepted selection against the committed allocation table here.
-        self.disk_manager.update_file_selection(self._selected_map_path())
+        if not self._changing_selection:
+            self.disk_manager.update_file_selection(self._selected_map_path())
         self.statusBar().showMessage(f"Current path: {self.current_path}")
         self.logger.debug("Filesystem UI refresh complete.")
 
@@ -1141,7 +1143,14 @@ class FileBrowserApp(QMainWindow):
             for item in self.file_list.selectedItems()
             if hasattr(item, "node")
         }
-        if not self.editor_manager.confirm_pending_changes():
+        # A synchronous save can refresh the model inside this decision.
+        # Defer its map update until the requested selection has been restored.
+        self._changing_selection = True
+        try:
+            accepted = self.editor_manager.confirm_pending_changes()
+        finally:
+            self._changing_selection = False
+        if not accepted:
             self._restore_file_selection(self._selected_file_paths)
             return
         # Saving may rebuild the rows. Restore the requested operation paths,
@@ -1149,27 +1158,10 @@ class FileBrowserApp(QMainWindow):
         self._restore_file_selection(selected_paths)
         self._selection_directory = self.current_path
 
-        self.disk_manager.clear_file_selection()
         self.editor_manager.clear_text_viewer_state()
         self.editor_manager.clear_hex_viewer_state()
         self.disk_map_dock.raise_()
-
-        selected_items = self.file_list.selectedItems()
-
-        if len(selected_items) == 1:
-            item = selected_items[0]
-
-            if not hasattr(item, "node"):
-                self.logger.warning("Selected item does not have 'node' attribute.")
-                return
-
-            node = item.node
-
-            if not node.is_dir:
-                file_path = _node_source_path(self.current_path, node)
-                self.disk_manager.update_file_selection(file_path)
-
-        self.draw_disk_map()
+        self.disk_manager.update_file_selection(self._selected_map_path())
 
     def _populate_tree_widget(self) -> None:
         """Populates QTreeWidget from internal FileSystemNode tree."""
