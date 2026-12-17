@@ -19,11 +19,8 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import QMenu, QMessageBox, QTreeWidget, QWidget
 
-from .managers.file_manager import (
-    _host_extraction_path,
-    _node_source_path,
-    _source_child_path,
-)
+from .extraction import Extraction, Output, _host_extraction_path
+from .managers.file_manager import _node_source_path
 
 DRAG_TEMP_DIR_PREFIX = "fatfloppy_drag_"
 DRAG_HIGHLIGHT_STYLE = (
@@ -58,16 +55,18 @@ class DragDropTreeWidget(QTreeWidget):
         self.setDragDropMode(QTreeWidget.DragDropMode.DragDrop)
         self.parent_widget = parent
         self._temp_extraction_dir = None
+        self._drag_dirs: set[str] = set()
         atexit.register(self._cleanup_temp_dir)
 
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._show_context_menu)
 
     def _cleanup_temp_dir(self) -> None:
-        """Remove the temporary extraction directory if it exists."""
-        if self._temp_extraction_dir and Path(self._temp_extraction_dir).exists():
-            shutil.rmtree(self._temp_extraction_dir, ignore_errors=True)
-            self._temp_extraction_dir = None
+        """Keep earlier URLs alive until the OS has finished all transfers."""
+        for directory in self._drag_dirs:
+            shutil.rmtree(directory, ignore_errors=True)
+        self._drag_dirs.clear()
+        self._temp_extraction_dir = None
 
     def process_dropped_files(self, file_paths: list[str]) -> None:
         """
@@ -115,9 +114,14 @@ class DragDropTreeWidget(QTreeWidget):
         if not valid_items:
             return
 
-        if self._temp_extraction_dir is None:
+        if (
+            not self._temp_extraction_dir
+            or self._temp_extraction_dir in self._drag_dirs
+        ):
             self._temp_extraction_dir = tempfile.mkdtemp(prefix=DRAG_TEMP_DIR_PREFIX)
 
+        self._drag_dirs.add(self._temp_extraction_dir)
+        extraction = Extraction(self.parent_widget.controller)
         temp_file_paths = []
         used_names: set[str] = set()
         filesystem = getattr(
@@ -138,10 +142,17 @@ class DragDropTreeWidget(QTreeWidget):
                     )
                 continue
 
-            if node.is_dir:
-                if self._extract_directory_for_drag(source_path, local_path):
-                    temp_file_paths.append(local_path)
-            elif self._extract_file_for_drag(source_path, local_path):
+            # Dragging cannot open a modal next-volume prompt. Allow an
+            # available prefix while exposing its partial status to the user.
+            result = extraction.run(
+                [Output(source_path, Path(local_path), node.is_dir)]
+            )
+            if result.errors or result.partial:
+                if hasattr(self.parent_widget, "logger"):
+                    self.parent_widget.logger.warning(result.summary())
+                if hasattr(self.parent_widget, "statusBar"):
+                    self.parent_widget.statusBar().showMessage(result.summary())
+            if not result.errors:
                 temp_file_paths.append(local_path)
 
         if not temp_file_paths:
@@ -247,96 +258,6 @@ class DragDropTreeWidget(QTreeWidget):
         """Context menu handler for View action."""
         if hasattr(self.parent_widget, "view_file_content"):
             self.parent_widget.view_file_content()
-
-    def _extract_directory_for_drag(
-        self, source_dir_path: str, local_dir_path: str
-    ) -> bool:
-        """
-        Recursively extracts a directory from disk image to local filesystem.
-
-        Args:
-            source_dir_path: Path to the directory on the disk image.
-            local_dir_path: Local filesystem path to extract to.
-
-        Returns:
-            True if extraction was successful, False otherwise.
-        """
-        try:
-            if (
-                not hasattr(self.parent_widget, "controller")
-                or not self.parent_widget.controller
-            ):
-                return False
-
-            Path(local_dir_path).mkdir(parents=True, exist_ok=True)
-            items = self.parent_widget.controller.list_directory(source_dir_path)
-            filesystem = getattr(self.parent_widget.controller, "filesystem", None)
-            used_names: set[str] = set()
-            success = True
-
-            for item in items:
-                item_name = item["name"]
-                if item["is_dir"] and item_name in [".", ".."]:
-                    continue
-
-                item_source_path = item.get("path") or _source_child_path(
-                    source_dir_path, item_name
-                )
-                item_local_path = _host_extraction_path(
-                    local_dir_path, item_name, used_names, filesystem
-                )
-
-                if item["is_dir"]:
-                    extracted = self._extract_directory_for_drag(
-                        item_source_path, item_local_path
-                    )
-                else:
-                    extracted = self._extract_file_for_drag(
-                        item_source_path, item_local_path
-                    )
-                success = extracted and success
-
-            return success
-        except Exception as e:
-            if hasattr(self.parent_widget, "logger"):
-                self.parent_widget.logger.error(
-                    f"Error extracting directory {source_dir_path}: {e}"
-                )
-        return False
-
-    def _extract_file_for_drag(self, source_path: str, local_path: str) -> bool:
-        """
-        Extracts a file from disk image to local filesystem for dragging.
-
-        Drag-out intentionally bypasses the insert-next-volume attach prompt:
-        a wbak entry cut at end-of-volume yields the available prefix
-        silently, exactly as if the prompt had been declined (modal dialogs
-        cannot interrupt a drag gesture).
-
-        Args:
-            source_path: Path to the file on the disk image.
-            local_path: Local filesystem path to extract to.
-
-        Returns:
-            True if extraction was successful, False otherwise.
-        """
-        try:
-            if (
-                not hasattr(self.parent_widget, "controller")
-                or not self.parent_widget.controller
-            ):
-                return False
-
-            file_data = self.parent_widget.controller.read_file(source_path)
-            if file_data is not None:
-                Path(local_path).write_bytes(file_data)
-                return True
-        except Exception as e:
-            if hasattr(self.parent_widget, "logger"):
-                self.parent_widget.logger.error(
-                    f"Error extracting file {source_path}: {e}"
-                )
-        return False
 
     def _show_context_menu(self, position: QPoint) -> None:
         """

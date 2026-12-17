@@ -354,3 +354,24 @@ def test_incomplete_extraction_reports_error(
     manager.extract_selected_items()
     assert not successes and "1 failed" in errors[0]
     assert not list((tmp_path / "DOCS").glob("*"))
+
+
+def test_repeated_folder_drag_isolated_until_cleanup(browser):
+    parent, tree, _, drag = browser
+    select_nodes(tree, [("DOCS", True)])
+    folders = []
+    for name in ("FIRST", "SECOND"):
+        parent.controller = SimpleNamespace(
+            filesystem=None,
+            list_directory=lambda _, name=name: [{"name": name, "is_dir": False}],
+            read_file=lambda path: path.encode(),
+        )
+        tree.startDrag(Qt.DropAction.CopyAction)
+        folders.append(Path(drag.setMimeData.call_args.args[0].urls()[0].toLocalFile()))
+    assert folders[0] != folders[1]
+    assert [[p.name for p in folder.iterdir()] for folder in folders] == [
+        ["FIRST"],
+        ["SECOND"],
+    ]
+    tree._cleanup_temp_dir()
+    assert all(not folder.exists() for folder in folders)
