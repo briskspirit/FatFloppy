@@ -81,6 +81,16 @@ def _open_real(relpath: str, tmp_path: Path):
     shutil.copy(src, img)
     ctrl = DiskController()
     assert ctrl.open_disk(str(img), disk_type="auto"), f"open failed: {relpath}"
+    if ctrl.write_block_reason:
+        with pytest.raises(PermissionError, match="Ambiguous"):
+            ctrl.write_file("/BLOCKED", b"test")
+        choices = ctrl.filesystem.inferred_layouts
+        selection = (
+            {"physical_format": ctrl.physical_format, "filesystem_config": choices[0]}
+            if choices
+            else {"format_name": ctrl._cached_format_name}
+        )
+        assert ctrl.open_disk(str(img), format_info=selection)
     preexisting = {item["name"] for item in ctrl.list_directory("/")}
     return ctrl, img, preexisting
 
