@@ -289,6 +289,7 @@ class GreaseweazleDriver(DiskIODriver):
         self.drive_size: str = drive_size
         self.physical_format: Optional[PhysicalFormat] = None
         self.read_only = False
+        self._formatting = False
         self.write_block_reason: Optional[str] = None
         self.verify_writes: bool = True
         self.uses_physical_heads: bool = True
@@ -381,6 +382,19 @@ class GreaseweazleDriver(DiskIODriver):
         """
         return False
 
+    @contextlib.contextmanager
+    def formatting(self):
+        """Allow full-track replacement only during explicit media formatting."""
+        if self.read_only:
+            raise PermissionError("Physical drive opened read-only")
+        if self._formatting or self.dirty_tracks:
+            raise OSError("Cannot start a format with pending physical changes")
+        self._formatting = True
+        try:
+            yield
+        finally:
+            self._formatting = False
+
     def flush(self) -> None:
         """
         Writes all buffered (dirty) sectors to the physical disk.
@@ -397,7 +411,7 @@ class GreaseweazleDriver(DiskIODriver):
         """
         if self.dirty_tracks and self.read_only:
             raise PermissionError("Physical drive opened read-only")
-        if self.dirty_tracks and self.write_block_reason:
+        if self.dirty_tracks and self.write_block_reason and not self._formatting:
             raise PermissionError(self.write_block_reason)
         if not self.initialized or not self.dirty_tracks:
             self.logger.debug("Nothing to flush: not initialized or no dirty tracks")
@@ -414,11 +428,13 @@ class GreaseweazleDriver(DiskIODriver):
 
         # Validate every affected track before changing any part of the medium.
         prepared = {}
-        if (0, 0) not in self.dirty_tracks:
-            self._inspect_track(0, 0)
-        for cylinder, head in sorted(self.dirty_tracks):
+        tracks = self.dirty_tracks if self._formatting else self.dirty_tracks | {(0, 0)}
+        for cylinder, head in sorted(tracks):
             try:
-                prepared[cylinder, head] = self._prepare_track(cylinder, head)
+                if (cylinder, head) in self.dirty_tracks:
+                    prepared[cylinder, head] = self._prepare_track(cylinder, head)
+                else:
+                    self._inspect_track(cylinder, head)
             except Exception as error:
                 raise OSError(
                     f"Pre-write scan failed for C:{cylinder} H:{head} ({error})"
@@ -471,6 +487,11 @@ class GreaseweazleDriver(DiskIODriver):
     def _prepare_track(self, cylinder: int, head: int):
         track_id = (cylinder, head)
         dirty = self.dirty_sectors[track_id]
+        if self._formatting:
+            tf = self.physical_format.get_track_format(cylinder, head)
+            ids = range(tf.id_start, tf.id_start + tf.sectors_per_track)
+            if dirty.keys() == set(ids):
+                return dict(dirty), dict.fromkeys(ids, ibm.Mark.DAM)
         intended, marks = self._inspect_track(cylinder, head)
         intended.update(dirty)
         if intended.keys() != marks.keys():
@@ -506,7 +527,7 @@ class GreaseweazleDriver(DiskIODriver):
         if not written:
             raise OSError("Track write did not complete")
 
-        if self.verify_writes:
+        if self.verify_writes or self._formatting:
             self._verify_track(cylinder, head, intended)
 
         self.dirty_sectors.pop(track_id)
@@ -838,7 +859,7 @@ class GreaseweazleDriver(DiskIODriver):
         """
         if self.read_only:
             raise PermissionError("Physical drive opened read-only")
-        if self.write_block_reason:
+        if self.write_block_reason and not self._formatting:
             raise PermissionError(self.write_block_reason)
         if self.physical_format is None:
             raise ValueError("No physical format defined for writing")
