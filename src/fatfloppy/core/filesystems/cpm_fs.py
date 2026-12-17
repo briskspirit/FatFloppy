@@ -198,6 +198,10 @@ class CPMDirectoryEntry:
         """Last logical extent represented by EX's low five bits and S2."""
         return (self.ex & 0x1F) | ((self.xh & 0x3F) << 5)
 
+    @property
+    def read_only(self) -> bool:
+        return bool(self.attributes_raw.get("t1", 0) & CPM_ATTR_RO)
+
     def get_attributes(self) -> str:
         """
         Generates a human-readable string of the file's attributes.
@@ -206,7 +210,7 @@ class CPMDirectoryEntry:
             A string representing the file attributes (e.g., "U0-R-S").
         """
         attr_str_parts = [f"U{self.user}"]
-        if self.attributes_raw.get("t1", 0) & 0x80:
+        if self.read_only:
             attr_str_parts.append("R")
         if self.attributes_raw.get("t2", 0) & 0x80:
             attr_str_parts.append("S")
@@ -461,6 +465,8 @@ class CPMFilesystem(Filesystem):
                 and entry.user == user
                 and entry.get_filename().upper() == parsed_filename.upper()
             ):
+                if entry.read_only:
+                    raise PermissionError(f"CP/M file '{path}' is read-only.")
                 indices_to_delete.append(i)
 
         if not indices_to_delete:
@@ -970,7 +976,7 @@ class CPMFilesystem(Filesystem):
                     )
 
                     significant_bytes = [
-                        b for b in raw_name_and_ext if b != 0 and b != 0x20
+                        b for b in raw_name_and_ext if b not in (0, 0x20, 0xA0)
                     ]
 
                     if not significant_bytes:
@@ -1315,7 +1321,9 @@ class CPMFilesystem(Filesystem):
 
             total_rc = sum(self._extent_record_count(e) for e in group)
             size = total_rc * CPM_SECTOR_SIZE
-            attr = group[0].get_attributes() if group else "-"
+            # Surface protection even if only a later extent was marked.
+            representative = next((e for e in group if e.read_only), group[0])
+            attr = representative.get_attributes()
 
             files.append(
                 FileInfo(
@@ -1523,6 +1531,9 @@ class CPMFilesystem(Filesystem):
             and e.user == user
             and e.get_filename().upper() == parsed_filename.upper()
         ]
+        if any(entry.read_only for entry in old_entries):
+            raise PermissionError(f"CP/M file '{path}' is read-only.")
+        old_entries.sort(key=lambda entry: entry.extent_number)
         old_block_count = sum(sum(1 for b in e.blks if b != 0) for e in old_entries)
         old_entry_count = len(old_entries)
 
@@ -1588,6 +1599,12 @@ class CPMFilesystem(Filesystem):
             ]
             blocks_consumed += blocks_for_this_extent
 
+            # Keep existing per-extent flags, inheriting the first extent's
+            # attributes when a replacement grows beyond its previous size.
+            attributes = {}
+            if old_entries:
+                source = old_entries[i] if i < old_entry_count else old_entries[0]
+                attributes = source.attributes_raw
             new_entry = CPMDirectoryEntry(
                 user=user,
                 name=base_name,
@@ -1597,7 +1614,7 @@ class CPMFilesystem(Filesystem):
                 xh=extent_number >> 5,
                 rc=rc,
                 blks=extent_blocks,
-                attributes_raw={},
+                attributes_raw=attributes,
             )
             entry_bytes = self._format_entry_to_bytes(new_entry)
 
@@ -1714,6 +1731,8 @@ class CPMFilesystem(Filesystem):
         entry_bytes[1:9] = name_padded.encode("ascii")
         entry_bytes[9:12] = ext_padded.encode("ascii")
 
+        for i in range(1, 9):
+            entry_bytes[i] |= entry.attributes_raw.get(f"f{i}", 0) & 0x80
         if "t1" in entry.attributes_raw:
             entry_bytes[9] |= entry.attributes_raw.get("t1", 0) & 0x80
         if "t2" in entry.attributes_raw:
@@ -2155,6 +2174,9 @@ class CPMFilesystem(Filesystem):
         name_bytes = bytes(b & 0x7F for b in entry_bytes[1:9])
         ext_bytes = bytes(b & 0x7F for b in entry_bytes[9:12])
         raw_attrs = {"t1": entry_bytes[9], "t2": entry_bytes[10], "t3": entry_bytes[11]}
+        for i in range(1, 9):
+            if entry_bytes[i] & 0x80:
+                raw_attrs[f"f{i}"] = entry_bytes[i]
         name = name_bytes.decode("ascii", errors="replace").strip()
         ext = ext_bytes.decode("ascii", errors="replace").strip()
         ex, s1, xh_s2, rc = (

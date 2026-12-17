@@ -302,3 +302,47 @@ def test_inference_collapses_identical_skew_permutations(tmp_path):
     assert fs.read_file("/BIG.BIN") == b"A" * 2048
     fs.write_file("/NEW.BIN", b"N" * 128)
     assert fs.read_file("/NEW.BIN") == b"N" * 128
+
+
+@pytest.mark.parametrize("extension", [b"BIN", b"   "])
+@pytest.mark.parametrize("size", [0, 128, 16384 + 128])
+def test_replacement_preserves_cp_m_attributes_on_every_extent(
+    tmp_path, extension, size
+):
+    path = tmp_path / "flags.img"
+    raw = _raw_720(path)
+    raw[9216] = 4
+    raw[9225:9228] = extension
+    for offset in (1, 6, 10, 11):
+        raw[9216 + offset] |= 0x80
+    path.write_bytes(raw)
+    dpb = CPMFilesystem.create_config_from_params({"drm": 127}, _geometry())
+    fs = _open(path, _geometry(), dpb)
+    assert fs.list_directory("/")[0].attributes == "U4-S-A"
+    name = "/U4:BIG.BIN" if extension == b"BIN" else "/U4:BIG"
+    fs.write_file(name, b"A" * size)
+    after = path.read_bytes()
+    for offset in [9216, 9248] if size > 16384 else [9216]:
+        assert after[offset : offset + 12] == raw[9216:9228]
+    reopened = _open(path, _geometry(), dpb)
+    assert reopened.list_directory("/")[0].attributes == "U4-S-A"
+    assert reopened.read_file(name) == b"A" * size
+
+
+@pytest.mark.parametrize("readonly_extent", [0, 1])
+def test_read_only_file_rejects_deletion_and_replacement(tmp_path, readonly_extent):
+    path = tmp_path / "protected.img"
+    raw = _raw_720(path)
+    raw[9248:9280] = b"\x00BIG     BIN" + bytes([1, 0, 0, 1, 10]) + bytes(15)
+    for offset in (9, 10, 11):
+        raw[9216 + 32 * readonly_extent + offset] |= 0x80
+    path.write_bytes(raw)
+    dpb = CPMFilesystem.create_config_from_params({"drm": 127}, _geometry())
+    fs = _open(path, _geometry(), dpb)
+    assert fs.list_directory("/")[0].attributes == "U0-R-S-A"
+    with pytest.raises(PermissionError, match="read-only"):
+        fs.write_file("/BIG.BIN", b"Z" * 128)
+    with pytest.raises(PermissionError, match="read-only"):
+        fs.delete("/BIG.BIN")
+    fs.disk.flush()
+    assert path.read_bytes() == raw
