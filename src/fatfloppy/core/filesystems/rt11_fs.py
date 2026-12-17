@@ -634,10 +634,19 @@ class RT11Filesystem(Filesystem):
         tf = pf.track_formats[0]
         spt, heads = tf.sectors_per_track, pf.heads
 
-        def get_sector_type(lba: int) -> str:
+        first_data_block = segments[0].header.data_start_block
+
+        def block_at(lba: int) -> Optional[int]:
             cylinder, rest = divmod(lba, spt * heads)
             head, sector = divmod(rest, spt)
-            block = sector_to_block.get((cylinder, head, sector))
+            return sector_to_block.get((cylinder, head, sector))
+
+        def get_allocation_unit(lba: int) -> Optional[int]:
+            block = block_at(lba)
+            return block if block is not None and block >= first_data_block else None
+
+        def get_sector_type(lba: int) -> str:
+            block = block_at(lba)
             if block is None or block < self._dir_start:
                 return "system"  # boot, home, reserved or unmapped sectors
             if block in directory_blocks:
@@ -656,15 +665,8 @@ class RT11Filesystem(Filesystem):
             ],
             "get_sector_type": get_sector_type,
             "allocation_unit_size_sectors": sectors_per_block,
-            # Nominal: the disk map's FILE-HIGHLIGHT/tooltip unit math
-            # ((lba - first_data_sector) // unit_size) assumes the data area
-            # is LBA-contiguous, which the interleaved rx01/rx02/rx50 views
-            # violate -- the same known limitation skewed CP/M profiles ship
-            # with (their first_data_sector is in logical-sector terms).
-            # Per-sector type COLORING goes through get_sector_type and
-            # stays exact regardless.
-            "first_data_sector": segments[0].header.data_start_block
-            * sectors_per_block,
+            "get_allocation_unit": get_allocation_unit,
+            "first_data_sector": first_data_block * sectors_per_block,
             "type_color_map": dict(_MAP_COLORS),
         }
 
