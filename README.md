@@ -78,10 +78,10 @@ Download the latest installer from [Releases](https://github.com/briskspirit/Fat
 Download the latest DMG from [Releases](https://github.com/briskspirit/FatFloppy/releases):
 
 1. Open the DMG and drag FatFloppy.app to Applications folder
-2. Right-click the app and select "Open" (first launch only)
-3. Click "Open" in the security dialog
 
-**Note**: The app is unsigned. macOS will show a security warning on first launch.
+The local 0.3.0 builds with Qt 6.12 require macOS 14.4 or newer. Each app
+declares the minimum system version required by its bundled libraries.
+The builds use ad-hoc signing and have no Apple notarization.
 
 ### Linux
 

@@ -131,6 +131,18 @@ coll = COLLECT(
     name='FatFloppy',
 )
 
+# Inspect the collected, architecture-specific binaries. Universal wheels
+# can have different deployment targets in their arm64 and x86_64 slices.
+from PyInstaller.utils.osx import macosx_version_min
+
+bundle_root = Path(coll.name)
+frameworks = bundle_root / (coll.contents_directory or "")
+minimum_os = max(
+    macosx_version_min(str((bundle_root if kind == "EXECUTABLE" else frameworks) / name))
+    for name, _, kind in coll.toc
+    if kind in {"EXECUTABLE", "BINARY", "EXTENSION"}
+)
+
 app = BUNDLE(
     coll,
     name='FatFloppy.app',
@@ -146,9 +158,7 @@ app = BUNDLE(
         'CFBundlePackageType': 'APPL',
         'CFBundleSignature': '????',
         'NSHighResolutionCapable': True,
-        # Bundled Qt 6 frameworks require macOS 12; advertising 10.13 makes the
-        # app dyld-crash on older systems instead of showing the OS dialog.
-        'LSMinimumSystemVersion': '12.0.0',
+        'LSMinimumSystemVersion': '.'.join(map(str, minimum_os)),
         'NSPrincipalClass': 'NSApplication',
         'NSHumanReadableCopyright': 'Released into the public domain (Unlicense).',
         'LSApplicationCategoryType': 'public.app-category.utilities',
