@@ -604,7 +604,7 @@ class DiskController:
                 "name": item.name,
                 "size": item.size,
                 "is_dir": item.is_dir,
-                "datetime": item.datetime,
+                "datetime": item.datetime if item.datetime is not None else "",
                 "attributes": item.attributes,
                 "starting_cluster": item.starting_cluster,
                 **({"path": item.path} if item.path is not None else {}),
@@ -1196,6 +1196,10 @@ class DiskController:
         ):
             # The bounded media probe already exhausted credible candidates.
             # A filesystem-wide blind scan can repeat thousands of failed seeks.
+            return None
+        if getattr(self.driver, "native_framing", False) is True:
+            # A damaged or boot-only Altair disk still has native sector
+            # headers. A second, generic scan may mistake its bytes for CP/M.
             return None
         self.logger.debug("No stored config, using filesystem auto-detection")
         return create_filesystem(self.disk)

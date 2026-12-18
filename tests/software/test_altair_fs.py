@@ -1,0 +1,202 @@
+"""Synthetic hard sectors, built without the MITS writer or any original software."""
+
+import pytest
+
+from fatfloppy.core.controller import DiskController
+from fatfloppy.core.ownership import Entry, OwnershipIndex
+from fatfloppy.core.search import search_contents
+from fatfloppy.core.search_pattern import BytePattern
+
+
+class AltairDisk:
+    def __init__(self, mini=False):
+        self.spt = 16 if mini else 32
+        self.directory = 34 if mini else 70
+        self.raw = bytearray((35 if mini else 77) * self.spt * 137)
+        for track in range(35 if mini else 77):
+            for sector in range(self.spt):
+                if not mini and track < 6:
+                    frame = bytearray(137)
+                    frame[0] = track + 128
+                    frame[2] = 96
+                    frame[131] = 255
+                    self.put(track, sector, frame)
+                else:
+                    self.frame(track, sector)
+        self.frame(self.directory, 0, data=b"\xff")
+
+    def put(self, track, sector, frame):
+        # Odd logical sectors on 8" media swap the two half tracks.
+        slot = sector ^ 16 if self.spt == 32 and sector % 2 else sector
+        pos = (track * self.spt + slot) * 137
+        self.raw[pos : pos + 137] = frame
+
+    def frame(self, track, sector, file=0, data=b"", link=(0, 0), length=None):
+        frame = bytearray(137)
+        frame[:7] = bytes(
+            [
+                track + 128,
+                sector,
+                file,
+                len(data) if length is None else length,
+                0,
+                *link,
+            ]
+        )
+        frame[7 : 7 + len(data)] = data
+        frame[4] = sum(frame[2:135]) & 255
+        frame[135:] = b"\xff\x56"  # last byte unused
+        self.put(track, sector, frame)
+
+    def mount(self, folder):
+        path = folder / "source.dsk"
+        path.write_bytes(self.raw)
+        ctrl = DiskController()
+        assert ctrl.open_disk(str(path))
+        assert ctrl.filesystem.filesystem_type == "ALTAIR"
+        assert ctrl.write_block_reason
+        return ctrl
+
+
+def entry(name, track, sector, mode=2):
+    return name.ljust(8, b" ") + bytes([track, sector, mode]) + bytes(5)
+
+
+@pytest.mark.parametrize("mini", [True, False])
+def test_native_catalog_and_sector_order(tmp_path, mini):
+    disk = AltairDisk(mini)
+    t = 0 if mini else 71
+    disk.frame(disk.directory, 0, data=bytes(128))
+    disk.frame(
+        disk.directory,
+        1,
+        data=entry(b"SSM I/O", t, 0) + b"\xff" + bytes(15) + entry(b"STALE", t, 8),
+    )
+    disk.frame(t, 0, 9, b"a" * 127 + b"B", (t, 1))
+    disk.frame(t, 1, 9, b"C\0\x1aTAIL", length=3)
+    disk.frame(t, 2, 0, b"stale")
+    ctrl = disk.mount(tmp_path)
+    fs = ctrl.filesystem
+    assert fs.check()
+    [item] = ctrl.list_directory_strict()
+    assert item["name"] == "SSM I/O" and item["size"] == 131
+    assert item["datetime"] == ""
+    assert fs.read_file("/ssm i/o") == b"a" * 127 + b"BC\0\x1a"
+    assert fs.suggest_host_name(item["name"]) == "SSM I_O"
+    first = t * disk.spt
+    second = first + (1 if mini else 17)
+    units = ctrl.get_file_allocation_units(item["path"])
+    assert len(units) == 8 and units[:2] == [first, second]
+    assert fs.get_free_space() == (
+        (34 * 16 - 8 if mini else 70 * 32 - 8) * 128,
+        len(disk.raw) // 137 * 128,
+    )
+    classify = fs.get_disk_map_layout()["get_sector_type"]
+    assert classify(first) == "file" and classify(first + 8) == "free"
+    assert classify(disk.directory * disk.spt) == "directory"
+    assert ctrl.disk.inspect_sector(second).data.startswith(b"C\0\x1aTAIL")
+    index = OwnershipIndex(fs, [Entry(item["path"], item["name"], "/", size=131)])
+    [match] = search_contents(ctrl.disk, index, BytePattern(b"BC")).matches
+    assert [part.lba for part in match.parts] == [first, second]
+    assert not search_contents(ctrl.disk, index, BytePattern(b"TAIL")).matches
+    assert not search_contents(ctrl.disk, index, BytePattern(b"stale")).matches
+    assert index.owners(first + 2)[0][1].role == "slack"
+    with pytest.raises(PermissionError):
+        ctrl.write_file("/SSM I/O", b"other")
+    with pytest.raises(OSError):
+        fs.delete("/SSM I/O")
+    with pytest.raises((ValueError, OSError)):
+        ctrl.export_disk(str(tmp_path / "stripped.img"), "IMG")
+    assert not (tmp_path / "stripped.img").exists()
+    copy = tmp_path / "exact.dsk"
+    assert ctrl.export_disk(str(copy), "MITS_DSK")
+    assert copy.read_bytes() == disk.raw
+    ctrl.close_disk()
+    assert (tmp_path / "source.dsk").read_bytes() == disk.raw
+
+
+@pytest.mark.parametrize("mini", [True, False])
+def test_random_indexes_and_allocation(tmp_path, mini):
+    d = AltairDisk(mini)
+    t = 29
+    d.frame(d.directory, 0, data=entry(b"DATA", t, 8, 4) + b"\xff")
+    data = bytearray()
+    for i in range(16):
+        track, sector = (t, 8 + i) if i < 8 else (20, i - 8)
+        link = (20, 0) if i == 7 else ((0, 0) if i == 15 else (track, sector + 1))
+        if i < 2:
+            base = 0 if mini else 6
+            buf = bytes([64 + t - base, 20 - base]) if not i else b""
+            d.frame(track, sector, 1, buf, link, length=2)
+        else:
+            buf = bytes([i]) * 128
+            d.frame(track, sector, 1, buf, link)
+            data.extend(buf)
+    ctrl = d.mount(tmp_path)
+    assert ctrl.read_file("/DATA") == data
+    units, indexes = ctrl.get_file_map_units("/DATA")
+    assert len(units) == 14 and len(indexes) == 2
+    assert (
+        ctrl.filesystem.get_disk_map_layout()["get_sector_type"](indexes[0]) == "index"
+    )
+    ctrl.close_disk()
+    d.frame(t, 8, 1, b"\x00\x01", (t, 9), length=2)
+    fs = d.mount(tmp_path).filesystem
+    with pytest.raises(OSError, match="index"):
+        fs.read_file("/DATA")
+
+
+@pytest.mark.parametrize(
+    "link,owner", [((71, 0), 1), ((70, 0), 1), ((85, 0), 1), ((71, 8), 1), ((0, 0), 2)]
+)
+def test_bad_chain_cannot_borrow_data(tmp_path, link, owner):
+    d = AltairDisk()
+    d.frame(70, 0, data=entry(b"BROKEN", 71, 0) + entry(b"GOOD", 71, 8) + b"\xff")
+    d.frame(71, 0, owner, b"x" * 128, link)
+    d.frame(71, 8, 2, b"other")
+    ctrl = d.mount(tmp_path)
+    fs = ctrl.filesystem
+    assert not fs.check()
+    assert "DMG" in fs.list_directory("/")[0].attributes
+    with pytest.raises(OSError):
+        fs.read_file("/BROKEN")
+    assert fs.read_file("/GOOD") == b"other"
+    assert ctrl.get_file_map_units("/BROKEN") == ([], [])
+
+
+def test_invalid_directory_never_mounts_as_native(tmp_path):
+    d = AltairDisk(True)
+    d.raw[34 * 16 * 137 + 4] ^= 1
+    path = tmp_path / "bad.dsk"
+    path.write_bytes(d.raw)
+    ctrl = DiskController()
+    ctrl.open_disk(str(path))
+    assert ctrl.filesystem is None and ctrl.driver.read_only
+    assert ctrl.disk.inspect_sector(34 * 16).info.flags == {"damaged"}
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    import os
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PyQt6.QtWidgets import QApplication
+
+    return QApplication.instance() or QApplication([])
+
+
+def test_save_as_preserves_frames(qapp, tmp_path):
+    from PyQt6.QtWidgets import QWidget
+
+    from fatfloppy.gui.dialogs import SaveAsDialog
+
+    assert qapp
+    parent = QWidget()
+    parent.controller = ctrl = AltairDisk(True).mount(tmp_path)
+    dialog = SaveAsDialog(
+        ctrl.driver.file_path, "MITS_DSK", parent, ctrl.physical_format
+    )
+    assert dialog.driver_combo.count() == 1
+    assert dialog.driver_combo.currentData() == "MITS_DSK"
+    dialog.close()
+    parent.close()

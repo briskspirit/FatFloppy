@@ -98,7 +98,7 @@ class FileInfo:
     name: str
     size: int
     is_dir: bool
-    datetime: datetime.datetime
+    datetime: Optional[datetime.datetime]
     attributes: str
     starting_cluster: int = 0
     extra_data: Optional[Any] = None

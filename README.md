@@ -1,6 +1,6 @@
 # FatFloppy
 
-FatFloppy is a PyQt6-based graphical utility for browsing and managing vintage floppy disk images and physical disks via Greaseweazle hardware. It supports FAT12, CP/M, HDOS, Commodore CBM DOS, DEC RT-11, and Apollo DOMAIN filesystems (wbak backups and native AEGIS volumes) across multiple disk image formats (IMG, IMD, H17, MITS DSK, D64/D71/D81, Apollo floppy, and Teledisk TD0 archives). This is an **alpha version**, with core features working but more to come.
+FatFloppy is a PyQt6-based graphical utility for browsing and managing vintage floppy disk images and physical disks via Greaseweazle hardware. It supports FAT12, CP/M, native Altair DOS and Disk BASIC, HDOS, Commodore CBM DOS, DEC RT-11, and Apollo DOMAIN filesystems (wbak backups and native AEGIS volumes) across multiple disk image formats (IMG, IMD, H17, MITS DSK, D64/D71/D81, Apollo floppy, and Teledisk TD0 archives). This is an **alpha version**, with core features working but more to come.
 
 [![License: Unlicense](https://img.shields.io/badge/License-Unlicense-yellow.svg)](https://unlicense.org)
 
@@ -35,6 +35,7 @@ with a color-coded logical disk map on the right.*
 |---|:-:|:-:|---|---|
 | **FAT12** (DOS 1.x–3.x) | ✓ | ✓ | IMG, IMD, TD0 | incl. no-BPB DOS 1.x, DEC Rainbow RX50, 86-DOS |
 | **CP/M 2.2** | ✓ | ✓ | IMG, IMD, H17, MITS DSK, TD0 | many OEM layouts; unknown DPBs inferred from the disk |
+| **Altair DOS / Disk BASIC** | ✓ | — | MITS DSK | 8" and 5.25" Mini-Disk, including data-only media |
 | **HDOS** (Heath/Zenith) | ✓ | ✓ | IMG (H8D), H17 | H17/H37/H47 controller geometries |
 | **CBM DOS** (Commodore 1541/1571/1581) | ✓ | ✓ | D64, D71, D81 | REL files, 1581 partitions; error-byte variants preserved; 42-track D64 read-only |
 | **RT-11** (DEC RX01/RX02/RX50) | ✓ | ✓ | IMG, IMD, TD0 | physical & logical sector-order conventions auto-resolved |
@@ -262,6 +263,27 @@ read-only previews.
 - **Check**: a VALIDATE-style filesystem check walks the directory segment
   chain and flags overlapping file runs, runs past the end of the device,
   broken or cyclic segment links, and missing end-of-segment markers.
+
+### MITS Altair DOS and Disk BASIC
+
+Open an 8-inch or Mini-Disk `.dsk` with **Open Image**. The native reader
+uses the file number, byte count, checksum and link in each 137-byte frame.
+A bare dump of 128-byte payloads lacks those fields. **Save As** makes an
+exact DSK copy. The existing CP/M writer remains available on CP/M media.
+
+- Sequential files follow recorded links in order. Extraction retains the
+  final byte count, including any trailing zero or control characters.
+- Random files contain two index sectors. The map outlines those separately.
+  Extraction includes all allocated 128-byte records after the index, which
+  may include records the program never wrote.
+- A file marked **DMG** has a broken chain, bad checksum or conflicting
+  ownership. Use the sector inspector to examine the disk. FatFloppy
+  refuses to assemble such a file from suspect sectors.
+- Boot-only media without a directory can be inspected as sectors.
+
+The layout follows [Altair DOS Appendix B](https://deramp.com/downloads/altair/software/manuals/Altair%20DOS%20User%27s%20Manual.pdf#page=105),
+[Disk BASIC Appendix H](https://deramp.com/downloads/altair/software/manuals/BASIC%20Manual%2077%20%284.1%29.pdf#page=120)
+and the [Mini-Disk addendum](https://deramp.com/downloads/mfe_archive/010-S100%20Computers%20and%20Boards/00-MITS/30-Disk%20Storage%20Devices/Disk%20Layout.pdf).
 
 ### Apollo DOMAIN wbak Notes
 

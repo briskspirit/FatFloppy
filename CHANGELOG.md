@@ -35,9 +35,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Browse and extract native Altair DOS and Disk BASIC images read-only.
+  Inspect sector links, random file indexes and conflicting ownership on
+  8-inch and 5.25-inch MITS disks.
+
 - Navigate the logical map with the mouse or keyboard, zoom, pan and jump
   directly to a sector. Inspect and export complete decoded payloads.
-- Follow file ownership in either direction on all seven built-in filesystems.
+- Follow file ownership in either direction on the built-in filesystems.
 - Search names, stored file contents or disk sectors with text or hex patterns.
   Reveal individual parts of a match, including across fragmented files.
 

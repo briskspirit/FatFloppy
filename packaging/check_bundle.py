@@ -12,7 +12,7 @@ from fatfloppy.bundle_check import inventory
 
 RESOURCES = Path(__file__).resolve().parents[1] / "tests/resources"
 
-# Each real image exercises automatic driver detection and a known file read.
+# Each image exercises automatic driver detection and a known file read.
 # Apollo hashes are from independent reference dumps (tests 51 and 54). The
 # Z-100 hash was derived directly from expanded IMD blocks (test_cpm_dpb_safety).
 SAMPLES = {
@@ -57,6 +57,13 @@ SAMPLES = {
         "TD0",
         "CPM",
         "e5d6f72490db0f1aa5ca4826fc6d0644604eae71ed8df4e611233d8c3e3ac401",
+    ),
+    # Synthetic data-only Mini-Disk with a sequential BASIC source file.
+    "mits/synthetic_altair_mini.dsk": (
+        "/HELLO",
+        "MITS_DSK",
+        "ALTAIR",
+        "f453aa85e4f3b155f42cb8f5cda857e0cbf92f45cf7ec7a1582a817400c07ced",
     ),
     "mits/cpm22at11_mini_5inch.dsk": (
         "/AFORMAT.COM",

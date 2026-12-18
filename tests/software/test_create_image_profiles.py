@@ -34,7 +34,10 @@ def test_create_choices_cover_writable_profiles_for_each_size(size, default):
     assert names == {
         name
         for name, p in profiles.items()
-        if size in p.media_sizes and not name.startswith("apollo_")
+        if size in p.media_sizes
+        and not getattr(
+            FilesystemRegistry.get_by_name(p.get_filesystem_type()), "read_only", False
+        )
     }
     if size == "5.25":
         assert "dec_rainbow_400k" in names

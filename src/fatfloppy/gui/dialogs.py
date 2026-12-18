@@ -827,6 +827,22 @@ class SaveAsDialog(QDialog):
             self.current_driver_type if self.current_source else None,
         )
 
+        driver = getattr(getattr(parent, "controller", None), "driver", None)
+        if (
+            self.current_source
+            and driver
+            and driver.driver_type == self.current_driver_type
+        ):
+            try:
+                driver.validate_conversion_source()
+            except (OSError, ValueError) as exc:
+                # A decoded conversion can discard irreplaceable frame metadata.
+                self._outputs = {
+                    k: v
+                    for k, v in self._outputs.items()
+                    if k == self.current_driver_type
+                }
+                self.setToolTip(str(exc))
         self._init_ui()
 
     def get_selection(self) -> tuple[str, str]:
