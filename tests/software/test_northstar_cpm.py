@@ -158,10 +158,7 @@ def test_cpm_nsi_copy_only(controller, tmp_path):
     assert path.read_bytes() == copy.read_bytes() == image
 
 
-@pytest.mark.parametrize(
-    "variant", ["unique", "ambiguous", "other_skew", "no_data", "raw"]
-)
-def test_erased_system_tracks_need_unique_default_layout(controller, tmp_path, variant):
+def _erased_disk(variant):
     image, data = _image(0x90)
     image[: 20 * 512] = b"\xe5" * (20 * 512)
     # Only the four sectors in Lifeboat order are directory material.
@@ -182,18 +179,69 @@ def test_erased_system_tracks_need_unique_default_layout(controller, tmp_path, v
     if variant == "other_skew":
         image[23 * 512 : 24 * 512] = image[26 * 512 : 27 * 512]
         image[26 * 512 : 27 * 512] = b"x" * 512
-    path = tmp_path / ("data.img" if variant == "raw" else "data.NSI")
+    return image, data
+
+
+@pytest.mark.parametrize("extension", [".img", ".dsk", ".nsi"])
+def test_erased_tracks_keep_file_bytes_on_fresh_reopen(controller, tmp_path, extension):
+    image, data = _erased_disk("unique")
+    source = tmp_path / "source.NSI"
+    source.write_bytes(image)
+    assert controller.open_disk(str(source))
+    copy = tmp_path / ("copy" + extension)
+    assert controller.export_disk(str(copy), "IMG")
+    controller.close_disk()
+    assert source.read_bytes() == copy.read_bytes() == image
+    assert controller.open_disk(str(copy))
+    assert controller.detect_format()[0] == "cpm_5.25_northstar_ssdd_1k"
+    [doc] = controller.filesystem.list_directory("/")
+    assert doc.name == "/.DOC" and doc.path == "/U3:/.DOC"
+    assert controller.read_stored_file(doc.path) == data
+    assert controller.filesystem.suggest_host_name(doc.name) == "_.DOC"
+    assert controller.driver.read_only and controller.write_block_reason
+
+
+@pytest.mark.parametrize("variant", ["ambiguous", "other_skew", "no_data"])
+def test_erased_system_tracks_need_unique_default_layout(controller, tmp_path, variant):
+    image, _ = _erased_disk(variant)
+    path = tmp_path / "data.NSI"
     path.write_bytes(image)
     assert controller.open_disk(str(path))
-    if variant == "unique":
-        assert controller.detect_format()[0] == "cpm_5.25_northstar_ssdd_1k"
-        [doc] = controller.filesystem.list_directory("/")
-        assert doc.name == "/.DOC" and doc.path == "/U3:/.DOC"
-        assert controller.read_stored_file(doc.path) == data
-        assert controller.filesystem.suggest_host_name(doc.name) == "_.DOC"
-    elif variant == "raw":
-        assert controller.detect_format()[0] != "cpm_5.25_northstar_ssdd_1k"
-    else:
-        assert controller.filesystem is None
-    if variant != "raw":
-        assert controller.driver.read_only
+    assert controller.filesystem is None and controller.driver.read_only
+    copy = tmp_path / "sector-only.nsi"
+    assert controller.export_disk(str(copy), "IMG")
+    target = tmp_path / "backup.dsk"
+    target.write_bytes(b"keep")
+    with pytest.raises(ValueError, match="nsi"):
+        controller.export_disk(str(target), "IMG")
+    assert target.read_bytes() == b"keep"
+    controller.close_disk()
+    assert copy.read_bytes() == image
+    assert controller.open_disk(str(copy))
+    assert controller.filesystem is None and controller.driver.read_only
+
+
+def test_unidentified_nsi_dialog_requires_suffix(controller, tmp_path):
+    from PyQt6.QtWidgets import QApplication, QWidget
+
+    from fatfloppy.gui.dialogs import SaveAsDialog
+
+    app = QApplication.instance() or QApplication([])
+    path = tmp_path / "unknown.NSI"
+    path.write_bytes(bytes(89_600))
+    assert controller.open_disk(str(path))
+    parent = QWidget()
+    parent.controller = controller
+    dialog = SaveAsDialog(str(path), "IMG", parent, controller.physical_format)
+    try:
+        assert dialog.driver_combo.count() == 1
+        assert dialog.driver_combo.currentText().endswith("(.nsi)")
+        assert dialog.get_selection() == (str(tmp_path / "unknown-copy.NSI"), "IMG")
+        for file_name in ("copy.img", "copy.bin", "disk"):
+            dialog.file_name_input.setText(file_name)
+            with pytest.raises(ValueError, match="nsi"):
+                dialog.get_selection()
+    finally:
+        dialog.close()
+        parent.close()
+        app.processEvents()

@@ -321,10 +321,11 @@ safe character when saving it to the host.
 
 For CP/M, FatFloppy checks the format marker or a known single-density
 BIOS parameter block against the file allocations. This distinguishes the
-two 175 KiB layouts. For 175 KiB `.nsi` data disks with two erased system
+two 175 KiB layouts. For 175 KiB data disks with two erased system
 tracks, the Lifeboat default must be the only consistent match across
 the two block sizes and nine sector steps. Ambiguous images stay in sector
-view. **Reopen with profile** allows manual selection when you know which
+view. Keep the `.nsi` extension on unidentified or manually selected images
+so that a fresh open retains the read-only layout. **Reopen with profile** allows manual selection when you know which
 layout the original system used. Double-density CP/M uses sector order
 `0 5 1 6 2 7 3 8 4 9`. The sector inspector still shows the controller order.
 See the [Lifeboat CP/M supplement](https://deramp.com/downloads/north_star/software/manuals/Lifeboat%20CPM%2022.pdf#page=22)

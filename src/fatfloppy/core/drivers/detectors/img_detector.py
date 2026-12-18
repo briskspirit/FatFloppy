@@ -102,21 +102,29 @@ class IMGFormatDetector(FormatDetector):
         logger.debug("Phase 2: Variant testing")
         result = self._try_variant_testing()
         if result[0] or result[1]:
+            if result[1] and is_northstar(result[2]):
+                self.driver.required_copy_suffix = None
             logger.info(f"Phase 2 succeeded: {result[0] or 'filesystem detected'}")
             return result
 
         size = len(self.driver.image_data)
         layout = northstar_cpm_layout(self.driver.image_data)
         suffix = Path(getattr(self.driver, "file_path", "") or "").suffix.lower()
+        # An unlabelled D16 data disk has no FORMAT slot. Probe the same
+        # strict layout on a renamed raw copy before generic CP/M inference
+        # can substitute 18-sector tracks and silently shuffle file data.
+        if not layout and size == NSI_SIZES[1]:
+            profile = self.known_formats.get(NORTHSTAR_CPM_LAYOUTS[0x90][0])
+            if profile:
+                pf = copy.deepcopy(profile.physical_format)
+                self.disk.set_geometry(pf)
+                if erased_system_tracks_match(self.disk, profile.filesystem_config):
+                    self.driver.required_copy_suffix = None
+                    return profile.name, profile.filesystem_config, pf
+
         if (layout and size <= layout[1]) or (size in NSI_SIZES and suffix == ".nsi"):
             pf = northstar_geometry(size if size in NSI_SIZES else layout[1])
             self.disk.set_geometry(pf)
-            if not layout and size == NSI_SIZES[1]:
-                profile = self.known_formats.get(NORTHSTAR_CPM_LAYOUTS[0x90][0])
-                if profile and erased_system_tracks_match(
-                    self.disk, profile.filesystem_config
-                ):
-                    return profile.name, profile.filesystem_config, pf
             # A damaged or ambiguous NSI stays available for sector inspection.
             return None, None, pf
 

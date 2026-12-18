@@ -833,6 +833,7 @@ class SaveAsDialog(QDialog):
             self.current_driver_type if self.current_source else None,
         )
 
+        self._required_copy_suffix = None
         driver = getattr(getattr(parent, "controller", None), "driver", None)
         if (
             self.current_source
@@ -849,6 +850,14 @@ class SaveAsDialog(QDialog):
                     if k == self.current_driver_type
                 }
                 self.setToolTip(str(exc))
+            self._required_copy_suffix = getattr(driver, "required_copy_suffix", None)
+            if self._required_copy_suffix:
+                self._outputs = {
+                    self.current_driver_type: (
+                        driver.driver_description,
+                        [self._required_copy_suffix],
+                    )
+                }
         self._init_ui()
 
     def get_selection(self) -> tuple[str, str]:
@@ -879,6 +888,10 @@ class SaveAsDialog(QDialog):
         from ..core.driver_factory import DriverFactory
 
         suffix = file_path.suffix.lower()
+        if self._required_copy_suffix and suffix != self._required_copy_suffix:
+            raise ValueError(
+                f"Keep the {self._required_copy_suffix} extension to reopen this image safely."
+            )
         if (
             suffix in DriverFactory.get_extension_to_drivers_map()
             and suffix not in self._outputs[driver_type][1]

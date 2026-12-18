@@ -62,6 +62,9 @@ class IMGImageDriver(DiskIODriver):
         self.file_path: str = file_path
         self.physical_format: Optional[PhysicalFormat] = None
         self.read_only = self._nsi_file
+        # Until content detection proves the layout independently, dropping
+        # this suffix would also drop the raw, read-only inspection policy.
+        self.required_copy_suffix = ".nsi" if self._nsi_file else None
         self.physical_format_set: bool = False
         self.uses_physical_heads: bool = False
         self.dirty: bool = False

@@ -1455,13 +1455,19 @@ class DiskController:
             f"Same format export ({disk_type}): copying file and reopening"
         )
 
+        target = Path(target_path)
+        required_suffix = getattr(self.driver, "required_copy_suffix", None)
+        if required_suffix and target.suffix.lower() != required_suffix:
+            raise ValueError(
+                f"Keep the {required_suffix} extension so this image reopens safely."
+            )
+
         format_info = None
         if self.physical_format:
             format_info = {"physical_format": copy.deepcopy(self.physical_format)}
             if self.active_filesystem_config:
                 format_info["filesystem_config"] = self.active_filesystem_config
 
-        target = Path(target_path)
         try:
             # Flush without giving up the source until a complete copy is ready.
             self.flush()
@@ -1470,9 +1476,14 @@ class DiskController:
             ) as staging_dir:
                 staged = Path(staging_dir) / target.name
                 shutil.copy2(source_path, staged)
-                return self._publish_staged_image(
+                success = self._publish_staged_image(
                     staged, target, disk_type, format_info
                 )
+                # The adopted copy was reopened with explicit geometry, so
+                # preserve any proof from automatic detection of the source.
+                if success and hasattr(self.driver, "required_copy_suffix"):
+                    self.driver.required_copy_suffix = required_suffix
+                return success
         except Exception as e:
             self.logger.error(f"Same-format export failed: {e}")
             raise OSError(f"Export failed: {e}") from e
