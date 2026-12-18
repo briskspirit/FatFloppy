@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Respect H17 draft record boundaries and error fields. Detect both MITS
+  minifloppy boot layouts and reject raw sector offsets outside their track.
+- Keep the hard-link extraction check compatible with Python 3.9.
+
 - Stage image edits, directory operations and folder imports before updating
   the source. Detect stale saves, conflicting FAT copies and import collisions.
 - Protect the open image during extraction, isolate drags and report failed
@@ -30,6 +34,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `FATFLOPPY_LOG_LEVEL=DEBUG`.
 
 ### Added
+
+- Navigate the logical map with the mouse or keyboard, zoom, pan and jump
+  directly to a sector. Inspect and export complete decoded payloads.
+- Follow file ownership in either direction on all seven built-in filesystems.
+- Search names, stored file contents or disk sectors with text or hex patterns.
+  Reveal individual parts of a match, including across fragmented files.
 
 - Save pending edits to a separate host file after a conflict.
 - Verify frozen plugin inventories and reference-image reads in release CI.

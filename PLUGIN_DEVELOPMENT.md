@@ -72,6 +72,24 @@ class MyFilesystem(Filesystem):
   or read-only, `PermissionError` for protected entries, `FileNotFoundError` for
   missing paths. Read-only filesystems raise `OSError` from their mutators.
 
+### Byte ownership
+
+Optionally implement `iter_file_spans(path)` to enable file-content search
+and navigation from a sector to its owning entries. Use the exact operation
+path returned by the listing. Yield `fatfloppy.core.ownership.FileSpan`
+objects in stored file order. Split ranges at sector boundaries and EOF.
+Use `geometry.sector_lba(cylinder, head, index)` for the map position.
+
+```python
+yield FileSpan(lba, sector_offset=2, length=100, file_offset=0)
+yield FileSpan(lba, sector_offset=102, length=154, file_offset=None, role="slack")
+```
+
+Only `data` spans with known file offsets participate in content searches.
+Leave holes in the offsets wherever storage is absent. Exclude synthesized
+padding and bytes belonging to other volumes. The default hook yields no
+spans. Filename and disk searches still work independently.
+
 ### Auto‑Discovery
 Your filesystem plugin is automatically:
 - **Discovered** on import.
@@ -132,6 +150,18 @@ class MyCustomDriver(DiskIODriver):
 - **Implement all abstract methods** from the `DiskIODriver` base class.
 - **Override `validate_for_opening(source, **kwargs) -> (bool, error)`** with a cheap content check (magic bytes, CRC, exact file size). Auto-detection selects the first driver, in priority order, whose `validate_for_opening` accepts the file — a driver that accepts everything would shadow every lower-priority driver.
 - **Place the file in** `src/fatfloppy/core/drivers/`.
+
+### Read-only sector metadata
+
+Override `describe_sector(cylinder, head, sector)` to return
+`fatfloppy.core.sectors.SectorMetadata` without reading media. Arguments
+follow the same head mapping and zero-based logical index as `read_sector`.
+Leave `sector_id` unset to use the active translation table. Supply
+`get_recorded_sector_size` for per-record lengths. A complete suspect payload
+uses the `damaged` flag. Use `missing`, `truncated` or `unreadable` when a
+compatibility read would return filler. These flags keep synthesized bytes
+out of the inspector, export and search. The optional `detail` field is
+plain text shown alongside the flags.
 
 ### Constructor Signatures
 The `DriverFactory` automatically maps arguments from `controller.open_disk()` to your driver's `__init__` method. To ensure compatibility, your constructor must use specific parameter names:

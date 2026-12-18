@@ -23,7 +23,8 @@ with a color-coded logical disk map on the right.*
 - **File Operations**: Read, write, delete files, and create directories
 - **Create & Format**: Make new blank images and format them to a chosen profile
 - **Drag and Drop**: Extract files to your OS or add files to the disk
-- **Disk Map**: Visualize sector usage with head-switching for double-sided disks
+- **Interactive disk map** with sector inspection, export and links to owning files
+- **Find** by filename, stored file contents or decoded disk bytes
 - **Format Detection**: Content-based auto-detection picks the right driver and
   format from the file's contents (not just its extension), or allows custom
   parameters
@@ -149,6 +150,52 @@ export FatFloppy opens the new image.
 - If another program or window changed the open image, save pending text
   using **File > Save Edited File to Computer…** before reopening. This
   writes a single file to the host and keeps the editor changes pending.
+
+### Inspecting a disk
+
+Click a sector to place the cursor. The outline and dot follow the cursor
+while the green fill continues to show the selected file. Crosshatching
+indicates damage or unavailable data. Use the arrow keys to move on the
+visible side, or **Go to Sector** to jump by LBA or cylinder, head and index.
+All start at zero. The sector ID comes from the recording or the active layout
+and may differ from the index. LBA counts described sectors in cylinder and
+head order, even on mixed-size tracks. It skips tracks absent from the layout.
+
+Zoom with the wheel, pinch or **+** and **−**. Drag the enlarged disk to pan.
+**Home** or **Fit** restores the full map. **Escape** clears the cursor.
+
+Double-click a sector or press **Enter** on the map to open the read-only
+**Sector Inspector**. It shows decoded bytes, their offsets and ASCII, along
+with any capture warnings. **Previous** and **Next** can cross disk sides.
+On a physical drive, choose **Inspect** to read after moving the cursor.
+**Copy Hex** copies the payload. **Export** writes it to a host file.
+Incomplete sectors cannot be exported. Damaged data needs a new destination.
+
+Right-click a file and choose **Show on Disk** to jump to its first mapped
+sector. **Show File** in the inspector returns to the browser row. If several
+entries share a sector, choose one from **Show Files**. Space outside the file
+can belong to its allocation without contributing bytes to its contents.
+
+### Finding data
+
+Use **Find** (Ctrl+F or ⌘F). Double-click a result to navigate. Expand a
+multi-sector result to inspect each part of the match. Ctrl+G or ⌘G advances
+to the next result. Add Shift to go back.
+
+| Scope | What the search covers |
+| --- | --- |
+| File names | Part of a displayed name or a wildcard such as `*.COM` or `DISK?.TXT` in any folder |
+| File contents | Mapped bytes of stored files in file order, including fragmented files and record padding |
+| Disk bytes | Decoded sectors in map order, including unused space, file slack and filesystem metadata |
+
+Disk search also works without a recognized filesystem. For byte searches,
+choose ASCII, CP437, PETSCII or Hex. A hex query such as `41 ?? 43` matches
+any single byte between `41` and `43`. PETSCII uses FatFloppy’s filename
+mapping, with `~hh` for an escaped byte. Searches use the mounted disk,
+excluding unsaved editor text, missing sector data, synthesized gaps and
+other volumes of a backup set. A complete but suspect capture remains
+searchable with a warning. Byte patterns can contain up to 1,024 bytes.
+Find stops at 1,000 matches or 8,192 contributing ranges, whichever comes first.
 
 ### Import, extraction and recovery
 
