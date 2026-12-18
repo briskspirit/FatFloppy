@@ -76,7 +76,11 @@ class NorthStarDrive:
     def read_track(self, logical):
         cylinder, head = self._seek(logical)
         for attempt in range(2):
-            flux = self.board.read_track(revs=_PULSES)
+            # Bound the request in firmware too. If the index signal drops
+            # out after the first pulse, flux data can still arrive over USB.
+            flux = self.board.read_track(
+                revs=_PULSES, ticks=self.board.sample_freq // 2
+            )
             if identify_northstar(flux, self.double_step) != self.rpm:
                 raise OSError("North Star drive speed changed during capture")
             if not flux.list:

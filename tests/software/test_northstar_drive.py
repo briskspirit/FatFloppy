@@ -212,3 +212,21 @@ def test_failed_update_locks_drive_and_forgets_snapshot(monkeypatch, swap):
         driver.apply_northstar_image(raw)
     controller.close_disk()
     assert board.closed and board.motor_starts == 2
+
+
+def test_loss_of_index_after_measurement_has_a_firmware_deadline(monkeypatch):
+    driver, board, _ = _drive(monkeypatch)
+    stream = board._read_stream
+
+    def lose_index(track, ticks, indices):
+        if indices:
+            assert ticks == board.sample_freq // 2
+            # Keep delivering flux but stop reporting hard-sector edges.
+            board.first_sector = 0
+            board.holes = (0,)
+        return stream(track, ticks, indices)
+
+    board._read_stream = lose_index
+    with pytest.raises(OSError, match="11 pulses"):
+        driver.initialize()
+    assert board.closed and not board.motor and not board.writes
