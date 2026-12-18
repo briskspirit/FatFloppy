@@ -286,3 +286,20 @@ def test_fresh_spindle_measurement_at_each_write(monkeypatch):
     driver.write_northstar_disk(data, confirm_overwrite=True)
     assert len(board.writes) == 35
     assert board.hard_sector_ticks == [int(board.ticks / 10)] * 35
+
+
+@pytest.mark.parametrize("recording", ["northstar.fm.ss", "northstar.mfm.ss"])
+def test_fit_records_to_nonuniform_holes(monkeypatch, recording):
+    driver, board, data = _drive(monkeypatch, recording, blank=True)
+    # Hole 5 is half a millisecond late. Equal-sized records would arrive
+    # before our controller timing guard despite a perfect 300 RPM spindle.
+    holes = list(board.holes)
+    holes[5] += board.sample_freq // 2000
+    board.holes = tuple(holes)
+    board.passive_writes = True
+    driver.read_only = False
+    driver.write_northstar_disk(data, confirm_overwrite=True)
+    assert len(board.writes) == 35
+    driver.initialize()
+    assert driver.image_data == data
+    driver.close()

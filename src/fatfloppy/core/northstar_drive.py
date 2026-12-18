@@ -1,6 +1,7 @@
 """North Star physical recordings. Caller owns the selected, spinning drive."""
 
-from statistics import median
+from itertools import accumulate
+from statistics import mean, median
 
 from .drive_activity import drive_activity, drive_cancelled
 from .northstar import NORTHSTAR_FORMATS, northstar_ch, northstar_geometry
@@ -43,6 +44,34 @@ def identify_northstar(flux, double_step: bool) -> int:
         f"North Star requires a 300 RPM drive (measured {rpm:.1f} RPM). "
         "360 RPM is supported only for double-step reading."
     )
+
+
+def _align_gaps(track, timing):
+    """Fit the encoded records to the measured positions of the punched holes."""
+    master = track.master_track()
+    # GW emits ten equal slots. Preserve the encoded clock and all data.
+    # Adjust only trailing zero runs, by complete clock/data pairs. Round
+    # the absolute position of each hole so errors cannot accumulate.
+    periods = [mean(values) for values in zip(*timing.sector_list)]
+    length = len(master.bits)
+    width = length // 10
+    ends = [2 * round(t * length / (2 * sum(periods))) for t in accumulate(periods)]
+    widths = [end - start for start, end in zip([0] + ends[:-1], ends)]
+    if widths == master.hardsector_bits:
+        return master
+    # Reserve room for the check character plus a trailing gap.
+    minimum = (track.presync_bytes + track.sync_bytes + track.bps + 1 + 8) * 16
+    if min(widths) < minimum or ends[-1] != length:
+        raise OSError("Insufficient space between North Star sector holes")
+    aligned = master.bits[:0]
+    for i, target in enumerate(widths):
+        slot = master.bits[i * width : (i + 1) * width]
+        aligned.extend(slot[:target])
+        if target > width:
+            aligned.extend(slot[-2:] * ((target - width) // 2))
+    master.bits = aligned
+    master.hardsector_bits = widths
+    return master
 
 
 def _verify_sync(track, flux):
@@ -166,7 +195,7 @@ class NorthStarDrive:
         # the final record relative to its hole. Retime after every seek.
         timing = self._read_flux()
         ticks = timing.ticks_per_rev
-        flux = track.master_track().flux_for_writeout(cue_at_index=True)
+        flux = _align_gaps(track, timing).flux_for_writeout(cue_at_index=True)
         # Unlike an IBM index, the firmware must recognize the *second*
         # short interval as sector zero. The parameter is one sector period.
         self.write_started = True
