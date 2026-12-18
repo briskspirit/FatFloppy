@@ -269,6 +269,10 @@ read-only previews.
 
 ### MITS Altair DOS and Disk BASIC
 
+On both native Altair and North Star DOS disks, the browser shows bytes
+outside printable ASCII as hex in angle quotes, such as `‹A4›`. An Altair
+name made of spaces appears as `‹20›`. Case-distinct names remain separate.
+
 Open an 8-inch or Mini-Disk `.dsk` with **Open Image**. The native reader
 uses the file number, byte count, checksum and link in each 137-byte frame.
 A bare dump of 128-byte payloads lacks those fields. **Save As** makes an

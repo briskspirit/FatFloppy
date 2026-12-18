@@ -8,7 +8,7 @@ from struct import Struct
 from ..format_profile import FormatProfile
 from ..northstar import NSI_SIZES, has_cpm_marker, is_northstar, northstar_geometry
 from ..ownership import FileSpan
-from ._flat import Catalog, FlatFile, ReadOnlyFlatFilesystem
+from ._flat import Catalog, FlatFile, ReadOnlyFlatFilesystem, catalog_name
 
 _ENTRY = Struct("<8sHHB3s")
 _TYPES = {0: "FILE", 1: "GO", 2: "BASIC", 3: "DATA", 5: "EDIT", 8: "XEK"}
@@ -68,9 +68,9 @@ class NorthStarDOSFilesystem(ReadOnlyFlatFilesystem):
             if raw_name == b" " * 8:
                 # The unused tail of a deleted entry may still contain addresses.
                 continue
-            name = raw_name.rstrip(b" ").decode("ascii")
+            name = catalog_name(raw_name)
             if (
-                not name.isprintable()
+                raw_name == bytes(8)
                 or " " in name
                 or "," in name
                 or start + count > total

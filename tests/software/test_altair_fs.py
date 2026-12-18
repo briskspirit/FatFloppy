@@ -245,3 +245,22 @@ def test_basic_preview_is_separate_from_stored_bytes(qapp, tmp_path, monkeypatch
         w.close()
         w.deleteLater()
         qapp.processEvents()
+
+
+def test_altair_binary_and_case_distinct_names(tmp_path):
+    d = AltairDisk(True)
+    names = [b"X\x80", b"Y\0Z", b" ", b"ABC", b"abc", b"X<80>", b"A\xff"]
+    slots = bytearray()
+    for i, raw_name in enumerate(names):
+        slots.extend(entry(raw_name, 2 + i, 0))
+        d.frame(2 + i, 0, i + 1, bytes([i]))
+    d.frame(34, 0, data=slots + b"\xff")
+    c = d.mount(tmp_path)
+    expected = ["X‹80›", "Y‹00›Z", "‹20›", "ABC", "abc", "X<80>", "A‹FF›"]
+    rows = c.list_directory_strict()
+    assert [row["name"] for row in rows] == expected
+    for i, row in enumerate(rows):
+        assert c.read_stored_file(row["path"]) == bytes([i])
+    with pytest.raises(FileNotFoundError):
+        c.read_stored_file("/Abc")
+    c.close_disk()

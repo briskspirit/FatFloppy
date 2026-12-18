@@ -113,7 +113,7 @@ def test_aliases_and_real_file_named_format(ctrl, tmp_path):
         slot(b"DIR", 3, 3, 129),
         slot(b"GO", 6, 1, 129),
         slot(b"DENSITY", 6, 1, 1),
-        slot(b"\x01", 7, 1, 129),
+        slot(bytes(8), 7, 1, 129),
         slot(b"TWO WORD", 6, 1, 129),
         slot(b"A,B", 7, 1, 129),
         slot(b"FORMAT", 0, 0, 0x90),
@@ -159,3 +159,13 @@ def test_nsi_cannot_be_created_or_flushed_as_generic_img(ctrl, tmp_path):
     with pytest.raises(PermissionError):
         driver.flush()
     assert not path.exists()
+
+
+def test_high_bit_name_preserves_other_north_star_files(ctrl, tmp_path):
+    raw = image()
+    raw[80:96] = slot(b'"\xa4"', 9, 1, 130)
+    path = tmp_path / "name.nsi"
+    path.write_bytes(raw)
+    assert ctrl.open_disk(str(path))
+    assert ctrl.read_stored_file('/"‹A4›"') == bytes(512)
+    assert ctrl.read_stored_file("/CHESS/SD") == raw[-1024:]

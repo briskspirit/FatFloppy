@@ -10,6 +10,18 @@ from ..ownership import FileSpan
 from .fs_base import FileInfo, Filesystem
 
 
+def catalog_name(field: bytes) -> str:
+    """Display a space-padded eight-byte name without losing its identity.
+
+    Use delimiters outside ASCII so no literal printable name can collide
+    with an escaped byte. An all-space Altair slot can be a live file.
+    """
+    raw = field.rstrip(b" ")
+    if not raw:
+        return "‹20›"
+    return "".join(chr(b) if 32 <= b < 127 else f"‹{b:02X}›" for b in raw)
+
+
 @dataclass(frozen=True)
 class FlatFile:
     name: str

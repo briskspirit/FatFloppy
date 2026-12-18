@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from ..format_profile import FormatProfile
 from ..ownership import FileSpan
 from ..physical_format import PhysicalFormat, TrackFormat
-from ._flat import Catalog, FlatFile, ReadOnlyFlatFilesystem
+from ._flat import Catalog, FlatFile, ReadOnlyFlatFilesystem, catalog_name
 
 
 @dataclass(frozen=True)
@@ -131,13 +131,9 @@ class AltairFilesystem(ReadOnlyFlatFilesystem):
                 break
             if not slot[0]:
                 continue
-            name = slot[:8].decode("ascii").rstrip(" ")
-            if (
-                not name
-                or not name.isprintable()
-                or name in files
-                or slot[10] not in (2, 4)
-            ):
+            # BASIC 4.1, pp. 52–53: only the first byte is restricted.
+            name = catalog_name(slot[:8])
+            if name in files or slot[10] not in (2, 4):
                 raise ValueError("Invalid Altair directory entry")
             random = slot[10] == 4
             kind = "RANDOM" if random else "SEQ"
