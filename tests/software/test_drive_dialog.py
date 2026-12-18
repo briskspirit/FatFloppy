@@ -1,6 +1,7 @@
 """The drive picker is usable before connecting USB and never probes it on the GUI thread."""
 
 import os
+from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -10,7 +11,12 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QDialogButtonBox
 
 from fatfloppy.core.drive_settings import DriveSettings
-from fatfloppy.gui.dialogs import DriveSelectionDialog, DriveSettingsDialog
+from fatfloppy.core.northstar import NORTHSTAR_FORMATS, northstar_geometry
+from fatfloppy.gui.dialogs import (
+    DriveSelectionDialog,
+    DriveSettingsDialog,
+    SaveAsDialog,
+)
 
 
 @pytest.fixture
@@ -209,3 +215,25 @@ def test_northstar_picker_requires_explicit_525_recording_and_locks_double_step(
     d.size_combo.setCurrentIndex(d.size_combo.findData("8"))
     assert d.format_combo.findData(recording) == -1
     assert not d.northstar_format and d.recording_hint.isHidden()
+
+
+@pytest.mark.parametrize("filesystem", [None, "NSDOS", "CPM"])
+def test_physical_northstar_exports_preserve_nsi_order(
+    drive_dialog, tmp_path, filesystem
+):
+    drive_dialog.controller = SimpleNamespace(
+        filesystem=SimpleNamespace(filesystem_type=filesystem) if filesystem else None
+    )
+    geometry = northstar_geometry(NORTHSTAR_FORMATS["northstar.mfm.ds"])
+    dialog = SaveAsDialog(None, "physical", drive_dialog, geometry)
+    assert dialog.driver_combo.count() == 1
+    dialog.directory_input.setText(str(tmp_path))
+    assert dialog.get_selection() == (str(tmp_path / "disk.nsi"), "IMG")
+    for suffix in (".img", ".dsk", ".imd", ".other", ""):
+        name = "archive" + suffix
+        dialog.file_name_input.setText(name)
+        if filesystem and suffix in (".img", ".dsk"):
+            assert dialog.get_selection() == (str(tmp_path / name), "IMG")
+        else:
+            with pytest.raises(ValueError, match="nsi"):
+                dialog.get_selection()

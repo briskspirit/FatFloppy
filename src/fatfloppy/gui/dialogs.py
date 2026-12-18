@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..core.drive_settings import DriveSettings
+from ..core.northstar import is_northstar
 
 logger = logging.getLogger(__name__)
 
@@ -979,8 +980,22 @@ class SaveAsDialog(QDialog):
         )
 
         self._required_copy_suffix = None
-        driver = getattr(getattr(parent, "controller", None), "driver", None)
-        if (
+        controller = getattr(parent, "controller", None)
+        driver = getattr(controller, "driver", None)
+        self._northstar_capture = (
+            self.current_driver_type == "PHYSICAL" and is_northstar(geometry)
+        )
+        if self._northstar_capture:
+            # Preserve the controller-order sectors in a raw NSI. An unknown
+            # filesystem cannot distinguish this geometry on a generic .img.
+            fs = getattr(controller, "filesystem", None)
+            extensions = [".nsi"]
+            if getattr(fs, "filesystem_type", None) in ("NSDOS", "CPM"):
+                extensions.extend((".dsk", ".img"))
+            else:
+                self._required_copy_suffix = ".nsi"
+            self._outputs = {"IMG": ("North Star sector image", extensions)}
+        elif (
             self.current_source
             and driver
             and driver.driver_type == self.current_driver_type
@@ -1037,11 +1052,11 @@ class SaveAsDialog(QDialog):
             raise ValueError(
                 f"Keep the {self._required_copy_suffix} extension to reopen this image safely."
             )
-        if (
-            suffix in DriverFactory.get_extension_to_drivers_map()
-            and suffix not in self._outputs[driver_type][1]
-        ):
-            raise ValueError(f"{suffix} cannot represent this image layout.")
+        if suffix not in self._outputs[driver_type][1]:
+            if self._northstar_capture:
+                raise ValueError("Use .nsi, .dsk or .img to save this North Star disk.")
+            if suffix in DriverFactory.get_extension_to_drivers_map():
+                raise ValueError(f"{suffix} cannot represent this image layout.")
         return str(file_path), driver_type
 
     def _create_buttons(self, layout: QVBoxLayout) -> None:
