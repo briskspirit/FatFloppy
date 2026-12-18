@@ -39,7 +39,6 @@ MITS_DATA_TRACK_CHECKSUM_COUNT = 2
 
 MITS_STOP_BYTE = 0xFF
 MITS_END_MARKER = 0x00
-MITS_DATA_ADDRESS_MARK = 0xFB
 MITS_TRACK_FLAG_MASK = 0x80
 MITS_CHECKSUM_SEED = 0x01
 
@@ -497,7 +496,7 @@ class MITSDSKDriver(DiskIODriver):
         }
 
     def initialize_new_image(
-        self, physical_format: Optional[PhysicalFormat] = None, _profile: Any = None
+        self, physical_format: Optional[PhysicalFormat] = None, profile: Any = None
     ) -> None:
         """
         Creates a new blank MITS DSK image.
@@ -508,7 +507,7 @@ class MITSDSKDriver(DiskIODriver):
 
         Args:
             physical_format: The requested geometry (selects 8" vs mini).
-            _profile: Unused.
+            profile: The selected CP/M profile, if supplied.
         """
         self._require_cpm_framing()
         spt_requested = (
@@ -519,7 +518,14 @@ class MITSDSKDriver(DiskIODriver):
         if spt_requested == MITS_MINI_SECTORS_PER_TRACK:
             self._tracks = MITS_MINI_TRACKS
             self._sectors_per_track = MITS_MINI_SECTORS_PER_TRACK
-            self._system_tracks = MITS_MINI_SYSTEM_TRACK_COUNT
+            # Follow the selected Mini BIOS when making a data disk. An
+            # unprofiled conversion retains the historical two-track default.
+            dpb = getattr(profile, "filesystem_config", None)
+            self._system_tracks = (
+                MITS_MINI_EXTENDED_SYSTEM_TRACKS
+                if getattr(dpb, "off", None) == MITS_MINI_EXTENDED_SYSTEM_TRACKS
+                else MITS_MINI_SYSTEM_TRACK_COUNT
+            )
         else:
             self._tracks = MITS_TRACKS
             self._sectors_per_track = MITS_SECTORS_PER_TRACK
@@ -543,19 +549,17 @@ class MITSDSKDriver(DiskIODriver):
 
                 if track < self._system_tracks:
                     sector_data[0] = track | MITS_TRACK_FLAG_MASK
-                    sector_data[1] = track
-                    sector_data[2] = sector
+                    # BIOS wSysTrk writes a 0100h load address. These
+                    # bytes are neither the cylinder nor the slot.
+                    sector_data[2] = 1
                     sector_data[
                         MITS_SYSTEM_TRACK_CHECKSUM_START:MITS_SYSTEM_TRACK_CHECKSUM_END
                     ] = self._calculate_sector_checksums(sector_data, track)
                 else:
                     sector_data[0] = track | MITS_TRACK_FLAG_MASK
-                    sector_data[1] = 0x00
-                    sector_data[2] = 0x00
-                    sector_data[3] = MITS_DATA_ADDRESS_MARK
-                    sector_data[4] = track
-                    sector_data[5] = sector
-                    sector_data[6] = 0x00
+                    # BIOS wDatTrk uses the Altair address before the
+                    # odd-sector half-track swap. Mini has no such swap.
+                    sector_data[1] = (sector * 17) % self._sectors_per_track
                     sector_data[
                         MITS_DATA_TRACK_CHECKSUM_START:MITS_DATA_TRACK_CHECKSUM_END
                     ] = self._calculate_sector_checksums(sector_data, track)

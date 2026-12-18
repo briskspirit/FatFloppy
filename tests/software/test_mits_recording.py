@@ -114,3 +114,35 @@ def test_reject_flat_payload_and_incomplete_or_stale_views():
     driver.image_data = b""
     with pytest.raises(OSError, match="Incomplete"):
         MITSRecording.from_driver(driver)
+
+
+@pytest.mark.parametrize(
+    "name,spt,system",
+    [
+        ("cpm_8_mits_dsk_308k", 32, 6),
+        ("cpm_5.25_mits_mini_70k", 16, 4),
+    ],
+)
+def test_formatted_cpm_image_can_be_written_with_bios_sector_ids(
+    tmp_path, name, spt, system
+):
+    path = tmp_path / "new.dsk"
+    c = DiskController()
+    assert c.format_disk_media(name, file_path=str(path), disk_type="MITS_DSK")
+    assert c.write_file("/NEW.BIN", bytes(range(256)) * 8)
+    c.close_disk()
+    assert c.open_disk(str(path))
+    image = mits_image_recording(c)
+    assert c.driver.system_tracks == system
+    for pos in range(0, len(image.data), 137):
+        t, slot = divmod(pos // 137, spt)
+        frame = image.data[pos : pos + 137]
+        assert frame[0] == t | 128
+        if t < system:
+            assert frame[1:3] == b"\0\x01"
+            assert frame[131:133] == bytes((255, sum(frame[3:131]) % 256))
+        else:
+            assert frame[1] == (slot ^ 16 if spt == 32 and slot % 2 else slot)
+            assert frame[135:] == b"\xff\0"
+    assert c.read_stored_file("/NEW.BIN") == bytes(range(256)) * 8
+    c.close_disk()
