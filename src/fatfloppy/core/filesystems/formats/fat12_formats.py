@@ -505,6 +505,8 @@ FAT12_FORMATS["ibm_8_1260k"] = FormatProfile(
 # software sector interleave and the first two tracks reserved. The interleave
 # lives in the sector translation table so the IMD driver de-interleaves reads;
 # the synthesized BPB supplies the no-BPB geometry (reserved=20, spc=1).
+# Keep this image-only. Greaseweazle currently uses linear sector IDs and
+# interprets interleave as rotational placement, not software translation.
 MEDIA_DESCRIPTOR_DEC_RAINBOW = 0xFA
 pf_rainbow = PhysicalFormat(
     cylinders=CYLINDERS_525_HD,
@@ -531,7 +533,6 @@ pf_rainbow = PhysicalFormat(
 )
 FAT12_FORMATS["dec_rainbow_400k"] = FormatProfile(
     name="dec_rainbow_400k",
-    ibm_soft_sectored=True,
     media_sizes=("5.25",),
     description="DEC Rainbow RX50 400KB MS-DOS (80t/1h/10s/512b, 2:1 interleave)",
     physical_format=pf_rainbow,
