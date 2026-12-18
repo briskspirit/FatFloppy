@@ -20,6 +20,8 @@ from .format_profile import FormatProfile
 from .h17_mount import can_write_h17, is_h17_drive, valid_h17_catalog
 from .h17_recording import H17Recording
 from .image_verification import conversion_payload, inventory, verify_conversion
+from .mits_mount import is_mits_drive
+from .mits_recording import MITSRecording
 from .northstar_mount import can_write_northstar, capture_bytes, is_northstar_drive
 from .physical_format import PhysicalFormat, TrackFormat
 from .utils.logging_config import get_logger
@@ -400,7 +402,11 @@ class DiskController:
         if source_type == target_disk_type and source_path:
             return self._export_same_format(source_path, target_path, target_disk_type)
 
-        if is_northstar_drive(self.driver) or is_h17_drive(self.driver):
+        if (
+            is_northstar_drive(self.driver)
+            or is_h17_drive(self.driver)
+            or is_mits_drive(self.driver)
+        ):
             return self._export_capture(
                 target, target_disk_type, progress_callback, is_cancelled
             )
@@ -687,6 +693,7 @@ class DiskController:
         drive_settings: Optional[DriveSettings] = None,
         northstar_format: Optional[str] = None,
         h17_format: Optional[str] = None,
+        mits_format: Optional[str] = None,
     ) -> bool:
         """
         Opens a disk source and prepares it for use.
@@ -704,6 +711,7 @@ class DiskController:
             northstar_format: Explicit North Star hard-sector recording, independent
                 of the operating system detected in the captured sectors.
             h17_format: Explicit Heathkit H17 cylinder and head configuration.
+            mits_format: Explicit MITS 8-inch or Mini Disk recording.
 
         Returns:
             True if disk opened successfully, False otherwise.
@@ -713,9 +721,11 @@ class DiskController:
             self.close_disk()
 
         try:
-            if northstar_format is not None and h17_format is not None:
+            hard_sectored = sum(
+                fmt is not None for fmt in (northstar_format, h17_format, mits_format)
+            )
+            if hard_sectored > 1:
                 raise ValueError("Choose only one hard-sector recording")
-            hard_sectored = northstar_format is not None or h17_format is not None
             if hard_sectored and (
                 (disk_type or "").upper() != "PHYSICAL" or format_info
             ):
@@ -736,6 +746,7 @@ class DiskController:
                 drive_letter=drive_letter,
                 drive_size=drive_size,
                 **({"double_step": True} if double_step else {}),
+                **({"mits_format": mits_format} if mits_format is not None else {}),
                 **({"h17_format": h17_format} if h17_format is not None else {}),
                 **(
                     {"northstar_format": northstar_format}
@@ -751,6 +762,11 @@ class DiskController:
 
             if self.driver.driver_category == "physical":
                 self.driver.read_only = double_step or not allow_physical_writes
+                if mits_format is not None and (
+                    not is_mits_drive(self.driver)
+                    or self.driver.mits_format != mits_format
+                ):
+                    raise ValueError("Unsupported MITS Altair recording")
                 if h17_format is not None and (
                     not is_h17_drive(self.driver)
                     or self.driver.h17_format != h17_format
@@ -803,7 +819,9 @@ class DiskController:
 
             self.physical_format = self.disk.physical_format
             if self.filesystem and (
-                self.physical_format.read_only_image or is_h17_drive(self.driver)
+                self.physical_format.read_only_image
+                or is_h17_drive(self.driver)
+                or is_mits_drive(self.driver)
             ):
                 self.driver.enable_filesystem_writes(self.filesystem)
             try:
@@ -819,6 +837,7 @@ class DiskController:
             if (
                 self.driver.driver_category == "physical"
                 and not is_h17_drive(self.driver)
+                and not is_mits_drive(self.driver)
                 and not getattr(self.driver, "write_block_reason", None)
                 and self.filesystem
             ):
@@ -885,6 +904,8 @@ class DiskController:
             raise ValueError("No disk opened")
         if not profile or not profile.physical_format:
             raise ValueError("Invalid FormatProfile provided")
+        if is_mits_drive(self.driver):
+            raise ValueError("Cannot override a mounted MITS filesystem")
         if is_h17_drive(self.driver):
             raise ValueError("Cannot override a mounted H17 filesystem")
         if is_northstar_drive(self.driver):
@@ -924,6 +945,8 @@ class DiskController:
         """
         if not self.disk or not self.driver:
             raise ValueError("No disk opened to set geometry")
+        if is_mits_drive(self.driver) and geometry != self.driver.physical_format:
+            raise ValueError("Cannot override the MITS recording format")
         if is_h17_drive(self.driver) and geometry != self.driver.physical_format:
             raise ValueError("Cannot override the H17 recording format")
         if is_northstar_drive(self.driver) and geometry != self.driver.physical_format:
@@ -1752,6 +1775,32 @@ class DiskController:
             )
         return candidate
 
+    def _check_mits_copy(
+        self, staged: Path, recording: MITSRecording
+    ) -> "DiskController":
+        """Verify every frame in physical order and the reopened filesystem layout."""
+        candidate = DiskController()
+        if (
+            not candidate.open_disk(str(staged))
+            or candidate.driver.driver_type != "MITS_DSK"
+            or candidate.driver.image_bytes() != recording.data
+            or candidate.driver.native_framing != self.driver.native_framing
+            or candidate.driver.system_tracks != self.driver.system_tracks
+            or (
+                self.filesystem
+                and (
+                    type(candidate.filesystem) is not type(self.filesystem)
+                    or candidate.active_filesystem_config
+                    != self.active_filesystem_config
+                )
+            )
+        ):
+            candidate.close_disk()
+            raise OSError(
+                "The Altair copy did not reopen with the same bytes and layout"
+            )
+        return candidate
+
     def _check_h17_copy(
         self, staged: Path, recording: H17Recording, disk_type: str = "H17"
     ) -> "DiskController":
@@ -1806,13 +1855,20 @@ class DiskController:
         driver = self.driver
         disk_type = disk_type.upper()
         heath = is_h17_drive(driver)
-        if heath:
+        mits = is_mits_drive(driver)
+        if mits:
+            if disk_type != "MITS_DSK" or target.suffix.lower() != ".dsk":
+                raise ValueError("Save the complete MITS recording as a .dsk image")
+            snapshot = MITSRecording.from_driver
+        elif heath:
+            snapshot = H17Recording.from_driver
             allowed = {"H17": (".h17disk", ".h17")}
             if self.filesystem and driver.h17_raw_export:
                 allowed["IMG"] = (".h8d", ".img", ".dsk")
             if target.suffix.lower() not in allowed.get(disk_type, ()):
                 raise ValueError("Save this Heathkit capture as an H17 disk image")
         else:
+            snapshot = capture_bytes
             suffixes = (
                 IMGImageDriver.creation_extensions(self.physical_format)
                 if self.filesystem
@@ -1822,7 +1878,6 @@ class DiskController:
                 raise ValueError(
                     "Save a North Star capture as " + " or ".join(suffixes)
                 )
-        snapshot = H17Recording.from_driver if heath else capture_bytes
         data = snapshot(driver)
         if is_cancelled and is_cancelled():
             return False
@@ -1832,7 +1887,10 @@ class DiskController:
             staged = Path(staging_dir) / target.name
             if progress_callback:
                 progress_callback(0, 0, "Verifying the captured image…")
-            if heath:
+            if mits:
+                data.save(staged)
+                self._check_mits_copy(staged, data).close_disk()
+            elif heath:
                 if disk_type == "H17":
                     data.save(staged)
                 else:

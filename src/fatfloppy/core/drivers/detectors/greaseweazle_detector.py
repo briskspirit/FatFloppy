@@ -5,6 +5,7 @@ from ...filesystems.fat12_fs import FATFilesystem, FATVolumeInfo
 from ...format_detection import FormatDetector
 from ...format_profile import FormatProfile
 from ...h17_mount import detect_h17_capture, is_h17_drive
+from ...mits_mount import detect_mits_capture, is_mits_drive
 from ...northstar_mount import detect_capture, is_northstar_drive
 from ...physical_format import PhysicalFormat, TrackFormat
 from ..greaseweazle import ScannedLayout, _recovered, supports_physical_profile
@@ -57,6 +58,8 @@ class GreaseweazleFormatDetector(FormatDetector):
             }
 
     def detect(self) -> tuple[Optional[str], Optional[Any], Optional[PhysicalFormat]]:
+        if is_mits_drive(self.driver):
+            return detect_mits_capture(self.disk, self.driver)
         if is_h17_drive(self.driver):
             return detect_h17_capture(self.disk, self.driver)
         if is_northstar_drive(self.driver):
