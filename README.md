@@ -81,14 +81,15 @@ A sector image may omit timing, comments and other capture metadata.
 **Physical drives open read-only by default.** FatFloppy supports selected
 IBM-style soft-sectored FM/MFM layouts for FAT12, 8-inch
 CP/M (including IMSAI), and Heathkit HDOS H37/H47. The development
-build also supports [North Star hard-sectored disks](#north-star-hard-sectored-disks).
+build also supports hard-sectored [Heathkit H17](#heathkit-h17-hard-sectored-disks)
+and [North Star](#north-star-hard-sectored-disks) disks.
 You can enable experimental writes for the current session. Keep the
 same disk inserted throughout.
 Comparing previously read sectors can miss a swap between similar disks.
 Use expendable media only. A failed write can leave some tracks changed
 even when verification reports an error. Keep the original disk write-protected and work on an image.
 
-Use image files for hard-sectored Heath H17 and MITS Altair disks,
+Use image files for MITS Altair disks,
 Commodore media, DEC Rainbow, Apollo floppies and RT-11 volumes.
 The drive picker lists only compatible recording profiles. A file that opens
 as an image may need a different recording codec on the physical drive.
@@ -185,13 +186,18 @@ After a successful export FatFloppy opens the new image.
 
 **Try it without hardware.** From a source checkout with FatFloppy and
 pytest installed, run `python -m tests.simulation.demo`. The normal browser
-opens a simulated 360 KiB floppy on Shugart select 2. Run
-`python -m tests.simulation.demo --northstar` for a single-density North Star
-Horizon disk on the same select line. Choose **Open** to read the
-simulated floppy. In the North Star demo, make an NSI copy with
-**Save As…**, then try
-**Write North Star Floppy…** to write it back to the virtual drive. Floppy edits
-last until you quit the demo. Host files, including exported images, are real.
+opens a simulated 360 KiB floppy on Shugart select 2. Two more demos use
+the same select line.
+
+- `python -m tests.simulation.demo --h17` loads HDOS 2.0 Software Tools on a
+  virtual Siemens FDD100-5. Choose **Open**, then **File > Save As…** to
+  save an `.h17disk` copy. The copy opens automatically. Choose **File >
+  Write Heathkit H17 Floppy…** to write it back to the virtual drive.
+- `python -m tests.simulation.demo --northstar` opens a North Star Horizon
+  disk. Use an `.nsi` copy and **Write North Star Floppy…**.
+
+Floppy edits last until you quit the demo. Host files, including exported
+images, are real.
 
 1. Insert a write-protected disk. Choose **File > Open Physical Floppy**.
    Leave the port blank for discovery or enter the serial device, such as
@@ -199,7 +205,7 @@ last until you quit the demo. Host files, including exported images, are real.
    the cable and drive-select jumper. The numbers identify the hardware
    select lines. Check the jumpers to identify each drive in a cabinet.
 2. Choose **3.5"**, **5.25"** or **8"** and start with **Auto-detect** for soft sectors.
-   For North Star, select the recording explicitly.
+   For Heathkit H17 or North Star, select the recording explicitly.
    For 40-track media in an 80-track 5.25" mechanism, enable **double step**.
    This reads every other cylinder and accounts for a 360 RPM spindle when
    reading a 300 RPM layout. Writes are disabled in this mode.
@@ -226,6 +232,11 @@ can be adjusted separately. Both presets leave the pin 2 choice alone.
 | Belt drive | 50,000 µs | 25,000 µs | 15 ms | 1,000 ms |
 | Shugart SA400 | 50,000 µs | 40,000 µs | 15 ms | 1,000 ms |
 
+The **Belt drive** values match the timing of the
+[Siemens FDD100-5](https://deramp.com/downloads/floppy_drives/siemens/Siemens%20FDD100-5%20Operation%20Maintenance.pdf#page=16)
+used for H17 simulation. Check the drive model and head-load jumper
+before applying a preset.
+
 The [SA400 timing diagrams](https://retrocmp.de/fdd/shugart/400/SA400_OEM_Manual_Sep78_OCR.pdf#page=13)
 require at least 40 ms between steps and 50 ms from the last step to valid
 read data. [Greaseweazle firmware](https://github.com/keirf/greaseweazle-firmware/blob/v1.6/src/floppy.c#L360-L459)
@@ -251,7 +262,66 @@ For soft-sector writes, keep the original disk inserted after a failure.
 **Close Disk** offers **Retry**, **Discard** and **Cancel** when tracks
 are pending. Discard
 releases the drive without further writes. It cannot undo tracks already
-written. Whole-image writing is currently available only for North Star.
+written. Whole-image writing is available for Heathkit H17 and North Star.
+
+#### Heathkit H17 hard-sectored disks
+
+**Experimental, in the development build.** Use a 5.25" disk with ten sector
+holes and one extra index hole. The drive must report all eleven pulses.
+If the pulse check fails, check the medium, drive index output and
+Greaseweazle index mask. A long mask can hide the short intervals.
+
+**To read a disk**, choose **File > Open Physical Floppy**, select **5.25"**
+and choose the H17 recording. Check the number of sides and the track
+pitch before starting. The two 200 KiB layouts are different.
+
+| Tracks per side | Sides | Capacity | Drive for writing |
+| ---: | ---: | ---: | --- |
+| 40 | 1 | 100 KiB | 48 TPI |
+| 40 | 2 | 200 KiB | 48 TPI, two heads |
+| 80 | 1 | 200 KiB | 96 TPI |
+| 80 | 2 | 400 KiB | 96 TPI, two heads |
+
+Use a 300 RPM drive. Double stepping to read 40-track disks on an 80-track
+drive also works at 360 RPM and always opens read-only. FatFloppy checks
+both sync bytes, the track and sector IDs, FM clocks and both checksums
+in every record. A missing sector stops the capture. Canceling a read
+discards the partial disk. Once a read finishes, you can browse, search
+and inspect sectors with the motor off.
+
+**Save As…** defaults to [H17Disk](https://heathkit.garlanger.com/diskformats/h17disk-v2_0_0.pdf#page=7).
+It keeps the physical sector order, header track numbers and per-sector
+volumes, even on a disk without a recognized filesystem. Keep the original
+flux dump for timing or recovery work. Raw H8D copies omit the headers and
+are offered only for layouts FatFloppy can reopen and compare file by file.
+Use H17Disk for 80-track single-sided captures.
+
+**To make a floppy from an image**, start with a bootable image for your
+machine and controller if you want to boot it. A freshly formatted HDOS
+data disk has no operating system.
+
+1. Open a complete `.h17disk` or `.h17` image. FatFloppy checks recorded
+   headers and data before offering a destination. For raw `.h8d`, `.img`
+   or `.dsk` files it requires a matching HDOS label or the supported Heath
+   CP/M BIOS layout. Review the generated headers before writing.
+2. Choose **File > Write Heathkit H17 Floppy…**. Use a blank or expendable
+   hard-sectored disk, the correct drive from the table and
+   [Greaseweazle firmware 1.6 or newer](https://github.com/keirf/greaseweazle-firmware/blob/master/RELEASE_NOTES#L6-L10).
+   Check the port, drive select, delays and pin 2. Enable overwriting
+   and confirm the target. The selected recording determines which
+   cylinders and heads are replaced.
+3. Keep the disk inserted. FatFloppy aligns each track to the measured
+   holes, reads it back immediately and checks the entire recording
+   again. For initial hardware qualification, read the copy on a second
+   drive and try it on the Heathkit before trusting it.
+
+**To edit files on a floppy**, opt in when opening a verified HDOS volume
+or a 40-track single-sided Heath CP/M 2.2 disk with a matching BIOS and
+sector translation table. Ambiguous layouts stay read-only. FatFloppy
+checks the edit on an H17Disk copy, compares the original disk again and
+rewrites only changed tracks. It rechecks each target after seeking and
+verifies the complete disk afterward. A failed write can leave partial
+changes. Reopen the disk to inspect it. Closing never retries the write.
 
 #### North Star hard-sectored disks
 
@@ -609,7 +679,7 @@ intervals per turn, as shown in the
 The preamble, sync and check character follow the
 [North Star MDS-A-D manual, pages 29 and 33](https://www.hartetechnologies.com/manuals/Northstar/North%20Star%20MDS-A-D%20Double%20Density%20Manual.pdf#page=29).
 
-Tests vary the initial sector, spindle speed and hole spacing. FatFloppy
+Tests vary the initial sector, spindle speed and hole spacing. North Star
 uses a ±3% nominal speed check and a conservative 0.8–1.4 ms window for
 the first sync byte of a newly written sector, normalized to 300 RPM.
 These are software checks. The SA400 demo also checks spin-up, head
@@ -617,6 +687,19 @@ loading, step spacing and settling against a virtual clock. It starts with
 appropriate delays on the simulated board. The model assumes clean media
 and a healthy drive. It cannot qualify the electrical interface, head
 alignment, media condition or bootability on an original controller.
+
+The H17 simulator independently generates and decodes
+[Heath FM records](https://sebhc.github.io/sebhc/project8080/design_h17.html).
+The Siemens model checks drive timing and head travel. New recordings
+place header and data sync about 0.750 and 2.125 ms after each sector
+hole at 300 RPM, based on the [Siemens SCP captures](https://github.com/keirf/greaseweazle/issues/582).
+Double-sided HDOS headers follow the even and odd numbering described in the
+[DKH17 manual, page 7](https://heathkit.garlanger.com/software/library/Ultimeth/manuals/DKH17V3.pdf#page=7).
+To replay the captures, unpack both SCP files from the issue into a
+directory, set `FATFLOPPY_H17_SCP` to that directory and run
+`python -m pytest -o addopts= tests/simulation/test_h17_flux.py`.
+The test compares both decoded disks with the HDOS fixture and replays
+the raw pulses through the virtual board, image export and restore.
 
 The opt-in corpus test reads images from `FATFLOPPY_TEST_IMAGES`.
 After a PyInstaller build, run `python packaging/check_bundle.py <path-to-frozen-executable>`

@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Read and write 40- or 80-track, one- or two-sided Heathkit H17 disks
+  with a Greaseweazle. Save recordings as H17Disk with the original
+  sector order and volume numbers. Restore complete images to punched
+  media with immediate readback and a second verification pass.
+- Edit files on verified HDOS and Heath CP/M 2.2 floppies. Check edits
+  on a temporary copy before rewriting changed tracks.
+- Try HDOS on a simulated Siemens FDD100-5 with
+  `python -m tests.simulation.demo --h17`. Replay original Siemens SCP
+  captures with the optional H17 flux tests.
 - Read North Star 10-sector SSSD, SSDD and DSDD disks through Greaseweazle.
   Inspect the captured sectors, save verified NSI images and edit files on
   supported North Star DOS and CP/M disks.
@@ -36,6 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Recheck hard-sector tracks after seeking, immediately before applying
+  file edits. Stop if the captured track differs from the original.
+- Keep both HDOS heads during detection, write complete H17 data-volume
+  labels and number new double-sided tracks in even and odd order.
 - Stop waiting for missing index pulses even if the board keeps sending
   flux data after the first pulse.
 - Respect the software sector order on 8-inch CP/M disks, keep the H47
