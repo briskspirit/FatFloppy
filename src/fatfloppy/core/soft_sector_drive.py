@@ -29,8 +29,8 @@ class SoftSectorWriter:
         if not driver.using_custom_diskdef:
             raise ValueError("The layout cannot be encoded at the requested speed")
         self.masters = []
-        for i, track in enumerate(self.tracks):
-            drive_activity("Preparing soft-sector recording", i, 4 * len(self.tracks))
+        drive_activity("Preparing soft-sector recording")
+        for track in self.tracks:
             self.masters.append(
                 driver._master_track(
                     track.cylinder,
@@ -105,8 +105,8 @@ class SoftSectorWriter:
     def write_disk(self):
         unit = self.driver.usb
         count = len(self.tracks)
-        total = 4 * count
-        drive_activity("Checking write protection, index and speed", count, total)
+        total = 3 * count
+        drive_activity("Checking write protection, index and speed", 0, total)
         unit.seek(0, 0)
         self._sample(3)
         try:
@@ -121,7 +121,7 @@ class SoftSectorWriter:
         # Write the boot track last. Verify immediately while still on the
         # track. Returning from a different position for a full second pass
         # catches missed steps or a head-select line stuck on one side.
-        done = count
+        done = 0
         for i in reversed(range(count)):
             track = self.tracks[i]
             c, h = track.cylinder, track.head

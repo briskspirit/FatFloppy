@@ -187,7 +187,9 @@ def test_verified_at_nonideal_speed_in_one_motor_run(source, destination):
     assert all(n == 1 for n in board.writes.values())
     assert all(n >= 3 for n in board.reads.values())
     updates = [i for _, i, t in reports if t]
-    assert sorted(set(updates)) == list(range(321))
+    assert sorted(set(updates)) == list(range(241))
+    first_write = next(i for m, i, _ in reports if m.startswith("Writing "))
+    assert first_write == 0
     assert updates == sorted(updates)
     assert "verified" in reports[-1][0]
 
