@@ -14,7 +14,6 @@ from PyQt6.QtWidgets import QMainWindow, QMessageBox
 
 from ...core.controller import DiskController
 from ...core.filesystem_registry import FilesystemRegistry
-from ...core.h17_recording import H17_FORMATS
 from ..dialogs import SaveAsDialog, recording_label
 from ..physical_io import hard_sector_recording, run_physical_io
 
@@ -364,13 +363,13 @@ class DiskManager(QObject):
                     dialog.size_combo.findData(driver.drive_size)
                 )
                 dialog.double_step.setChecked(driver.double_step)
-                dialog.set_drive_settings(driver.drive_settings)
                 recording = hard_sector_recording(driver)
                 if recording:
                     # Retain the explicit recording and detect the filesystem again.
                     dialog.format_combo.setCurrentIndex(
                         dialog.format_combo.findData(recording)
                     )
+                dialog.set_drive_settings(driver.drive_settings)
                 dialog.format_combo.setFocus()
             if not dialog.exec():
                 self.logger.debug("Drive Selection dialog cancelled.")
@@ -381,13 +380,7 @@ class DiskManager(QObject):
             double_step = dialog.double_step.isChecked()
             allow_writes = dialog.allow_writes.isChecked() and not double_step
             drive_settings = dialog.drive_settings
-            recording = dialog.northstar_format or dialog.h17_format
-            recording_options = {}
-            if recording:
-                option = (
-                    "h17_format" if recording in H17_FORMATS else "northstar_format"
-                )
-                recording_options[option] = recording
+            recording_options = dialog.recording_options
             self.logger.info(
                 f"Opening physical floppy: Drive {drive_letter}, "
                 f"Size {drive_size}, Format {format_info}"
@@ -465,9 +458,9 @@ class DiskManager(QObject):
                 "Opening Physical Floppy",
                 on_success=on_success,
                 on_error=on_error,
-                cancelable=bool(recording),
+                cancelable=bool(recording_options),
                 # A late Cancel must not orphan an already opened connection.
-                keep_completed_result=bool(recording),
+                keep_completed_result=bool(recording_options),
             )
 
         except Exception as e:

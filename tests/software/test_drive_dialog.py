@@ -320,3 +320,51 @@ def test_h17_picker_limits_track_pitch_and_preserves_drive_settings(
     assert d.double_step.isVisible()
     d.size_combo.setCurrentIndex(d.size_combo.findData("8"))
     assert d.format_combo.findData(recording) == -1
+
+
+@pytest.mark.parametrize(
+    "size,recording,tracks,holes,rpm",
+    [
+        ("5.25", "mits.mini", 35, 16, 300),
+        ("8", "mits.8", 77, 32, 360),
+    ],
+)
+def test_altair_picker_requires_correct_drive_and_explicit_recording(
+    drive_dialog, size, recording, tracks, holes, rpm
+):
+    d = drive_dialog
+    d.show()
+    assert d.format_combo.findData(recording) == -1
+    d.size_combo.setCurrentIndex(d.size_combo.findData(size))
+    assert "soft sectors" in d.format_combo.currentText()
+    assert not d.mits_format and not d.recording_options
+    d.format_combo.setCurrentIndex(d.format_combo.findData(recording))
+    assert d.mits_format == recording and not d.h17_format and not d.northstar_format
+    assert "MITS Altair" in d.format_combo.currentText()
+    assert d.get_selection() == ("A", size, {})
+    assert d.recording_options == {"mits_format": recording}
+    assert d.params_area.isHidden() and d.recording_hint.isVisible()
+    assert not d.allow_writes.isChecked()
+    for hint in (
+        f"{tracks} tracks",
+        f"{rpm} RPM",
+        f"{holes} sector holes plus an index hole",
+    ):
+        assert hint in d.recording_hint.text()
+    if size == "8":
+        assert d.double_step.isHidden()
+        assert (
+            "pin 2" in d.recording_hint.text() and "adapter" in d.recording_hint.text()
+        )
+    else:
+        assert d.double_step.isVisible() and "35-track" in d.double_step.text()
+        d.allow_writes.click()
+        d.double_step.click()
+        assert d.mits_format == recording and not d.allow_writes.isEnabled()
+        assert not d.allow_writes.isChecked()
+    d.size_combo.setCurrentIndex(
+        d.size_combo.findData("8" if size == "5.25" else "5.25")
+    )
+    assert d.format_combo.findData(recording) == -1
+    assert not d.mits_format and not d.recording_options and d.recording_hint.isHidden()
+    assert not d.double_step.isChecked()

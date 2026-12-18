@@ -44,8 +44,26 @@ H17_RECORDINGS = {
 }
 
 
+MITS_RECORDINGS = {
+    "mits.8": ('8" · 32 sectors', "77 tracks, one side, 360 RPM"),
+    "mits.mini": ("Mini Disk · 16 sectors", "35 tracks, one side, 300 RPM"),
+}
+
+
+def mits_media_hint(recording: str) -> str:
+    if recording == "mits.8":
+        return (
+            "Use a disk with 32 sector holes plus an index hole. "
+            "Check that the adapter passes both signals to the index input. "
+            "Check pin 2 wiring before writing."
+        )
+    return "Use a disk with 16 sector holes plus an index hole."
+
+
 def recording_label(key: str) -> str:
     """Use the same name in the picker and the mounted drive details."""
+    if key in MITS_RECORDINGS:
+        return f"MITS Altair {MITS_RECORDINGS[key][0]}"
     if key in H17_RECORDINGS:
         return f"Heathkit H17 · {H17_RECORDINGS[key][0]}"
     return f"North Star {NORTHSTAR_RECORDINGS[key][0]} · 10 hard sectors"
@@ -400,6 +418,20 @@ class DriveSelectionDialog(QDialog):
         key = self.format_combo.currentData()
         return key if key in H17_FORMATS else None
 
+    @property
+    def mits_format(self) -> Optional[str]:
+        key = self.format_combo.currentData()
+        return key if key in MITS_RECORDINGS else None
+
+    @property
+    def recording_options(self) -> dict[str, str]:
+        """Pass the chosen recording separately from filesystem detection."""
+        for option in ("northstar_format", "h17_format", "mits_format"):
+            key = getattr(self, option)
+            if key is not None:
+                return {option: key}
+        return {}
+
     def get_selection(self) -> tuple[str, str, dict[str, Any]]:
         """
         Gets the user's drive and format selections for opening a physical drive.
@@ -433,7 +465,7 @@ class DriveSelectionDialog(QDialog):
             for key in ["gap1_bytes", "gap2_bytes", "gap3_bytes", "cskew", "hskew"]:
                 value = self.format_widgets[f"{key}_spin"].value()
                 format_info[key] = value if value != 0 else None
-        elif format_key is not None and not (self.northstar_format or self.h17_format):
+        elif format_key is not None and not self.recording_options:
             # A predefined profile was selected (Auto-detect stores None).
             format_info = {"format_name": format_key}
 
@@ -536,9 +568,13 @@ class DriveSelectionDialog(QDialog):
         Enables/disables and populates the format parameters group.
         """
         format_key = self.format_combo.currentData()
-        recording = self.northstar_format or self.h17_format
+        recording = self.northstar_format or self.h17_format or self.mits_format
         tracks = 40
-        if recording:
+        if recording in MITS_RECORDINGS:
+            tracks = 77 if recording == "mits.8" else 35
+            _, layout = MITS_RECORDINGS[recording]
+            self.recording_hint.setText(f"{layout}. {mits_media_hint(recording)}")
+        elif recording:
             if recording in H17_FORMATS:
                 tracks, _ = H17_FORMATS[recording]
                 _, layout = H17_RECORDINGS[recording]
@@ -586,7 +622,9 @@ class DriveSelectionDialog(QDialog):
         self.format_combo.clear()
         drive_size = self.size_combo.currentData()
         self.format_combo.addItem(
-            "Auto-detect (soft sectors)" if drive_size == "5.25" else "Auto-detect",
+            "Auto-detect (soft sectors)"
+            if drive_size in ("5.25", "8")
+            else "Auto-detect",
             None,
         )
         self.format_combo.addItem("Custom...", "custom")
@@ -599,6 +637,9 @@ class DriveSelectionDialog(QDialog):
                 if stepping and key in H17_FORMATS and H17_FORMATS[key][0] > 40:
                     continue
                 self.format_combo.addItem(recording_label(key), key)
+        if drive_size in ("5.25", "8"):
+            key = "mits.8" if drive_size == "8" else "mits.mini"
+            self.format_combo.addItem(recording_label(key), key)
         if stepping:
             self.allow_writes.setChecked(False)
         self.allow_writes.setEnabled(not stepping)
