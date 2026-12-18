@@ -16,10 +16,10 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
           architecture: 'x64'
@@ -58,14 +58,14 @@ jobs:
         shell: pwsh
 
       - name: Upload installer artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: FatFloppy-Windows-Installer
           path: dist/*-Setup.exe
           retention-days: 30
 
       - name: Upload portable artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: FatFloppy-Windows-Portable
           path: dist/FatFloppy/
@@ -84,73 +84,37 @@ jobs:
 
   build-macos:
     name: Build macOS DMG (${{ matrix.arch }})
-    runs-on: macos-14
+    runs-on: ${{ matrix.runner }}
 
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: arm64
-            python_arch: arm64
-            venv: .venv_arm64
+            runner: macos-15
           - arch: x86_64
-            python_arch: x64
-            venv: .venv_x86_64
+            runner: macos-15-intel
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Install Rosetta (x86_64 only)
-        if: matrix.arch == 'x86_64'
-        run: sudo softwareupdate --install-rosetta --agree-to-license
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
-          architecture: ${{ matrix.python_arch }}
 
-      - name: Build DMG
-        shell: bash
+      - name: Build and verify native DMG
         run: |
-          set -euxo pipefail
-
-          chmod +x packaging/macos/build_macos.sh
-
-          # Clean output dirs to avoid cross-arch contamination between matrix runs
-          rm -rf build dist || true
-
-          if [ "${{ matrix.arch }}" = "x86_64" ]; then
-            # Intel build under Rosetta using x64 Python
-            arch -x86_64 python -m venv "${{ matrix.venv }}"
-            source "${{ matrix.venv }}/bin/activate"
-
-            arch -x86_64 python -m pip install -U pip
-            arch -x86_64 python -m pip install --no-cache-dir pyinstaller
-            arch -x86_64 python -m pip install --no-cache-dir -e .
-
-            # Hard-fix for common "mixed arch wheel" problems (like bitarray)
-            arch -x86_64 python -m pip install --no-cache-dir --force-reinstall bitarray
-
-            arch -x86_64 packaging/macos/build_macos.sh
-          else
-            # Native arm64 build
-            python -m venv "${{ matrix.venv }}"
-            source "${{ matrix.venv }}/bin/activate"
-
-            python -m pip install -U pip
-            python -m pip install --no-cache-dir pyinstaller
-            python -m pip install --no-cache-dir -e .
-
-            packaging/macos/build_macos.sh
-          fi
-
-      - name: Verify frozen plugins and reference image reads
-        run: ./${{ matrix.venv }}/bin/python packaging/check_bundle.py dist/FatFloppy.app/Contents/MacOS/FatFloppy
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller -e .
+          bash packaging/macos/build_macos.sh
+          lipo -verify_arch "${{ matrix.arch }}" dist/FatFloppy.app/Contents/MacOS/FatFloppy
+          python packaging/check_bundle.py dist/FatFloppy.app/Contents/MacOS/FatFloppy
 
       - name: Upload DMG artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: FatFloppy-macOS-${{ matrix.arch }}
           path: dist/*.dmg
@@ -167,14 +131,14 @@ jobs:
 
   build-linux:
     name: Build Linux AppImage
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
@@ -216,7 +180,7 @@ jobs:
         run: python packaging/check_bundle.py dist/fatfloppy/fatfloppy
 
       - name: Upload AppImage artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: FatFloppy-Linux-AppImage
           path: '*.AppImage'

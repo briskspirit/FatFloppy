@@ -9,13 +9,13 @@ on:
 jobs:
   lint:
     name: Lint with Ruff
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
@@ -34,22 +34,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-24.04, macos-15, windows-latest]
         python-version: ['3.9', '3.10', '3.11', '3.12']
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
           cache: 'pip'
 
       - name: Install Qt runtime libraries (Linux)
         if: runner.os == 'Linux'
-        # PyQt6.QtGui dlopens libEGL/libGL at import time; ubuntu-latest
+        # PyQt6.QtGui dlopens libEGL/libGL at import time; ubuntu-24.04
         # (24.04) no longer ships them by default. The offscreen platform
         # plugin used by the GUI tests still needs xkbcommon and fontconfig.
         run: |
@@ -68,7 +68,7 @@ jobs:
           pytest tests/software -v --cov=fatfloppy --cov-report=term
 
       # - name: Upload coverage to Codecov
-      #   if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.11'
+      #   if: matrix.os == 'ubuntu-24.04' && matrix.python-version == '3.11'
       #   uses: codecov/codecov-action@v4
       #   with:
       #     file: ./coverage.xml

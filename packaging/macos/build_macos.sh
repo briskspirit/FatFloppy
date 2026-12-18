@@ -59,6 +59,6 @@ else
 fi
 echo ""
 echo "For complete release, build both architectures:"
-echo "  - Build arm64 on Apple Silicon Mac or GitHub Actions (macos-14)"
-echo "  - Build x86_64 on Intel Mac or GitHub Actions (Rosetta on macos-14)"
+echo "  - Build arm64 on Apple Silicon Mac or GitHub Actions (macos-15)"
+echo "  - Build x86_64 on Intel Mac or GitHub Actions (macos-15-intel)"
 echo "=========================================="
