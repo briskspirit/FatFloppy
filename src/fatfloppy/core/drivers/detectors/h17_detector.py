@@ -1,4 +1,5 @@
 from ...format_detection import MetadataBasedDetector
+from ...h17_mount import bios_cpm_config
 
 
 class H17FormatDetector(MetadataBasedDetector):
@@ -35,4 +36,10 @@ class H17FormatDetector(MetadataBasedDetector):
                         return name, profile.filesystem_config, profile.physical_format
                 except (OSError, ValueError) as exc:
                     self.logger.debug("Cannot validate H17 profile %s: %s", name, exc)
+        if geometry:
+            self.disk.set_geometry(geometry)
+            config = bios_cpm_config(self.disk)
+            if config:
+                # Keep physical sector order. The DPB carries the software skew.
+                return None, config, geometry
         return super().detect()

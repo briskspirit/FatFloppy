@@ -1927,13 +1927,17 @@ class CPMFilesystem(Filesystem):
             )
         return entries, self._validate_mutation_allocation(entries)
 
-    def has_consistent_file_allocations(self) -> bool:
+    def has_consistent_file_allocations(self, *, bios_confirmed: bool = False) -> bool:
         """Require live data unless a known system layout survives the last delete."""
         try:
             entries = self._read_directory_entries(require_complete=True)
             used = self._validate_mutation_allocation(entries)
         except (OSError, ValueError):
             return False
+        if bios_confirmed:
+            # An intact BIOS can identify an empty directory without any
+            # live extents. Reject malformed all-zero placeholder slots.
+            return all(entry.blks for entry in entries)
         return (
             len(used) > self.dpb.directory_blocks or self._confirmed_northstar_layout()
         )
