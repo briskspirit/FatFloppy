@@ -4,6 +4,8 @@ Based on Altair BASIC 4.1 Appendix H (pp. 118–119) and the Mini-Disk
 addendum. No generated image here relies on the application's CP/M writer.
 """
 
+from pathlib import Path
+
 import pytest
 
 from fatfloppy.core.drivers.mits_dsk import MITSDSKDriver, valid_native_data_frame
@@ -110,6 +112,18 @@ def test_repeated_header_does_not_identify_a_disk(tmp_path):
     driver = open_image(path, 16, record(0, 0) * 16)
     assert not driver.validate_for_opening(str(path))[0]
     assert not driver.native_framing
+
+
+def test_cpm_mini_with_one_data_frame_in_boot_track_stays_cpm(tmp_path):
+    source = Path(__file__).parents[1] / "resources/mits/cpm22at11_mini_5inch.dsk"
+    path = tmp_path / "mixed.dsk"
+    # Track 12 uses the same addresses and checksums as native data frames.
+    # The remaining 15 boot sectors still establish the CP/M system area.
+    path.write_bytes(record(0, 0) + source.read_bytes()[137:])
+    driver = MITSDSKDriver(str(path))
+    assert driver.validate_for_opening(str(path))[0]
+    assert not driver.native_framing and not driver.read_only
+    assert driver.system_tracks == 4
 
 
 @pytest.mark.parametrize("tracks,spt,pad", [(77, 32, 96), (35, 16, 80)])

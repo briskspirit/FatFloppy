@@ -81,14 +81,26 @@ def _native_boot_checksum(frame: bytes) -> bool:
     )
 
 
+def _valid_cpm_boot_frame(frame: bytes, track: int) -> bool:
+    # CP/M adjusts the payload sum by 1 - header[2]. On Lifeboat images
+    # header[2] is normally 1, so both boot checksum formulas agree.
+    return (
+        len(frame) == MITS_PHYSICAL_SECTOR_SIZE
+        and frame[0] == track | MITS_TRACK_FLAG_MASK
+        and frame[MITS_SYSTEM_TRACK_STOP_BYTE_POS] == MITS_STOP_BYTE
+        and frame[132] == (sum(frame[3:131]) + MITS_CHECKSUM_SEED - frame[2]) & 0xFF
+    )
+
+
 def _native_system_tracks(data: bytes, spt: int) -> Optional[int]:
     """Identify native framing separately from the writable CP/M variants."""
     mini = spt == MITS_MINI_SECTORS_PER_TRACK
     reserved = MITS_MINI_NATIVE_SYSTEM_TRACKS if mini else MITS_SYSTEM_TRACK_COUNT
-    boot = addressed_boot = first_data = 0
+    boot = addressed_boot = first_data = cpm_boot = 0
     for slot in range(spt):
         start = slot * MITS_PHYSICAL_SECTOR_SIZE
         frame = data[start : start + MITS_PHYSICAL_SECTOR_SIZE]
+        cpm_boot += _valid_cpm_boot_frame(frame, 0)
         # CP/M boot frames with byte 2 == 1 also pass the native checksum.
         if (
             _native_boot_checksum(frame)
@@ -105,6 +117,11 @@ def _native_system_tracks(data: bytes, spt: int) -> Optional[int]:
         return reserved
     if first_data >= MITS_VALIDATION_MIN_COUNT:
         return 0 if mini else reserved
+
+    # CP/M also has correctly addressed data frames on track 12. One
+    # leftover data sector in its boot track cannot identify a native disk.
+    if cpm_boot >= MITS_VALIDATION_MIN_COUNT:
+        return None
 
     # Some distributed boot images retain track IDs from a different
     # location. Require corroborating checksums and sector IDs outside
@@ -1026,25 +1043,7 @@ class MITSDSKDriver(DiskIODriver):
 
         try:
             if track < system_tracks:
-                expected_track = track | MITS_TRACK_FLAG_MASK
-                if sector_bytes[0] != expected_track:
-                    return False
-
-                if sector_bytes[MITS_SYSTEM_TRACK_STOP_BYTE_POS] != MITS_STOP_BYTE:
-                    return False
-
-                checksum = MITS_CHECKSUM_SEED
-                for i in range(MITS_SYSTEM_TRACK_DATA_END):
-                    checksum = (checksum + sector_bytes[i]) & 0xFF
-                checksum = (checksum + sector_bytes[132]) & 0xFF
-                checksum = (checksum - sector_bytes[0]) & 0xFF
-                checksum = (checksum - sector_bytes[1]) & 0xFF
-                checksum = (checksum - sector_bytes[2]) & 0xFF
-                checksum = (checksum - sector_bytes[2]) & 0xFF
-                checksum = (checksum - sector_bytes[132]) & 0xFF
-                checksum = (checksum - sector_bytes[132]) & 0xFF
-
-                return checksum == 0
+                return _valid_cpm_boot_frame(sector_bytes, track)
 
             else:
                 expected_track = track | MITS_TRACK_FLAG_MASK
