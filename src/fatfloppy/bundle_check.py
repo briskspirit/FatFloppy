@@ -28,6 +28,21 @@ def _check_northstar_codecs() -> None:
         _verify_sync(decoded, flux)
 
 
+def _check_h17_codec() -> None:
+    from .core.h17_drive import H17Drive, H17Track, decode_track
+
+    drive = H17Drive(None, "h17.40.ds", False)
+    track = H17Track(
+        bytes(range(256)) * 10,
+        bytes(range(10)),
+        bytes(reversed(range(10))),
+        bytes([3]) * 10,
+    )
+    master, _ = drive._make_master(1, 1, track)
+    if decode_track(master.flux(), 1, logical=3, verify_timing=True) != track:
+        raise RuntimeError("Heathkit H17 codec failed")
+
+
 def inventory() -> dict:
     from .core.detector_registry import DetectorRegistry
     from .core.driver_factory import DriverFactory
@@ -43,6 +58,7 @@ def inventory() -> dict:
         raise RuntimeError("Greaseweazle codec or definitions are missing")
 
     _check_northstar_codecs()
+    _check_h17_codec()
     return {
         "assets": {
             name: hashlib.sha256(
