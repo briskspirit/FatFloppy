@@ -434,6 +434,12 @@ def test_early_dos_needs_explicit_geometry_and_both_fats(tmp_path, image, profil
     rec = soft_sector_image_recording(c)
     assert rec.early_dos and rec.profile_name == profile
     assert b"".join(data for t in rec.tracks for data in t.data) == original
+    first = rec.tracks[0]
+    erased = replace(
+        first, data=(first.data[0],) + (b"\xff" * 512,) * 2 + first.data[3:]
+    )
+    with pytest.raises(ValueError, match="FAT copies"):
+        replace(rec, tracks=(erased, *rec.tracks[1:])).validate_for_write()
     c.driver.image_data[1024] ^= 0x01
     assert soft_sector_image_format(c) is None
     c.driver.image_data[512] ^= 0x01

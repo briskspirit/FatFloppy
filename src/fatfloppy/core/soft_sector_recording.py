@@ -61,6 +61,9 @@ def _check_early_dos(boot, fat1, fat2, profile):
         profile.name not in _EARLY_DOS
         or FATVolumeInfo.from_bytes(boot).is_valid()
         or fat1 != fat2
+        # 320 KiB DOS 1.x uses 0xff as its media descriptor, so an
+        # erased sector would otherwise pass both the header and copy checks.
+        or len(set(fat1)) <= 1
         or fat1[:3] != bytes([profile.filesystem_config.media_descriptor, 0xFF, 0xFF])
     ):
         raise ValueError("The early DOS FAT copies do not confirm the selected layout")
