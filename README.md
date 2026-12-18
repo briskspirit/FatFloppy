@@ -224,23 +224,68 @@ images, are real.
    Cancel during copying to stop after the current track and keep the drive open.
 5. Use **File > Close Disk** before changing media. **Reopen with profile…**
    keeps the drive connection settings and resets the write opt-in. Choose a
-   profile only if you know the disk layout. Changing the device port or
-   drive selection clears timing and pin overrides.
+   profile only if you know the disk layout. Changing the port, drive
+   select line or drive size clears timing, pin overrides and write permission.
+
+#### What can I do with a physical floppy?
+
+| Task | Soft sectors (IBM FM/MFM) | Hard sectors (North Star, H17, Altair) |
+| --- | --- | --- |
+| Browse, view, find and extract files | FAT12, selected 8-inch CP/M including IMSAI, HDOS H37/H47 | Supported native and CP/M layouts |
+| Map, search, inspect and export decoded sectors | Read tracks as needed | Use the captured disk |
+| Import, replace or delete files | With write permission and a confirmed layout | With write permission and a verified filesystem |
+| Save a copy | Decoded sectors | NSI, H17Disk or 137-byte Altair DSK frames |
+| Write an entire image to blank media | Unavailable | Use the matching **File** menu command and correctly punched media |
+
+Double stepping is read-only. Sector inspection is read-only on both images
+and drives. The inspector shows deleted data marks on decoded IBM sectors.
+A flat sector image drops these marks and the original flux timing. Copying
+files alone can leave out the boot sector or reserved system tracks.
 
 #### Older drives and density selection
 
 Check the manual for the drive connected to the Greaseweazle. In **Drive
 settings…**, choose a **Timing preset** or edit individual delays. The
-dropdown shows **Custom** when the values differ from all listed presets.
-Altair presets appear with their matching recording. **Board defaults**
-clears just the timing overrides. **Reset all** also clears the pin 2 choice.
+dropdown lists models for the selected drive size and shows **Custom**
+after a manual edit that matches no preset. The two Altair presets appear
+with their matching recordings. **Board defaults** clears timing overrides.
+**Reset all** also clears the pin 2 choice.
 
-| Preset | Drive select | Step interval | Head settle | Motor spin-up |
-| --- | ---: | ---: | ---: | ---: |
-| Belt drive | 50,000 µs | 25,000 µs | 15 ms | 1,000 ms |
-| Shugart SA400 | 50,000 µs | 40,000 µs | 15 ms | 1,000 ms |
-| Pertec FD400 (Altair 8-inch) | 50,000 µs | 10,000 µs | 20 ms | 5,000 ms |
-| Altair 88-MDS (Mini Disk) | 50,000 µs | 45,000 µs | 5 ms | 1,000 ms |
+Choose the preset by the model on the drive label. It changes timing only.
+Choose the recording, double stepping and pin 2 separately. The table gives
+FatFloppy's settings, including margins. A dash leaves that timer alone.
+
+| Preset and drive manual | Select (µs) | Step (µs) | Settle (ms) | Motor (ms) | Min. before / after write (µs) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Belt drive | 50,000 | 25,000 | 15 | 1,000 | — / — |
+| [Sony MP-F53W](https://ftpmirror.your.org/pub/misc/bitsavers/pdf/sony/floppy/9-975-176-01_MP-F53W_Product_Specifications_Sep85.pdf#page=16) | 10 | 6,000 | 15 | 1,000 | 100 / 925 |
+| [TEAC FD-35HFN-22](https://ftpmirror.your.org/pub/misc/bitsavers/pdf/teac/FD-35HFN_Specification.pdf#page=24) | 10 | 4,000 | 15 | 900 | 150 / 700 |
+| Shugart SA400 | 50,000 | 40,000 | 15 | 1,000 | — / — |
+| [Tandon TM100-1 / -2](https://www.tiffe.de/robotron/misc/Olympia_BOSS/Z80/Doku/Floppy/TM100-1_TM100-2_48TPI_Operating_and_Service_Manual_1983_OCR.pdf#page=24) | 1,000 | 5,000 | 15 | 500 | — / 1,000 |
+| [Panasonic JU-475-2](https://www.minuszerodegrees.net/manuals/Panasonic/Panasonic%20JU-475-2%20-%20Application%20Manual%20-%20MSD861002703.pdf#page=31) | 1,000 | 3,000 | 15 | 500 | 100 / 1,100 |
+| [TEAC FD-55A / B](https://www.retrocmp.de/fdd/teac/TEAC_FD55_2_Instruction-Manual.pdf#page=57) | 35,000 | 6,000 | 15 | 800 | 100 / 1,000 |
+| [TEAC FD-55E / F / G](https://www.retrocmp.de/fdd/teac/TEAC_FD55_2_Instruction-Manual.pdf#page=57) | 35,000 | 3,000 | 15 | 800 | 100 / 1,000 |
+| Altair 88-MDS (Mini Disk) | 50,000 | 45,000 | 5 | 1,000 | — / — |
+| [Shugart SA800 / SA801](https://deramp.com/downloads/floppy_drives/shugart/SA800%20OEM%20Manual.pdf#page=16) | 35,000 | 8,000 | 10 | 2,000 | — / — |
+| [Shugart SA850 / SA851](https://deramp.com/downloads/floppy_drives/shugart/SA850%20OEM%20Manual.pdf#page=18) | 50,000 | 3,000 | 15 | 2,000 | 100 / — |
+| Pertec FD400 (Altair 8-inch) | 50,000 | 10,000 | 20 | 5,000 | — / — |
+
+**Min. before write** applies [after changing heads](https://github.com/keirf/greaseweazle-firmware/blob/v1.6/src/floppy.c#L1578-L1586).
+**Min. after write** applies [before seeking, changing heads or writing again](https://github.com/keirf/greaseweazle-firmware/blob/v1.6/src/floppy.c#L534-L541).
+FatFloppy keeps longer board delays. It stops if the firmware lacks a
+requested timer. Before the first read after a side change, FatFloppy
+also waits 150 µs, covering the [JU-475-2](https://www.minuszerodegrees.net/manuals/Panasonic/Panasonic%20JU-475-2%20-%20Application%20Manual%20-%20MSD861002703.pdf#page=13)
+and [FD-35HFN-22](https://ftpmirror.your.org/pub/misc/bitsavers/pdf/teac/FD-35HFN_Specification.pdf#page=25) read requirements.
+
+- The Sony values account for the [timing corrections](https://ftpmirror.your.org/pub/misc/bitsavers/pdf/sony/floppy/9-975-176-01_MP-F53W_Product_Specifications_Sep85.pdf#page=2).
+  The FD-35HFN-22 allows extra time for READY after the spindle reaches speed
+  and [more than 650 µs before switching sides](https://ftpmirror.your.org/pub/misc/bitsavers/pdf/teac/FD-35HFN_Specification.pdf#page=26).
+- The Panasonic setting covers the longer erase delay in MINI mode.
+  The FD-55 groups allow for head loading on select and follow the
+  [original series specifications](https://deramp.com/downloads/floppy_drives/teac/Teac%20FD-55%20Brochure.pdf#page=6).
+  Check the suffix carefully, especially for later FD-55GFR drives.
+- The two 8-inch Shugart settings allow two seconds for a cold AC spindle.
+  Confirm the adapter's head-load wiring and power up the drive first.
 
 The **Belt drive** values match the timing of the
 [Siemens FDD100-5](https://deramp.com/downloads/floppy_drives/siemens/Siemens%20FDD100-5%20Operation%20Maintenance.pdf#page=16)
@@ -258,8 +303,10 @@ requirements.
 
 Leave **Pin 2** at **Unchanged** unless the drive or adapter documentation
 specifies **High** or **Low**. The level for double density depends on the
-mechanism and jumpers. Some 8-inch adapters use the line for a different
-signal. An explicit override requires a board that can read and set pin 2.
+mechanism and jumpers. For example, pin 2 is a [disk-change output on the Sony](https://ftpmirror.your.org/pub/misc/bitsavers/pdf/sony/floppy/9-975-176-01_MP-F53W_Product_Specifications_Sep85.pdf#page=12)
+and a [density input on the TEAC FD-35HFN-22](https://ftpmirror.your.org/pub/misc/bitsavers/pdf/teac/FD-35HFN_Specification.pdf#page=21).
+Some 8-inch adapters use the line for a different signal. An explicit
+override requires a board that can read and set pin 2.
 See the [Greaseweazle pin options](https://github.com/keirf/greaseweazle/blob/623f6d369904c60b3ba61ca9a90934d77723bfa4/src/greaseweazle/tools/read.py#L247-L251).
 
 FatFloppy applies overrides before starting the motor, including the initial
@@ -734,7 +781,17 @@ Run `python -m pytest tests/software` for the software suite. Run
 `python -m pytest -o addopts= -v tests/simulation` to check every eligible
 drive layout against the simulated board. Both suites run without USB
 hardware. The simulator exercises the pinned client at the USB protocol
-boundary. For North Star, it independently generates and checks FM and MFM
+boundary.
+
+The soft-sector matrix edits a file on each supported recording, then
+reopens the disk from the written flux. The [drive timing tests](tests/software/test_drive_mechanics.py)
+exercise representative 300 and 360 RPM mechanisms with one or two heads.
+They check cold starts, travel across the disk, direction changes, head
+switching, double stepping and write delays against [separate mechanical limits](tests/software/timed_soft_board.py).
+The tests also shorten individual delays to check that the model detects
+the fault. They assume a healthy mechanism and clean media.
+
+For North Star, the simulator independently generates and checks FM and MFM
 flux. Its 300 RPM reference model uses nine 20 ms intervals and two 10 ms
 intervals per turn, as shown in the
 [Shugart SA400 manual, figure 12](https://retrocmp.de/fdd/shugart/400/SA400_OEM_Manual_Sep78_OCR.pdf#page=21).

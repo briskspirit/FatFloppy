@@ -15,9 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Edit files on verified Altair DOS, Disk BASIC and supported Lifeboat
   and Altair CP/M 2.2 floppies. Check the original before writing changed
   tracks and preserve reserved boot data.
-- Choose drive timing from one dropdown, including Pertec FD400 and
-  Altair 88-MDS, or adjust the four delays individually. Enable optional
-  track-dependent TG43 write current on pin 2 for compatible 8-inch adapters.
+- Choose a timing preset by drive size. New presets cover Sony MP-F53W,
+  TEAC FD-35HFN-22 and FD-55 series, Tandon TM100-1/-2, Panasonic JU-475-2
+  and Shugart SA800/801 and SA850/851. Test seek timing, head switching
+  and writes on simulated 300 and 360 RPM drives.
+- Set minimum delays before and after writes while keeping longer board
+  delays. Pertec FD400 and Altair 88-MDS presets appear with their matching
+  recordings. Optional TG43 controls write current on pin 2 with compatible
+  8-inch Altair adapters.
 - Try the 8-inch and Mini Disk simulators with
   `python -m tests.simulation.demo --altair` and `--altair-mini`.
 - Read and write 40- or 80-track, one- or two-sided Heathkit H17 disks
@@ -56,6 +61,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Check sector addresses, data marks and bytes after the final seek before
+  writing a soft-sector file edit. Stop if the track no longer matches
+  the initial scan.
+- Show deleted data marks in the sector inspector on the first physical
+  read and after verified edits.
+- Allow the new head to settle before reading after a side change.
+- Clear write permission, timing and pin overrides when the selected port,
+  drive or drive size changes.
 - Use the verified Altair CP/M BIOS layout when a directory contains an
   allocated entry with a blank name. Show the named files, count the
   unnamed blocks as occupied and keep the volume read-only.
