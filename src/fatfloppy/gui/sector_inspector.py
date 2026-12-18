@@ -76,7 +76,7 @@ class SectorInspector(QDockWidget):
         self.dump.setExtraSelections([])
 
     def highlight(self, offset: int, length: int) -> None:
-        """Reveal a search hit in both columns without altering the dump."""
+        """Reveal a byte range in both columns without altering the dump."""
         data = self.sector.data if self.sector else None
         if not data or not 0 <= offset < len(data) or length <= 0:
             self._clear_highlight()
@@ -106,11 +106,19 @@ class SectorInspector(QDockWidget):
                 )
                 selections.append(hit)
 
+        # The range caption may have wrapped, reducing the viewport height.
+        self.widget().layout().activate()
         # Keep the ordinary cursor unselected so Copy still acts on manual selections.
         cursor = self.dump.textCursor()
         cursor.setPosition(selections[0].cursor.selectionStart())
         self.dump.setTextCursor(cursor)
         self.dump.ensureCursorVisible()
+        # Qt only reveals the cursor row. In this unwrapped view the scrollbar
+        # counts rows, so we can expose the whole range or start a long one at
+        # the top without moving the cursor away from the first matching byte.
+        last = self.dump.cursorRect(selections[-1].cursor)
+        if last.bottom() >= self.dump.viewport().height():
+            self.dump.verticalScrollBar().setValue(cursor.blockNumber())
         self.dump.setExtraSelections(selections)
 
     def clear(self):

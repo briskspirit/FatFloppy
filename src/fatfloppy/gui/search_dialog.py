@@ -246,6 +246,7 @@ class SearchDialog(QDialog):
             parent = self.results
             name = match.entry.display_path if match.entry else "Disk"
             offset = match.file_offset
+            match_length = sum(part.length for part in match.parts)
             # The first row also represents the entire match while collapsed.
             damaged = [n for n, p in enumerate(match.parts, 1) if p.damaged]
             for i, part in enumerate(match.parts or (None,)):
@@ -280,6 +281,7 @@ class SearchDialog(QDialog):
                         ),
                     )
                 item.target = (match.entry, part)
+                item.match_length = match_length
                 if i == 0:
                     parent = item
                     item.setToolTip(0, name)
@@ -319,6 +321,7 @@ class SearchDialog(QDialog):
         if item is None:
             return
         entry, part = item.target
+        match_length = item.match_length
         sectors = self.browser.sectors
         if entry and not sectors.locations.show_entry(entry):
             return
@@ -329,4 +332,6 @@ class SearchDialog(QDialog):
         self.hide()
         self.browser.activateWindow()
         if part:
-            sectors.locations.reveal_range(part.lba, part.offset, part.length, entry)
+            sectors.locations.reveal_range(
+                part.lba, part.offset, part.length, entry, match_length=match_length
+            )

@@ -171,10 +171,11 @@ On a physical drive, choose **Inspect** to read after moving the cursor.
 **Copy Hex** copies the payload. **Export** writes it to a host file.
 Incomplete sectors cannot be exported. Damaged data needs a new destination.
 
-Right-click a file and choose **Show on Disk** to jump to its first mapped
-sector. **Show File** in the inspector returns to the browser row. If several
-entries share a sector, choose one from **Show Files**. Space outside the file
-can belong to its allocation without contributing bytes to its contents.
+Right-click a file and choose **Show on Disk** to highlight its first mapped
+byte range in both hex and ASCII. Hover over the file name in the inspector to
+see every mapped range in that sector. **Show File** returns to the browser row.
+If several entries share a sector, choose one from **Show Files**. Space outside
+the file can belong to its allocation without contributing bytes to its contents.
 
 ### Finding data
 

@@ -130,16 +130,28 @@ class FileLocations:
             )
             return
         target = next((s for s in spans if s.role == "data"), spans[0])
-        self.window.sectors.inspect(target.lba)
+        self.reveal_range(
+            target.lba, target.sector_offset, target.length, index.entries[path]
+        )
 
-    def reveal_range(self, lba, offset, length, entry):
+    def reveal_range(self, lba, offset, length, entry, *, match_length=None):
         """Refresh the caption even for successive hits in a cached sector."""
         sectors = self.window.sectors
         sectors.inspect(lba)
         inspector = sectors.inspector
-        if inspector.sector is not None and inspector.sector.info.lba == lba:
-            self.describe(inspector, lba, offset=offset, entry=entry)
-            inspector.highlight(offset, length)
+        sector = inspector.sector
+        if sector is None or sector.info.lba != lba:
+            return
+        self.describe(inspector, lba, offset=offset, entry=entry)
+        if sector.data is None:
+            return
+        inspector.highlight(offset, length)
+        count = f"{length:,} byte" + ("" if length == 1 else "s")
+        if match_length and match_length > length:
+            count = f"{length:,} of {match_length:,} bytes"
+        self.window.statusBar().showMessage(
+            f"LBA {lba} · {count} highlighted at 0x{offset:X} · {sector.info.status}"
+        )
 
     def owners(self, lba):
         # Keep one navigation action per entry but retain all its byte ranges.

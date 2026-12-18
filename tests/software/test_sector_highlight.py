@@ -118,3 +118,22 @@ def test_scrolls_to_the_first_matching_hex_byte_in_both_directions(inspector, ap
             .rect()
             .contains(inspector.dump.cursorRect().center())
         )
+
+
+def test_reveal_all_rows_of_a_short_match_in_both_directions(inspector, app):
+    inspector.resize(560, 300)
+    display(inspector, bytes(range(256)) * 4)
+    app.processEvents()
+    dump = inspector.dump
+    for offset in (0x2F6, 0x106, 0x3E7):
+        if offset == 0x3E7:
+            # A new caption takes space from the dump at the point of navigation.
+            inspector.location.setText("file range\nsector range")
+            inspector.location.show()
+        inspector.highlight(offset, 16)
+        app.processEvents()
+        assert dump.textCursor().blockNumber() == offset // 8
+        for hit in dump.extraSelections():
+            rect = dump.cursorRect(hit.cursor)
+            assert rect.top() >= 0
+            assert rect.bottom() < dump.viewport().height()

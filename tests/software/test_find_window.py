@@ -50,6 +50,7 @@ def test_find_split_file_highlights_each_part_and_clears_after_change(sector_win
     assert w._selected_map_path() == "/SECOND.BIN"
     assert w.disk_map.selected_lba == lba
     inspector = w.sectors.inspector
+    assert "1 of 6 bytes highlighted at 0x1FF" in w.statusBar().currentMessage()
     assert [sel.cursor.selectedText() for sel in inspector.dump.extraSelections()] == [
         "73",
         "s",
@@ -58,6 +59,7 @@ def test_find_split_file_highlights_each_part_and_clears_after_change(sector_win
     dialog.results.setCurrentItem(hit.child(0))
     dialog.navigate()
     assert w.disk_map.selected_lba == lba + 1
+    assert "5 of 6 bytes highlighted at 0x0" in w.statusBar().currentMessage()
     assert [sel.cursor.selectedText() for sel in inspector.dump.extraSelections()] == [
         "61 6D 70 6C 65",
         "ample",

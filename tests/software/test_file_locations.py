@@ -2,7 +2,7 @@
 
 from unittest.mock import Mock
 
-from PyQt6.QtWidgets import QMenu, QMessageBox
+from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox
 
 from fatfloppy.core.ownership import Entry
 from fatfloppy.gui.file_locations import browser_entries
@@ -128,3 +128,24 @@ def test_apollo_sector_with_two_ranges_keeps_one_action_and_focuses_hit(sector_w
     w.sectors.locations.reveal_range(18, 0x2A9, 1, None)
     assert first in inspector.location.text()
     assert second not in inspector.location.text()
+
+
+def test_apollo_show_on_disk_marks_payload_after_header(sector_window):
+    w = sector_window
+    w.disk_manager.open_disk_image_by_path(str(RESOURCES / "disk8.img"))
+    locations = w.sectors.locations
+    path = next(
+        path for path in locations.lookup().entries if path.endswith("/cleanup_v1.0")
+    )
+    locations.show_on_disk(path)
+    QApplication.processEvents()
+    inspector = w.sectors.inspector
+    assert inspector.sector.info.lba == 39
+    dump = inspector.dump
+    assert dump.textCursor().blockNumber() == 0x2EA // 8
+    assert dump.viewport().rect().contains(dump.cursorRect().center())
+    selected = b"".join(
+        bytes.fromhex(sel.cursor.selectedText()) for sel in dump.extraSelections()[::2]
+    )
+    assert selected == inspector.sector.data[0x2EA:0x3FA]
+    assert "272 bytes highlighted at 0x2EA" in w.statusBar().currentMessage()
