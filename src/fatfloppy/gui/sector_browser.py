@@ -1,9 +1,12 @@
 """Keep the map cursor independent of the file editor and file selection."""
 
-from PyQt6.QtWidgets import QApplication, QDialog, QMenu
+from pathlib import Path
+
+from PyQt6.QtWidgets import QApplication, QDialog, QFileDialog, QMenu, QMessageBox
 
 from fatfloppy.core.sectors import SectorInfo
 
+from .extraction import Extraction
 from .sector_address import SectorAddressDialog
 from .sector_inspector import SectorInspector
 
@@ -32,6 +35,7 @@ class SectorBrowser:
         self.inspect_action.setIconText("Inspect")
         self.inspect_action.triggered.connect(self.inspect_current)
         toolbar.addAction(self.inspect_action)
+        self.inspector.export.triggered.connect(self.export_sector)
         self.map.view.sectorActivated.connect(self.inspect)
         self.map.view.sectorContextRequested.connect(self.context_menu)
         self.inspector.previous.triggered.connect(lambda: self.step(-1))
@@ -147,6 +151,30 @@ class SectorBrowser:
         else:
             display(disk.inspect_sector(lba))
 
+    def export_sector(self):
+        sector = self.inspector.sector
+        if sector is None or sector.data is None:
+            return
+        title = "Export Sector"
+        if "damaged" in sector.info.flags:
+            title = "Export Damaged Sector to a New File"
+        path, _ = QFileDialog.getSaveFileName(
+            self.inspector,
+            title,
+            f"sector-{sector.info.lba}.bin",
+            "Binary files (*.bin);;All files (*)",
+        )
+        if not path:
+            return
+        try:
+            Extraction(self.window.controller).save_sector_copy(sector, Path(path))
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self.inspector, "Sector Export Failed", str(exc))
+        else:
+            self.window.statusBar().showMessage(
+                f"Exported {len(sector.data):,} bytes to {Path(path).name}", 5000
+            )
+
     def _apply_to_sector(self, lba, action):
         self.inspect(lba)
         if action.isEnabled():
@@ -162,6 +190,9 @@ class SectorBrowser:
         )
         menu.addAction(
             "Copy Hex", lambda: self._apply_to_sector(lba, self.inspector.copy)
+        ).setEnabled(info.readable)
+        menu.addAction(
+            "Export Sector…", lambda: self._apply_to_sector(lba, self.inspector.export)
         ).setEnabled(info.readable)
         menu.addSeparator()
         menu.addAction(self.go_action)

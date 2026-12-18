@@ -113,3 +113,26 @@ def test_copy_hex_includes_every_byte_in_order(sector_window, monkeypatch):
     clipboard.setText.assert_called_once_with(content.hex(" ").upper())
     w.sectors.clear()
     assert not action.isEnabled()
+
+
+def test_export_from_map_uses_the_visible_sector_and_protects_image(
+    sector_window, monkeypatch, tmp_path
+):
+    from PyQt6.QtWidgets import QFileDialog, QMessageBox
+
+    w = sector_window
+    source = Path(w.controller.driver.file_path)
+    before = source.read_bytes()
+    target = tmp_path / "copy.bin"
+    choices = iter([str(target), str(source), ""])
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (next(choices), ""))
+    warn = Mock()
+    monkeypatch.setattr(QMessageBox, "warning", warn)
+    action = w.sectors.inspector.export
+    assert not action.isEnabled()
+    w.sectors._apply_to_sector(1, action)
+    assert target.read_bytes() == before[512:1024]
+    action.trigger()
+    action.trigger()
+    assert warn.call_count == 1
+    assert source.read_bytes() == before

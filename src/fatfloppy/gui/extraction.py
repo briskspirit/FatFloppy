@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from fatfloppy.core.filesystems.fs_base import default_suggest_host_name
+from fatfloppy.core.sectors import DecodedSector
 from fatfloppy.core.utils.atomic_io import atomic_write
 
 
@@ -140,9 +141,27 @@ class Extraction:
 
     def save_editor_copy(self, source: str, path: Path, data: bytes) -> None:
         """Publish only to the host path confirmed in the native save dialog."""
-        output = Output(source, path, False, replace=path.exists())
+        self._save_copy(Output(source, path, False, replace=path.exists()), data)
+
+    def save_sector_copy(self, sector: DecodedSector, path: Path) -> None:
+        """Export exactly the inspected payload without accessing the medium again."""
+        info, data = sector.info, sector.data
+        if data is None or not info.readable:
+            raise ValueError(f"No readable data for sector {info.lba}.")
+        if info.size <= 0 or len(data) != info.size:
+            raise ValueError(
+                f"Sector {info.lba} does not contain exactly {info.size} bytes."
+            )
+
+        # As for recovered files, keep damaged bytes in a new host file.
+        replace = "damaged" not in info.flags and path.exists()
+        self._save_copy(
+            Output(f"Sector {info.lba}", path, False, replace=replace), data
+        )
+
+    def _save_copy(self, output: Output, data: bytes) -> None:
         self._check(output)
-        atomic_write(str(path), data, replace=output.replace)
+        atomic_write(str(output.path), data, replace=output.replace)
 
     def _check(self, output):
         path = output.path

@@ -44,6 +44,7 @@ class SectorInspector(QDockWidget):
         self.tools.addSeparator()
         self.copy = self.tools.addAction("Copy Hex")
         self.copy.triggered.connect(self.copy_hex)
+        self.export = self.tools.addAction("Export…")
         layout.addWidget(self.tools)
         self.address = QLabel()
         self.health = QLabel()
@@ -76,6 +77,7 @@ class SectorInspector(QDockWidget):
         self.health.clear()
         self.dump.clear()
         self.dump.setPlaceholderText("")
+        self.export.setEnabled(False)
         self.copy.setEnabled(False)
         self.previous.setEnabled(False)
         self.next.setEnabled(False)
@@ -83,6 +85,7 @@ class SectorInspector(QDockWidget):
     def display(self, sector: DecodedSector, address: str, count: int):
         self.sector = sector
         info = sector.info
+        self.export.setEnabled(sector.data is not None)
         self.copy.setEnabled(sector.data is not None)
         self.previous.setEnabled(info.lba > 0)
         self.next.setEnabled(info.lba + 1 < count)
