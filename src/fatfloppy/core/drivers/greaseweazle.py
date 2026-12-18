@@ -2,7 +2,7 @@ import contextlib
 import copy
 import logging
 import types
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, ClassVar, Optional
 
 from ..drive_activity import drive_activity
@@ -10,6 +10,7 @@ from ..drive_settings import DriveSettings, DriveSettingsError, temporary_drive_
 from ..drivers.base_driver import DiskIODriver
 from ..format_profile import FormatProfile
 from ..h17_drive import H17Drive
+from ..h17_mount import can_write_h17
 from ..h17_recording import H17_FORMATS, H17Recording, h17_geometry
 from ..northstar import (
     NORTHSTAR_FORMATS,
@@ -358,7 +359,7 @@ class GreaseweazleDriver(DiskIODriver):
                 raise ValueError("H17 double stepping requires a 40-track disk")
             self.h17_volumes = self.h17_order = self.h17_tracks = b""
             self.image_data = b""
-        self._northstar_writable = False
+        self._recording_writable = False
         if northstar_format is not None:
             if (
                 drive_size != DRIVE_SIZE_5_25
@@ -404,7 +405,7 @@ class GreaseweazleDriver(DiskIODriver):
                 self.logger.warning(f"Error closing USB connection: {e}")
             finally:
                 self.usb = None
-                self._northstar_writable = False
+                self._recording_writable = False
                 self.initialized = False
 
     @property
@@ -826,41 +827,60 @@ class GreaseweazleDriver(DiskIODriver):
         return None
 
     def enable_filesystem_writes(self, filesystem) -> None:
-        if self.northstar_format and self.initialized:
-            self._northstar_writable = False
-            if can_write_northstar(self, filesystem):
+        if self._hard_sectored and self.initialized:
+            confirmed = can_write_h17 if self.h17_format else can_write_northstar
+            self._recording_writable = False
+            self.write_block_reason = f"Unverified {self._family} filesystem"
+            if confirmed(self, filesystem):
                 # A valid catalog and permission to write are separate facts.
                 self.write_block_reason = self._hard_sector_firmware_error()
-                self._northstar_writable = (
+                self._recording_writable = (
                     not self.read_only and not self.write_block_reason
                 )
 
     def apply_northstar_image(self, replacement: bytes) -> None:
+        if not self.northstar_format:
+            raise ValueError("Select a North Star recording")
+        self._apply_recording(replacement)
+
+    def apply_h17_image(self, replacement: bytes) -> None:
+        if not self.h17_format:
+            raise ValueError("Select a Heathkit H17 recording")
+        self._apply_recording(replacement)
+
+    def _apply_recording(self, replacement: bytes) -> None:
         """Commit a verified filesystem edit to the same mounted medium."""
         if (
             not self.initialized
             or self.read_only
             or self.write_block_reason
-            or not self._northstar_writable
+            or not self._recording_writable
         ):
             raise PermissionError(
-                "Open a verified North Star filesystem with writes enabled"
+                f"Open a verified {self._family} filesystem with writes enabled"
             )
-        original = capture_bytes(self)
-        if not isinstance(replacement, bytes) or len(replacement) != len(original):
-            raise ValueError("Invalid North Star replacement image")
-        if original == replacement:
+        if not isinstance(replacement, bytes) or len(replacement) != len(
+            self.image_data
+        ):
+            raise ValueError(f"Invalid {self._family} replacement image")
+        if self.h17_format:
+            original = H17Recording.from_driver(self)
+            updated = replace(original, data=replacement)
+        else:
+            original = capture_bytes(self)
+            updated = replacement
+        if original == updated:
             return
-        drive = NorthStarDrive(self.usb, self.northstar_format, self.double_step)
+        drive = self._recording_drive()
         try:
-            self._run_selected(lambda: drive.apply_changes(original, replacement))
+            self._run_selected(lambda: drive.apply_changes(original, updated))
         except Exception as error:
             # Never replay a partial change on close or export stale bytes as
             # a fresh disk. A new capture is the only safe recovery.
-            self._northstar_writable = False
+            self._recording_writable = False
             self.read_only = True
             self.image_data = b""
-            self.write_block_reason = f"{error} North Star update incomplete. Reopen the disk to check its contents."
+            self.write_block_reason = f"{error} {self._family} update incomplete. Reopen the disk to check its contents."
             raise OSError(self.write_block_reason) from error
         self.image_data = replacement
 
