@@ -9,8 +9,9 @@ The source encoder uses the controller manual directly. Neither source bytes
 nor decoded sectors are passed to the application's Greaseweazle codec.
 """
 
+import struct
 from bisect import bisect_right
-from itertools import count
+from itertools import accumulate, count
 
 from bitarray import bitarray
 
@@ -51,6 +52,50 @@ def _recording(track, bps):
     return cells
 
 
+def _check_recording(transitions, ticks, bps):
+    """Independently inspect physical phase, clocks and checksums after a write.
+
+    The simulator knows its exact sample clock. A rounded USB timestamp may
+    differ by one tick, but cumulative error or a shifted splice is a bug.
+    """
+    double = bps == 512
+    # Whole bytes per sector in GW's FM writer yield 49,920 cells. Other
+    # writers can use the full 50,000 cells by leaving a partial byte gap.
+    for length in (100_000,) if double else (49_920, 50_000):
+        cells = bitarray(length)
+        cells.setall(0)
+        for t in transitions:
+            n = round(t * length / ticks)
+            if n == 0 or abs(n * ticks - t * length) > length:
+                break
+            cells[n - 1] = 1
+        else:
+            break
+    else:
+        raise AssertionError("North Star flux is out of phase with spindle")
+
+    data = cells[1::2]
+    if double:
+        assert cells[::2] == ~(data | (data >> 1)), "Broken MFM clock"
+    else:
+        assert cells[::2].all(), "Broken FM clock"
+    sync = bitarray()
+    sync.frombytes(b"\xfb\xfb" if double else b"\xfb")
+    width = len(data) // 10
+    result = bytearray()
+    for n in range(10):
+        slot = data[n * width : (n + 1) * width]
+        pos = slot.find(sync)
+        # At nominal speed the controller syncs ~1,120 us after the hole.
+        # GW's whole-track preamble places sync at ~1,088 us.
+        assert 1050 <= pos * 20_000 / width <= 1150, "Misplaced sector sync"
+        start = pos + len(sync)
+        field = slot[start : start + 8 * (bps + 1)].tobytes()
+        assert _checksum(field[:-1]) == field[-1], "Bad North Star check character"
+        result.extend(field[:-1])
+    return bytes(result)
+
+
 class NorthStarBoard(SimulatedBoard):
     """Load an NSI in controller order, or None for unrecorded punched media.
 
@@ -67,6 +112,7 @@ class NorthStarBoard(SimulatedBoard):
         assert pf.bytes_per_sector in (256, 512) and step in (1, 2)
         assert 0 <= first_sector <= 10
         self.first_sector = first_sector
+        self.hard_sector_ticks = []
         self.holes = tuple(round(i * self.ticks / 10) for i in range(10)) + (
             round(0.95 * self.ticks),
         )
@@ -125,5 +171,46 @@ class NorthStarBoard(SimulatedBoard):
             lo = hi
         return bytes(wire) + b"\x00"
 
-    def _check_write_request(self, _data):
-        raise AssertionError("Hard-sector write support is not enabled")
+    def _check_write_request(self, data):
+        assert len(data) == 8, "Hard-sector write requires a sector period"
+        cue, terminate, period = struct.unpack("<BBI", data[2:])
+        assert cue == terminate == 1, "Write must start and end at index"
+        # Firmware src/floppy.c, index_set_hard_sector_detection and index
+        # interrupt. Only the second consecutive short interval is counted.
+        threshold = period * 3 // 4
+        previous = self.holes[self.first_sector - 1]
+        if not self.first_sector:
+            previous -= self.ticks
+        primed = False
+        cues = []
+        for i in range(self.first_sector, self.first_sector + 3 * len(self.holes)):
+            rev, hole = divmod(i, len(self.holes))
+            now = rev * self.ticks + self.holes[hole]
+            if now - previous > threshold:
+                primed = False
+            else:
+                primed = not primed
+                if not primed:
+                    cues.append(now)
+            previous = now
+        assert len(cues) >= 2, "No hard-sector index under supplied timing"
+        assert cues[0] % self.ticks == 0 and cues[1] - cues[0] == self.ticks, (
+            "Wrong hard-sector write phase"
+        )
+        self.hard_sector_ticks.append(period)
+
+    def _revolution(self, intervals):
+        # Unit._encode_flux appends a dummy 100 us interval, never emitted.
+        assert intervals[-1] == round(self.sample_freq * 100e-6)
+        transitions = tuple(accumulate(intervals[:-1]))
+        assert transitions[-1] >= self.ticks, "Write stopped before next index"
+        # Discard only the portion beyond the next genuine sector-zero cue.
+        turn = transitions[: bisect_right(transitions, self.ticks)]
+        _check_recording(turn, self.ticks, self.pf.bytes_per_sector)
+        return turn
+
+    def recorded_track(self, cylinder, head):
+        """Read persisted flux at physical CH using the independent checker."""
+        return _check_recording(
+            self.tracks[cylinder, head], self.ticks, self.pf.bytes_per_sector
+        )

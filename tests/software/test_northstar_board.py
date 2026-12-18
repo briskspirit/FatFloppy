@@ -1,5 +1,7 @@
 """Check the simulated medium against Greaseweazle at its serial boundary."""
 
+from itertools import accumulate
+
 import pytest
 from greaseweazle.codec.northstar.northstar import NorthStarDef
 from greaseweazle.tools.util import with_drive_selected
@@ -74,3 +76,88 @@ def test_double_stepping_and_reversed_second_side(monkeypatch):
 
     with_drive_selected(read, unit, board.drive)
     unit.ser.close()
+
+
+def _intervals(master, ticks):
+    flux = master.flux_for_writeout(cue_at_index=True)
+    assert flux.index_cued and flux.terminate_at_index
+    times = [round(x * ticks / flux.ticks_to_index) for x in accumulate(flux.list)]
+    return [t - p for t, p in zip(times, [0] + times)]
+
+
+@pytest.mark.parametrize("size, rpm", [(NSI_SIZES[0], 297), (NSI_SIZES[2], 303)])
+@pytest.mark.parametrize("first_sector", [0, 4, 9, 10])
+def test_write_through_true_sector_zero_and_read_back(
+    monkeypatch, size, rpm, first_sector
+):
+    pf = northstar_geometry(size)
+    bps = pf.bytes_per_sector
+    board = NorthStarBoard(monkeypatch, pf, None, rpm=rpm, first_sector=first_sector)
+    unit = board.connect(None)
+    head = 1 if pf.cylinders == 70 else 0
+
+    def write():
+        unit.seek(34, head)
+        timed = unit.read_track(revs=0, ticks=unit.sample_freq // 2)
+        timed.identify_hard_sectors()
+        assert not timed.list
+        ticks = timed.ticks_per_rev
+        expected = _payload(bps, 37)
+        track = _definition(bps).mk_track(34, head)
+        track.set_img_track(expected)
+        unit.write_track(
+            _intervals(track.master_track(), ticks),
+            terminate_at_index=True,
+            hard_sector_ticks=int(ticks / 10),
+        )
+        assert board.recorded_track(34, head) == expected
+        assert track.verify_track(unit.read_track(revs=22))
+
+    with_drive_selected(write, unit, board.drive)
+    unit.ser.close()
+    assert board.writes == {(34, head): 1}
+    assert board.hard_sector_ticks == [board.ticks // 10]
+
+
+def test_rejects_wrong_write_cues_and_record_phase(monkeypatch):
+    pf = northstar_geometry(NSI_SIZES[0])
+    original = _payload(256, 1)
+    board = NorthStarBoard(monkeypatch, pf, original * 35, rpm=303)
+    unit = board.connect(None)
+
+    def check():
+        unit.read_track(revs=22)
+        track = _definition(256).mk_track(0, 0)
+        track.set_img_track(_payload(256, 2))
+        master = track.master_track()
+        intervals = _intervals(master, board.ticks)
+        period = board.ticks // 10
+        with pytest.raises(AssertionError, match="requires a sector period"):
+            unit.write_track(intervals, True)
+        for cue, stop in [(False, True), (True, False)]:
+            with pytest.raises(AssertionError, match="start and end at index"):
+                unit.write_track(
+                    intervals, stop, cue_at_index=cue, hard_sector_ticks=period
+                )
+        for wrong in (period // 2, board.ticks):
+            with pytest.raises(AssertionError, match="hard-sector"):
+                unit.write_track(intervals, True, hard_sector_ticks=wrong)
+        with pytest.raises(AssertionError, match="before next index"):
+            unit.write_track(intervals[:2000], True, hard_sector_ticks=period)
+        with pytest.raises(AssertionError, match="out of phase"):
+            unit.write_track(
+                _intervals(master, 4_800_000), True, hard_sector_ticks=period
+            )
+
+        # Rotate a full byte sequence away from its starting hole while
+        # preserving valid data and clocks. A checksum alone would pass.
+        master.bits = master.bits[-128:] + master.bits[:-128]
+        with pytest.raises(AssertionError, match="Misplaced sector sync"):
+            unit.write_track(
+                _intervals(master, board.ticks), True, hard_sector_ticks=period
+            )
+        assert board.recorded_track(0, 0) == original
+
+    with_drive_selected(check, unit, board.drive)
+    unit.ser.close()
+    assert not board.writes
