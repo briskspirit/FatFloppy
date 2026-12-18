@@ -4,6 +4,7 @@ Manages file operations including import, export, deletion, and editing.
 """
 
 import logging
+from functools import partial
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -30,6 +31,7 @@ from ..extraction import (
 from ..extraction import (
     _unique_host_name as _unique_host_name,
 )
+from ..physical_io import run_physical_io
 
 
 def _active_filesystem(manager):
@@ -544,17 +546,12 @@ class FileManager(QObject):
             )
             return
 
-        planning_errors = []
         if len(file_paths) == 1 and Path(file_paths[0]).is_file() and not auto_name:
             local_path = file_paths[0]
             hint = self._name_hint()
             base_name = self._format_83_filename(Path(local_path).name)
             prompt = f"Enter file name for {base_name} ({hint}):"
             suggested = base_name
-            is_physical = (
-                self.parent.controller.driver
-                and self.parent.controller.driver.driver_category == "physical"
-            )
             while True:
                 new_name, ok = QInputDialog.getText(
                     self.parent, "File Name", prompt, text=suggested
@@ -564,34 +561,29 @@ class FileManager(QObject):
                     return
                 suggested = new_name
 
-                # Native catalog keys preserve case, even for otherwise
-                # identical names. The controller checks the exact key again.
-                kind = getattr(_active_filesystem(self), "filesystem_type", None)
-                normalize = str if kind in ("NSDOS", "ALTAIR") else str.upper
-                if any(
-                    normalize(new_name) == normalize(item["name"])
-                    for item in controller.list_directory(target_path)
-                ):
-                    prompt = (
-                        f"File '{new_name}' already exists in {target_path}.\n"
-                        f"Enter file name ({hint}):"
+                # Let resolve_import_path check the actual on-disk name
+                # in the same worker that performs the write. A second GUI
+                # listing can block on a seek and misses filesystem aliases.
+                if controller is not self.parent.controller:
+                    QMessageBox.warning(
+                        self.parent, "Import Failed", "The active disk changed."
                     )
-                    continue
-
-                if is_physical:
-                    # Physical writes run threaded; a rejected name surfaces
-                    # through the threaded operation's error box instead.
-                    break
-
+                    return
                 try:
-                    self._add_file_to_disk(local_path, new_name, target_path)
+                    run_physical_io(
+                        self.parent,
+                        f"Importing {new_name}",
+                        partial(
+                            self._add_file_to_disk, local_path, new_name, target_path
+                        ),
+                    )
                 except (ValueError, FileExistsError) as e:
                     # The filesystem rejected the name: show the reason and
                     # re-prompt instead of aborting.
                     self.logger.warning(f"Name '{new_name}' rejected: {e}")
                     prompt = f"{e}\nEnter file name ({hint}):"
                     continue
-                except OSError as e:
+                except Exception as e:
                     # Disk-level error (e.g. "Disk full"): the name is not
                     # the problem, so show the error and stop without re-prompting.
                     self.logger.error(f"Write error for '{new_name}': {e}")
@@ -602,12 +594,19 @@ class FileManager(QObject):
                 self.operation_complete.emit(f"Imported 1 item to '{target_path}'")
                 return
 
-            file_paths_with_names = [(local_path, new_name, False)]
-        else:
-            file_paths_with_names = []
-            reserved_names: set[str] = set()
-            for local_path in file_paths:
-                source = Path(local_path)
+        sources = tuple(Path(local_path) for local_path in file_paths)
+
+        def transfer(progress_callback=None):
+            if progress_callback:
+                progress_callback(0, 0, "Checking destination names…")
+            # Plan the whole batch from one complete catalog snapshot. Each
+            # import still checks for collisions again before writing.
+            existing = {
+                item["name"] for item in controller.list_directory_strict(target_path)
+            }
+            failures = []
+            plan = []
+            for source in sources:
                 try:
                     directory = source.is_dir()
                     if not source.name or not (directory or source.is_file()):
@@ -616,18 +615,15 @@ class FileManager(QObject):
                         source.name,
                         target_path,
                         is_dir=directory,
-                        reserved_names=reserved_names,
+                        existing_names=existing,
                     )
                 except Exception as exc:
-                    planning_errors.append(f"{source}: {exc}")
+                    failures.append(f"{source}: {exc}")
                     continue
-                file_paths_with_names.append((str(source), new_name, directory))
-                reserved_names.add(new_name)
+                plan.append((str(source), new_name, directory))
+                existing.add(new_name)
 
-        plan = tuple(file_paths_with_names)
-
-        def transfer(progress_callback=None):
-            failures = []
+            count = 0
             total = len(plan)
             for index, (local_path, dest_name, directory) in enumerate(plan):
                 if progress_callback:
@@ -639,10 +635,13 @@ class FileManager(QObject):
                         Path(local_path), _source_child_path(target_path, dest_name)
                     ):
                         raise OSError(f"Could not create {dest_name}")
+                    count += 1
                 except Exception as exc:
                     self.logger.exception("Failed to import %s", dest_name)
                     failures.append(f"{dest_name}: {exc}")
-            return total - len(failures), [*planning_errors, *failures]
+            if progress_callback and total:
+                progress_callback(total, total)
+            return count, failures
 
         def finish(result):
             count, failures = result
@@ -656,17 +655,26 @@ class FileManager(QObject):
                 )
             self.operation_complete.emit(status)
 
+        def failed(exc):
+            QMessageBox.warning(self.parent, "Import Failed", str(exc))
+
         runner = getattr(self.parent, "_run_threaded_operation", None)
         physical = controller.driver and controller.driver.driver_category == "physical"
-        if runner and plan and (physical or len(plan) > 1 or plan[0][2]):
+        if runner and (physical or len(sources) > 1 or sources[0].is_dir()):
             runner(
                 transfer,
-                f"Importing {len(plan)} item(s)",
+                f"Importing {len(sources)} item(s)",
                 on_success=finish,
+                on_error=failed,
                 cancelable=False,
             )
         else:
-            finish(transfer())
+            try:
+                result = transfer()
+            except Exception as exc:
+                failed(exc)
+            else:
+                finish(result)
 
     def read_file_threaded(self, path: str, on_success: Callable) -> None:
         """
@@ -981,7 +989,7 @@ class FileManager(QObject):
         original_name: str,
         target_path: str,
         is_dir: bool,
-        reserved_names: Optional[set[str]] = None,
+        existing_names: Optional[set[str]] = None,
     ) -> str:
         """
         Generates a valid on-disk name unique within target_path.
@@ -995,7 +1003,7 @@ class FileManager(QObject):
             target_path: The directory on the disk image where the item will be
                          added.
             is_dir: True if the item is a directory, False for a file.
-            reserved_names: Names already planned for this import batch.
+            existing_names: Existing and planned names for this batch.
 
         Returns:
             A valid, unique on-disk name.
@@ -1003,10 +1011,11 @@ class FileManager(QObject):
         Raises:
             ValueError: If a unique name cannot be generated after many attempts.
         """
-        existing_names = {
-            item["name"] for item in self.parent.controller.list_directory(target_path)
-        }
-        existing_names.update(reserved_names or ())
+        if existing_names is None:
+            existing_names = {
+                item["name"]
+                for item in self.parent.controller.list_directory_strict(target_path)
+            }
         fs = _active_filesystem(self)
         if fs is None:
             return default_suggest_import_name(

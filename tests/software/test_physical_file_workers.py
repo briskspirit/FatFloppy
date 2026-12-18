@@ -10,10 +10,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PyQt6 import QtCore
 from PyQt6.QtCore import QSettings, Qt, QTimer
-from PyQt6.QtWidgets import QApplication, QMessageBox, QTreeWidgetItem
+from PyQt6.QtWidgets import QApplication, QInputDialog, QMessageBox, QTreeWidgetItem
 
 from fatfloppy.core.controller import DiskController
 from fatfloppy.gui.main_window import FileBrowserApp
+from fatfloppy.gui.managers.file_manager import FileManager
 from fatfloppy.gui.models import FileSystemNode
 
 
@@ -111,3 +112,83 @@ def test_drag_out_reads_selection_in_one_worker_before_starting_native_drag(
     }
     assert "sector read failed" in w.statusBar().currentMessage()
     assert not warnings
+
+
+def test_physical_import_prompts_on_gui_and_resolves_collisions_in_worker(
+    window, tmp_path, monkeypatch
+):
+    w, warnings = window
+    c = w.controller
+    manager = FileManager(w)
+    host = tmp_path / "note.txt"
+    host.write_bytes(b"new")
+    assert c.write_file("/NOTE.TXT", b"original")
+
+    gui_thread = threading.get_ident()
+    prompts, checks, completed = [], [], []
+    answers = iter(["NOTE.TXT", "OTHER.TXT"])
+    original = c.filesystem.resolve_import_path
+
+    def prompt(_parent, _title, label, **_kwargs):
+        prompts.append((threading.get_ident(), label))
+        return next(answers), True
+
+    def resolve(parent, name):
+        checks.append((threading.get_ident(), name))
+        return original(parent, name)
+
+    monkeypatch.setattr(QInputDialog, "getText", prompt)
+    monkeypatch.setattr(c.filesystem, "resolve_import_path", resolve)
+    manager.operation_complete.connect(
+        lambda _: completed.append(threading.get_ident())
+    )
+    manager.import_multiple_paths([str(host)], "/", auto_name=False)
+
+    assert [thread for thread, _ in prompts] == [gui_thread, gui_thread]
+    assert "exists" in prompts[-1][1]
+    assert [name for _, name in checks] == ["NOTE.TXT", "OTHER.TXT"]
+    assert all(thread != gui_thread for thread, _ in checks)
+    assert completed == [gui_thread]
+    assert c.read_file("/NOTE.TXT") == b"original"
+    assert c.read_file("/OTHER.TXT") == b"new"
+    assert not warnings
+
+
+@pytest.mark.parametrize("read_error", [False, True])
+def test_physical_batch_plans_all_names_once_in_the_import_worker(
+    window, tmp_path, monkeypatch, read_error
+):
+    w, warnings = window
+    c = w.controller
+    manager = FileManager(w)
+    sources = [tmp_path / f"item{i}.txt" for i in range(3)]
+    for source in sources:
+        source.write_bytes(source.name.encode())
+    gui_thread = threading.get_ident()
+    listings, writes = [], []
+    original_list, original_write = c.list_directory_strict, c.import_file
+
+    def listing(path):
+        listings.append(threading.get_ident())
+        if read_error:
+            raise OSError("destination is unreadable")
+        return original_list(path)
+
+    def write(*args):
+        writes.append(threading.get_ident())
+        return original_write(*args)
+
+    monkeypatch.setattr(c, "list_directory", listing)
+    monkeypatch.setattr(c, "list_directory_strict", listing)
+    monkeypatch.setattr(c, "import_file", write)
+    manager.import_multiple_paths([str(path) for path in sources], "/")
+
+    assert len(listings) == 1 and listings[0] != gui_thread
+    if read_error:
+        assert writes == []
+        assert len(warnings) == 1 and "destination is unreadable" in warnings[0][-1]
+    else:
+        assert writes == listings * len(sources)
+        assert not warnings
+        for source in sources:
+            assert c.read_file("/" + source.name.upper()) == source.read_bytes()
