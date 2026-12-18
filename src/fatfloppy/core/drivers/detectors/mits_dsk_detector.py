@@ -88,13 +88,18 @@ class MITSDSKDetector(FormatDetector):
 
             for profile in profiles:
                 try:
-                    temp_format = copy.deepcopy(profile.physical_format)
-                    self.disk.set_geometry(temp_format)
-
+                    # Probe the filesystem matching the frame evidence. Applying
+                    # even a temporary CP/M skew to a damaged native disk would
+                    # leave the sector inspector showing the wrong slot order.
                     fs_type = profile.get_filesystem_type()
+                    if self.driver.native_framing != (fs_type == "ALTAIR"):
+                        continue
                     if not fs_type:
                         logger.debug(f"Profile {profile.name}: no filesystem type")
                         continue
+
+                    temp_format = copy.deepcopy(profile.physical_format)
+                    self.disk.set_geometry(temp_format)
 
                     fs_class = get_filesystem_class_by_type(fs_type)
                     if not fs_class:
@@ -145,6 +150,9 @@ class MITSDSKDetector(FormatDetector):
             logger.info(f"Best match: {best_match[0]} (score={best_score})")
             return best_match
 
+        if self.driver.native_framing:
+            return None, None, self.driver.physical_format
+
         # No shipped DPB matched. Try a config-less filesystem (the no-DPB CP/M
         # scan) on each size-matched geometry. This reads Altair CP/M disks whose
         # layout differs from every profiled DPB (e.g. Lifeboat CP/M, off=2 with a
@@ -183,7 +191,14 @@ class MITSDSKDetector(FormatDetector):
             cyls, heads, spt, bps, _encoding, _rate = geometry_key
             if abs(logical_size - cyls * heads * spt * bps) > SIZE_TOLERANCE_BYTES:
                 continue
-            pf = copy.deepcopy(profiles[0].physical_format)
+            # The native profile uses straight slots, but Lifeboat requires
+            # the CP/M BIOS translation even in a config-less scan.
+            profile = next(
+                (p for p in profiles if p.get_filesystem_type() == "CPM"), None
+            )
+            if not profile:
+                continue
+            pf = copy.deepcopy(profile.physical_format)
             try:
                 self.disk.set_geometry(pf)
                 fs = create_filesystem(self.disk)
@@ -192,7 +207,7 @@ class MITSDSKDetector(FormatDetector):
                 score = fs.get_validity_score()
                 if score >= fs.validity_threshold and score > best_score:
                     best_score = score
-                    best_match = (profiles[0].name, fs.get_specific_config(), pf)
+                    best_match = (profile.name, fs.get_specific_config(), pf)
             except Exception as e:
                 logger.debug(f"Config-less detection failed for {geometry_key}: {e}")
         return best_match

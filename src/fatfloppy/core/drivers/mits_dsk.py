@@ -21,6 +21,7 @@ MITS_MINI_TRACKS = 35
 MITS_MINI_SECTORS_PER_TRACK = 16
 MITS_MINI_SYSTEM_TRACK_COUNT = 2
 MITS_MINI_EXTENDED_SYSTEM_TRACKS = 4
+MITS_MINI_NATIVE_SYSTEM_TRACKS = 12
 
 MITS_SYSTEM_TRACK_COUNT = 6
 MITS_SYSTEM_TRACK_DATA_START = 3
@@ -56,6 +57,74 @@ MITS_GAP3_BYTES = 26
 logger = get_logger("MITSDSKDriver")
 
 
+def valid_native_data_frame(frame: bytes, track: int, logical_sector: int) -> bool:
+    """Altair BASIC 4.1 Appendix H, data and directory frames (also Altair DOS).
+
+    Byte 2 is a file number, not a flag. Byte 136 is unused. Exclude the
+    track and sector IDs, checksum byte itself and stop byte from the sum.
+    """
+    return (
+        len(frame) == MITS_PHYSICAL_SECTOR_SIZE
+        and frame[0] == track | MITS_TRACK_FLAG_MASK
+        and frame[1] == logical_sector
+        and frame[135] == MITS_STOP_BYTE
+        and frame[4] == (sum(frame[2:4]) + sum(frame[5:135])) & 0xFF
+    )
+
+
+def _native_boot_checksum(frame: bytes) -> bool:
+    # The load address at bytes 1:3 is outside the checksum.
+    return (
+        len(frame) == MITS_PHYSICAL_SECTOR_SIZE
+        and frame[131] == MITS_STOP_BYTE
+        and frame[132] == sum(frame[3:131]) & 0xFF
+    )
+
+
+def _native_system_tracks(data: bytes, spt: int) -> Optional[int]:
+    """Identify native framing separately from the writable CP/M variants."""
+    mini = spt == MITS_MINI_SECTORS_PER_TRACK
+    reserved = MITS_MINI_NATIVE_SYSTEM_TRACKS if mini else MITS_SYSTEM_TRACK_COUNT
+    boot = addressed_boot = first_data = 0
+    for slot in range(spt):
+        start = slot * MITS_PHYSICAL_SECTOR_SIZE
+        frame = data[start : start + MITS_PHYSICAL_SECTOR_SIZE]
+        # CP/M boot frames with byte 2 == 1 also pass the native checksum.
+        if (
+            _native_boot_checksum(frame)
+            and frame[2] != 1
+            and frame[0] & MITS_TRACK_FLAG_MASK
+        ):
+            boot += 1
+            addressed_boot += frame[0] == MITS_TRACK_FLAG_MASK
+        # The multiplier also works for the unskewed mini (17 mod 16 == 1).
+        if valid_native_data_frame(frame, 0, (slot * 17) % spt):
+            first_data += 1
+
+    if addressed_boot >= MITS_VALIDATION_MIN_COUNT:
+        return reserved
+    if first_data >= MITS_VALIDATION_MIN_COUNT:
+        return 0 if mini else reserved
+
+    # Some distributed boot images retain track IDs from a different
+    # location. Require corroborating checksums and sector IDs outside
+    # the system area before accepting these or a sparse data-only disk.
+    if boot < MITS_VALIDATION_MIN_COUNT and not first_data:
+        return None
+    start = MITS_MINI_NATIVE_SYSTEM_TRACKS * spt * MITS_PHYSICAL_SECTOR_SIZE
+    matches = 0
+    for slot in range(spt):
+        frame = data[start : start + MITS_PHYSICAL_SECTOR_SIZE]
+        if valid_native_data_frame(
+            frame, MITS_MINI_NATIVE_SYSTEM_TRACKS, (slot * 17) % spt
+        ):
+            matches += 1
+        start += MITS_PHYSICAL_SECTOR_SIZE
+    if matches >= MITS_VALIDATION_MIN_COUNT:
+        return 0 if mini and boot < MITS_VALIDATION_MIN_COUNT else reserved
+    return None
+
+
 class MITSDSKDriver(DiskIODriver):
     """
     Disk I/O driver for MITS Altair .DSK format.
@@ -88,6 +157,7 @@ class MITSDSKDriver(DiskIODriver):
         self.file_path: str = file_path
         self.physical_format: Optional[PhysicalFormat] = None
         self.dirty: bool = False
+        self.native_framing = False
         self.image_data: bytearray
         self.uses_physical_heads: bool = False
 
@@ -177,14 +247,29 @@ class MITSDSKDriver(DiskIODriver):
         return False
 
     @property
-    def supports_in_place_formatting(self) -> bool:
-        """
-        MITS DSK files can be formatted by overwriting content.
+    def read_only(self) -> bool:
+        """Only CP/M's framing is supported by the sector writer."""
+        return self.native_framing
 
-        Returns:
-            True as in-place formatting is supported.
-        """
-        return True
+    @property
+    def supports_in_place_formatting(self) -> bool:
+        return not self.read_only
+
+    @property
+    def system_tracks(self) -> int:
+        """Reserved boot area, including zero for data-only mini disks."""
+        return self._system_tracks
+
+    def _require_writable(self) -> None:
+        if self.read_only:
+            raise PermissionError("Native Altair images are read-only")
+
+    def validate_conversion_source(self) -> None:
+        if self.native_framing:
+            raise OSError(
+                "Converting native Altair sectors would discard file links and byte "
+                "counts. Save a copy in MITS DSK format to preserve the full frames."
+            )
 
     @classmethod
     def creation_extensions(cls, geometry: PhysicalFormat) -> list[str]:
@@ -215,6 +300,7 @@ class MITSDSKDriver(DiskIODriver):
         if not self.dirty:
             self.logger.debug("No changes to flush")
             return
+        self._require_writable()
 
         try:
             for sector_key, data in self.modified_sectors.items():
@@ -279,6 +365,7 @@ class MITSDSKDriver(DiskIODriver):
             physical_format: The requested geometry (selects 8" vs mini).
             _profile: Unused.
         """
+        self._require_writable()
         spt_requested = (
             physical_format.track_formats[0].sectors_per_track
             if physical_format and physical_format.track_formats
@@ -375,13 +462,45 @@ class MITSDSKDriver(DiskIODriver):
                 frozenset({"truncated" if frame else "missing"}),
                 "Incomplete MITS frame",
             )
-        if not self._validate_sector_checksum(
-            frame, cylinder, system_tracks=self._system_tracks
-        ):
+        if self.native_framing:
+            if valid_native_data_frame(
+                frame, cylinder, (slot * 17) % self._sectors_per_track
+            ):
+                # File links and counts are outside the decoded 128-byte payload.
+                detail = f"Logical sector {frame[1]}"
+                if frame[2]:
+                    link = f"next {frame[5]}/{frame[6]}" if any(frame[5:7]) else "end"
+                    detail += f" · file #{frame[2]} · count {frame[3]} · {link}"
+                return SectorMetadata(sector_id, detail=detail)
+            valid = (
+                (cylinder < self._system_tracks or frame[135] != MITS_STOP_BYTE)
+                and frame[0] == cylinder | MITS_TRACK_FLAG_MASK
+                and _native_boot_checksum(frame)
+            )
+        else:
+            valid = self._validate_sector_checksum(
+                frame, cylinder, system_tracks=self._system_tracks
+            )
+        if not valid:
             return SectorMetadata(
                 sector_id, frozenset({"damaged"}), "MITS framing or checksum mismatch"
             )
         return SectorMetadata(sector_id)
+
+    def read_frame(self, cylinder: int, sector: int) -> bytes:
+        """Read one full hard sector by physical slot, including native file links."""
+        if not (0 <= cylinder < self._tracks and 0 <= sector < self._sectors_per_track):
+            raise OSError("MITS frame outside disk geometry")
+        start = (
+            cylinder * self._sectors_per_track + sector
+        ) * MITS_PHYSICAL_SECTOR_SIZE
+        frame = bytes(self.image_data[start : start + MITS_PHYSICAL_SECTOR_SIZE])
+        if len(frame) != MITS_PHYSICAL_SECTOR_SIZE:
+            raise OSError("Incomplete MITS frame")
+        pending = self.modified_sectors.get((cylinder, 0, sector))
+        if pending is not None:
+            return self._reconstruct_physical_sector(frame, pending, cylinder, sector)
+        return frame
 
     def read_sector(self, cylinder: int, head: int, sector: int) -> bytes:
         """
@@ -422,15 +541,8 @@ class MITSDSKDriver(DiskIODriver):
         if sector_key in self.sector_cache:
             return self.sector_cache[sector_key]
 
-        offset = (
-            cylinder * self._sectors_per_track + sector
-        ) * MITS_PHYSICAL_SECTOR_SIZE
-
-        if offset + MITS_PHYSICAL_SECTOR_SIZE > len(self.image_data):
-            raise OSError(f"Sector C:{cylinder} H:{head} S:{sector} out of bounds")
-
-        sector_bytes = self.image_data[offset : offset + MITS_PHYSICAL_SECTOR_SIZE]
-        data = self._extract_sector_data(sector_bytes, cylinder)
+        frame = self.read_frame(cylinder, sector)
+        data = self._extract_sector_data(frame, cylinder, sector)
 
         self.sector_cache[sector_key] = data
         self.logger.debug(
@@ -511,9 +623,16 @@ class MITSDSKDriver(DiskIODriver):
                     max(MITS_VALIDATION_TRACKS) * spt + max(MITS_VALIDATION_SECTORS) + 1
                 ) * MITS_PHYSICAL_SECTOR_SIZE
             else:
-                need = spt * MITS_PHYSICAL_SECTOR_SIZE
+                need = (
+                    (MITS_MINI_NATIVE_SYSTEM_TRACKS + 1)
+                    * spt
+                    * MITS_PHYSICAL_SECTOR_SIZE
+                )
             with Path(source).open("rb") as f:
                 data = f.read(min(size, need))
+
+            if _native_system_tracks(data, spt) is not None:
+                return True, None
 
             if spt == MITS_SECTORS_PER_TRACK:
                 # 8": sample the standard validation tracks/sectors (unchanged).
@@ -599,6 +718,7 @@ class MITSDSKDriver(DiskIODriver):
         Raises:
             ValueError: If parameters are invalid or data size is incorrect.
         """
+        self._require_writable()
         if not self.physical_format:
             raise ValueError("Physical format not set")
 
@@ -726,13 +846,14 @@ class MITSDSKDriver(DiskIODriver):
             f"x {self._sectors_per_track}S"
         )
 
-    def _extract_sector_data(self, sector_bytes: bytes, track: int) -> bytes:
+    def _extract_sector_data(self, sector_bytes: bytes, track: int, slot: int) -> bytes:
         """
         Extracts 128 bytes of data from a 137-byte physical sector.
 
         Args:
             sector_bytes: The 137-byte physical sector.
             track: The track number.
+            slot: The physical position within the track.
 
         Returns:
             The 128-byte data portion.
@@ -741,7 +862,19 @@ class MITSDSKDriver(DiskIODriver):
             self.logger.warning(f"Short sector on track {track}, padding")
             sector_bytes = sector_bytes.ljust(MITS_PHYSICAL_SECTOR_SIZE, b"\x00")
 
-        if track < self._system_tracks:
+        # Native system images end partway through a track. DOS may leave
+        # data frames in the boot area, while Timesharing BASIC extends past
+        # the usual six tracks. Prefer an intact data header on mixed tracks.
+        system = track < self._system_tracks
+        if self.native_framing:
+            if system:
+                system = not valid_native_data_frame(
+                    sector_bytes, track, (slot * 17) % self._sectors_per_track
+                )
+            elif sector_bytes[135] != MITS_STOP_BYTE:
+                system = _native_boot_checksum(sector_bytes)
+
+        if system:
             return bytes(
                 sector_bytes[MITS_SYSTEM_TRACK_DATA_START:MITS_SYSTEM_TRACK_DATA_END]
             )
@@ -869,7 +1002,12 @@ class MITSDSKDriver(DiskIODriver):
             raise ValueError(f"File too small for MITS DSK: {actual_size} < {min_size}")
 
         self._tracks, self._sectors_per_track, self._system_tracks = geom
-        if self._tracks == MITS_MINI_TRACKS and self._has_extended_mini_boot_area():
+        native = _native_system_tracks(self.image_data, self._sectors_per_track)
+        if native is not None:
+            self._system_tracks = native
+            self.native_framing = True
+            self.dirty = False
+        elif self._tracks == MITS_MINI_TRACKS and self._has_extended_mini_boot_area():
             self._system_tracks = MITS_MINI_EXTENDED_SYSTEM_TRACKS
         expected_size = (
             self._tracks * self._sectors_per_track * MITS_PHYSICAL_SECTOR_SIZE
