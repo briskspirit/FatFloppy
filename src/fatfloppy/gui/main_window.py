@@ -56,6 +56,7 @@ from ..core.northstar import NORTHSTAR_FORMATS
 from ..core.utils.logging_config import get_logger
 from .dialogs import recording_label
 from .disk_map import DiskMapView
+from .drive_diagnostics import show_drive_diagnostics
 from .file_browser import DragDropTreeWidget
 from .h17_write import write_h17_floppy
 from .hex_viewer import HexViewer
@@ -1015,6 +1016,14 @@ class FileBrowserApp(QMainWindow):
                 "Greaseweazle not available, 'Open Physical Floppy' disabled."
             )
         file_menu.addAction(open_floppy_action)
+        self.drive_diagnostics_action = file_menu.addAction("Drive Diagnostics…")
+        self.drive_diagnostics_action.setStatusTip(
+            "Check speed, index, write protection and short seeks without writing"
+        )
+        self.drive_diagnostics_action.setEnabled(self.greaseweazle_available)
+        self.drive_diagnostics_action.triggered.connect(
+            lambda: show_drive_diagnostics(self)
+        )
         self.write_soft_sector_action = file_menu.addAction("Write Soft-Sector Floppy…")
         self.write_soft_sector_action.setStatusTip(
             "Write and verify the complete image, including boot and unused sectors"
@@ -1228,6 +1237,10 @@ class FileBrowserApp(QMainWindow):
             bool(driver) and c.pending_physical_writes is not True and not lost_capture
         )
         recording = image_recording(c) if self.greaseweazle_available else None
+        self.drive_diagnostics_action.setEnabled(
+            self.greaseweazle_available
+            and not (driver and driver.driver_category == "physical")
+        )
         self.write_soft_sector_action.setEnabled(
             bool(driver and self.greaseweazle_available and soft_sector_image_format(c))
         )

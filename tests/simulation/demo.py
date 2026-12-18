@@ -27,6 +27,7 @@ from fatfloppy.core.mits_recording import mits_geometry
 from fatfloppy.core.northstar import northstar_geometry
 from fatfloppy.gui import (
     dialogs,
+    drive_diagnostics,
     h17_write,
     main_window,
     mits_write,
@@ -161,6 +162,22 @@ def create_demo(
     # Slow the ideal board down enough to see the UI. This delay is not
     # intended to model spindle speed or mechanical movement.
     board.before_read = board.before_write = lambda *_: sleep(0.1)
+
+    class DemoDiagnostics(drive_diagnostics.DriveDiagnosticsDialog):
+        def __init__(self, parent):
+            super().__init__(parent)
+            _select_virtual_drive(self)
+            self.size_combo.setCurrentIndex(
+                self.size_combo.findData(picker.drive_inches)
+            )
+            self.size_combo.setEnabled(False)
+            if picker.recording:
+                self.format_combo.setCurrentIndex(
+                    self.format_combo.findData(picker.recording)
+                )
+            self.double_step.setEnabled(False)
+
+    patch.setattr(drive_diagnostics, "DriveDiagnosticsDialog", DemoDiagnostics)
     patch.setattr(dialogs, "DriveSelectionDialog", picker)
     patch.setattr(northstar_write, "NorthStarWriteDialog", DemoTarget)
     patch.setattr(h17_write, "H17WriteDialog", H17Target)

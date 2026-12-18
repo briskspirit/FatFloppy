@@ -418,6 +418,8 @@ class DriveSettingsDialog(QDialog):
 class DriveSelectionDialog(QDialog):
     """A dialog for selecting a floppy drive and its format parameters."""
 
+    diagnostics_only = False
+
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         """
         Initializes the DriveSelectionDialog.
@@ -683,7 +685,8 @@ class DriveSelectionDialog(QDialog):
             else "Auto-detect",
             None,
         )
-        self.format_combo.addItem("Custom...", "custom")
+        if not self.diagnostics_only:
+            self.format_combo.addItem("Custom...", "custom")
         if drive_size != "5.25":
             with QSignalBlocker(self.double_step):
                 self.double_step.setChecked(False)
@@ -701,6 +704,16 @@ class DriveSelectionDialog(QDialog):
         self.allow_writes.setEnabled(not stepping)
         self.format_widgets["cylinders_spin"].setMaximum(40 if stepping else 84)
         self.format_widgets["rpm_combo"].setEnabled(not stepping)
+
+        if self.diagnostics_only:
+            self.format_combo.setItemText(
+                0, "Check index pulses and scan for IBM sectors"
+            )
+            self.format_combo.setCurrentIndex(
+                max(0, self.format_combo.findData(current_data))
+            )
+            self._on_format_changed()
+            return
 
         try:
             from ..core.drivers.greaseweazle import supports_physical_profile
