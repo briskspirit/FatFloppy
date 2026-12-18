@@ -42,7 +42,7 @@ def bios_mits_config(disk, profile):
             system.extend(slots[slot])
     if dpb.spt == 16:
         if _MINI + _MINI_XLAT in system:
-            return replace(dpb, al0=0x80, cks=8)
+            return replace(dpb, al0=0x80, cks=8, _bios_reserved_blocks=1)
         return None
     xlat = bytes(MITS_SYSTEM_SECTOR_TRANSLATION)
     # Lifeboat has 62 bytes of BIOS code between the end of the DPB
@@ -57,5 +57,5 @@ def bios_mits_config(disk, profile):
         dsm=149,
         al0=0x80 if lifeboat else 0xC0,
         cks=16,
-        _reserved_blocks=2 if at else 1,
+        _bios_reserved_blocks=2 if at else 1,
     )

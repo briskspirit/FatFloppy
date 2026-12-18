@@ -56,6 +56,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Use the verified Altair CP/M BIOS layout when a directory contains an
+  allocated entry with a blank name. Show the named files, count the
+  unnamed blocks as occupied and keep the volume read-only.
 - Recheck hard-sector tracks after seeking, immediately before applying
   file edits. Stop if the captured track differs from the original.
 - Keep both HDOS heads during detection, write complete H17 data-volume

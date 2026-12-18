@@ -304,3 +304,49 @@ def test_recovery_export_never_overwrites_on_failure(
             c.export_disk(str(target), "MITS_DSK")
     assert target.read_bytes() == b"existing"
     assert MITSRecording.from_driver(c.driver) == recording
+
+
+def test_confirmed_bios_keeps_unnamed_allocations_read_only(mount, tmp_path):
+    """An all-space active extent once led to a shorter, wrong-skew directory."""
+    from fatfloppy.core.filesystems.cpm_fs import CPMFilesystem
+
+    disk = tmp_path / "test.dsk"
+    raw = bytearray((RESOURCES / LIFE).read_bytes()[: 77 * 32 * 137])
+    disk.write_bytes(raw)
+    ref = DiskController()
+    assert ref.open_disk(str(disk))
+    files = {i["name"]: ref.read_file(i["path"]) for i in ref.list_directory_strict()}
+    blocks = ref.filesystem.get_allocated_units()
+    ref.close_disk()
+    # Keep CONFIG.COM's three allocation blocks and its nonzero length.
+    sector = 64 * 137
+    name = sector + 3 + 32 + 1
+    assert raw[name : name + 11] == b"CONFIG  COM"
+    files.pop("CONFIG.COM")
+    raw[name : name + 11] = b" " * 11
+    raw[sector + 132] = (
+        sum(raw[sector + 3 : sector + 131]) + 1 - raw[sector + 2]
+    ) % 256
+    disk.write_bytes(raw)
+    capture = MITSRecording("mits.8", bytes(raw))
+    capture.validate_for_write()
+    try:
+        assert ref.open_disk(str(disk))
+        for c in (ref, mount(capture, writable=True)):
+            assert "unnamed" in c.write_block_reason
+            assert not c.filesystem.inferred_layouts
+            assert c.filesystem.get_allocated_units() == blocks
+            assert {
+                i["name"]: c.read_file(i["path"]) for i in c.list_directory_strict()
+            } == files
+            with pytest.raises(PermissionError):
+                c.import_file("/", "NEW.TXT", b"test")
+            assert not c.filesystem.has_consistent_file_allocations(bios_confirmed=True)
+            # Guessing from geometry alone must still reject an empty name.
+            unconfirmed = CPMFilesystem(
+                c.disk, config=mits_profile("mits.8", False).filesystem_config
+            )
+            assert unconfirmed.get_validity_score() == 0
+    finally:
+        ref.close_disk()
+    assert disk.read_bytes() == raw

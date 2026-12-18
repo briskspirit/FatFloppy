@@ -84,7 +84,7 @@ class CPMDiskParameterBlock:
 
     # A verified BIOS may reserve additional allocation blocks via AL0.
     # Unconfirmed profiles historically contain unreliable AL0 defaults.
-    _reserved_blocks: int = field(default=0, repr=False)
+    _bios_reserved_blocks: int = field(default=0, repr=False)
 
     @property
     def block_size(self) -> int:
@@ -107,7 +107,7 @@ class CPMDiskParameterBlock:
         if self.block_size == 0:
             return 0
         occupied = ((self.drm + 1) * 32 + self.block_size - 1) // self.block_size
-        return max(occupied, self._reserved_blocks)
+        return max(occupied, self._bios_reserved_blocks)
 
     @property
     def pointer_count(self) -> int:
@@ -281,6 +281,7 @@ class CPMFilesystem(Filesystem):
         self._cached_directory: Optional[list[CPMDirectoryEntry]] = None
         self._cached_allocation_map: Optional[set[int]] = None
         self._cached_validity_score: Optional[int] = None
+        self._unnamed_extent = False
         self._skew_table_cache: dict[tuple[int, int], list[int]] = {}
         # Inferred layouts are ordered by inspection preference. Only a
         # single mapping, or an explicit DPB, can authorize modification.
@@ -915,6 +916,7 @@ class CPMFilesystem(Filesystem):
                 self._cached_validity_score = final_score
                 return final_score
 
+            self._unnamed_extent = False
             total_entries = len(all_dir_bytes) // 32
             plausible_entries = 0
             active_entries_count = 0
@@ -958,6 +960,9 @@ class CPMFilesystem(Filesystem):
                     ]
 
                     if not significant_bytes:
+                        if self._recoverable_unnamed_extent(entry_bytes):
+                            self._unnamed_extent = True
+                            continue
                         self.logger.debug(
                             f"Score: 0 (Entry {i}: active user {user_num} with null filename - "
                             "wrong interleave)"
@@ -1019,7 +1024,9 @@ class CPMFilesystem(Filesystem):
                         empty_file_entries += 1
                     self.logger.debug(f"Entry {i}: VALID")
 
-            if plausible_entries < 1:
+            if plausible_entries < 1 or (
+                self._unnamed_extent and not valid_filenames_count
+            ):
                 self.logger.debug(
                     f"Score: 0 (Found {plausible_entries} plausible entries)"
                 )
@@ -1100,6 +1107,24 @@ class CPMFilesystem(Filesystem):
             self.logger.debug(f"get_validity_score check failed with exception: {e}")
             self._cached_validity_score = 0
             return 0
+
+    def _recoverable_unnamed_extent(self, raw: bytes) -> bool:
+        # Burcon system disks can have an allocated extent with an all-space
+        # name. Keep its blocks, expose only named files, and never let it
+        # qualify an inferred interleave. Require an independently known BIOS.
+        if not self.dpb._bios_reserved_blocks or raw[1:12] != b" " * 11:
+            return False
+        entry = self._parse_directory_entry(raw)
+        return (
+            entry is not None
+            and entry.rc > 0
+            and self._extent_pointers_match(entry)
+            and all(
+                self.dpb.directory_blocks <= block <= self.dpb.dsm
+                for block in entry.blks
+                if block
+            )
+        )
 
     def _scan_for_cpm_dpb(self) -> Optional[CPMDiskParameterBlock]:
         """
@@ -1299,8 +1324,9 @@ class CPMFilesystem(Filesystem):
         file_groups = defaultdict(list)
         for entry in self._cached_directory:
             if not entry.is_deleted() and 0 <= entry.user <= 15:
-                key = (entry.user, entry.get_filename())
-                file_groups[key].append(entry)
+                name = entry.get_filename()
+                if name:
+                    file_groups[entry.user, name].append(entry)
 
         files = []
         for key, group in file_groups.items():
@@ -1899,7 +1925,11 @@ class CPMFilesystem(Filesystem):
 
     @property
     def write_block_reason(self) -> Optional[str]:
-        """Do not let a manual profile turn an uncertain North Star disk writable."""
+        """Keep recovered directories and uncertain North Star layouts read-only."""
+        if self.dpb and self.dpb._bios_reserved_blocks:
+            self.get_validity_score()
+            if self._unnamed_extent:
+                return "CP/M directory contains an unnamed allocation. File edits are disabled."
         if is_northstar(self.disk.physical_format):
             try:
                 self._mutation_snapshot()
@@ -1969,6 +1999,8 @@ class CPMFilesystem(Filesystem):
                 continue
             if not 0 <= entry.user <= 15:
                 raise OSError("Cannot modify unsupported CP/M allocation metadata.")
+            if not entry.get_filename():
+                raise OSError("Cannot modify an unnamed CP/M allocation.")
             # Do not compact sparse vectors or discard unaccounted pointers
             # when a malformed file is replaced. Recheck after every reread.
             if not self._extent_pointers_match(entry):
