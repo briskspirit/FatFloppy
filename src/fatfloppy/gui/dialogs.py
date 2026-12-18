@@ -996,7 +996,15 @@ class SaveAsDialog(QDialog):
         self._northstar_capture = (
             self.current_driver_type == "PHYSICAL" and is_northstar(geometry)
         )
-        if self._northstar_capture:
+        # A 10 × 256-byte geometry also occurs on soft-sector Heath disks.
+        self._h17_capture = self.current_driver_type == "PHYSICAL" and bool(
+            getattr(driver, "h17_format", None)
+        )
+        if self._h17_capture:
+            self._outputs = {"H17": ("Heathkit H17 disk", [".h17disk", ".h17"])}
+            if getattr(driver, "h17_raw_export", False) is True:
+                self._outputs["IMG"] = ("Raw sector data", [".h8d", ".img", ".dsk"])
+        elif self._northstar_capture:
             # Preserve the controller-order sectors in a raw NSI. An unknown
             # filesystem cannot distinguish this geometry on a generic .img.
             fs = getattr(controller, "filesystem", None)
@@ -1064,6 +1072,8 @@ class SaveAsDialog(QDialog):
                 f"Keep the {self._required_copy_suffix} extension to reopen this image safely."
             )
         if suffix not in self._outputs[driver_type][1]:
+            if self._h17_capture:
+                raise ValueError("Use .h17disk or .h17 to keep the H17 sector headers.")
             if self._northstar_capture:
                 raise ValueError("Use .nsi, .dsk or .img to save this North Star disk.")
             if suffix in DriverFactory.get_extension_to_drivers_map():
@@ -1092,6 +1102,13 @@ class SaveAsDialog(QDialog):
         driver_layout.addWidget(self.driver_combo)
         driver_layout.addStretch()
         layout.addLayout(driver_layout)
+        if self._h17_capture:
+            message = "H17 preserves sector headers, volume numbers and sector order."
+            if "IMG" in self._outputs:
+                message += " Raw images contain only the 256-byte sector data."
+            self.capture_hint = QLabel(message)
+            self.capture_hint.setWordWrap(True)
+            layout.addWidget(self.capture_hint)
 
     def _create_file_path_widgets(self, layout: QVBoxLayout) -> None:
         """Creates widgets for selecting the output directory and file name."""
@@ -1171,12 +1188,15 @@ class SaveAsDialog(QDialog):
                 break
 
     def _populate_driver_combo(self) -> None:
-        """Prefer a same-format copy, or a raw image for physical media."""
+        """Prefer a same-format copy or a capture that preserves sector headers."""
         self.driver_combo.clear()
         for name, (description, extensions) in self._outputs.items():
             display = f"{description} ({', '.join(extensions)})"
             self.driver_combo.addItem(display, name)
-        for preferred in (self.current_driver_type, "IMG"):
+        for preferred in (
+            self.current_driver_type,
+            "H17" if self._h17_capture else "IMG",
+        ):
             index = self.driver_combo.findData(preferred)
             if index >= 0:
                 self.driver_combo.setCurrentIndex(index)

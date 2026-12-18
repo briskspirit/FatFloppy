@@ -250,3 +250,35 @@ def test_sa400_step_interval_is_separate_from_belt_preset(drive_dialog):
     assert dialog.get_settings() == DriveSettings(50000, 25000, 15, 1000, False)
     dialog.reset_button.click()
     assert dialog.get_settings() == DriveSettings()
+
+
+@pytest.mark.parametrize("allow_raw", [True, False])
+def test_h17_capture_defaults_to_headers_and_limits_raw_exports(
+    drive_dialog, tmp_path, allow_raw
+):
+    from fatfloppy.core.filesystem_registry import FilesystemRegistry
+
+    geometry = FilesystemRegistry.get_all_formats()["hdos_5.25_100k"].physical_format
+    drive_dialog.controller = SimpleNamespace(
+        driver=SimpleNamespace(h17_format="h17.40.ss", h17_raw_export=allow_raw)
+    )
+    dialog = SaveAsDialog(None, "physical", drive_dialog, geometry)
+    dialog.directory_input.setText(str(tmp_path))
+    assert dialog.get_selection() == (str(tmp_path / "disk.h17disk"), "H17")
+    assert "sector headers" in dialog.capture_hint.text()
+    assert ("Raw" in dialog.capture_hint.text()) == allow_raw
+    for suffix in (".h17", ".h8d", ".img", ".dsk", ".imd", ".other", ""):
+        name = "heath" + suffix
+        dialog.file_name_input.setText(name)
+        if suffix == ".h17":
+            assert dialog.get_selection() == (str(tmp_path / name), "H17")
+        elif allow_raw and suffix in (".h8d", ".img", ".dsk"):
+            assert dialog.get_selection() == (str(tmp_path / name), "IMG")
+        else:
+            with pytest.raises(ValueError, match="h17disk"):
+                dialog.get_selection()
+
+    # A soft-sector drive can have the same sector count and size.
+    drive_dialog.controller.driver.h17_format = None
+    normal = SaveAsDialog(None, "physical", drive_dialog, geometry)
+    assert normal.get_selection()[1] == "IMG"
