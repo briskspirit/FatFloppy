@@ -340,6 +340,46 @@ class FileBrowserApp(QMainWindow):
         self.statusBar().showMessage(f"Current path: {self.current_path}")
         self.logger.debug("Filesystem UI refresh complete.")
 
+    def _close_current_disk(self) -> bool:
+        """Never retry a failed track write as a side effect of closing the window."""
+        controller = self.controller
+        if not controller:
+            return True
+        discard = False
+        if controller.pending_physical_writes is True:
+            choice = QMessageBox.warning(
+                self,
+                "Pending floppy writes",
+                "Some changes have not reached the floppy.\n\n"
+                "Retry only with the original disk still inserted. Discard releases "
+                "the drive without writing any more tracks. Neither option can "
+                "undo a partial write. Cancel keeps the disk open.",
+                QMessageBox.StandardButton.Retry
+                | QMessageBox.StandardButton.Discard
+                | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            if choice not in (
+                QMessageBox.StandardButton.Retry,
+                QMessageBox.StandardButton.Discard,
+            ):
+                return False
+            discard = choice == QMessageBox.StandardButton.Discard
+        try:
+
+            def close():
+                if discard:
+                    controller.close_disk(discard_pending_physical_writes=True)
+                else:
+                    controller.close_disk()
+
+            run_physical_io(self, "Closing disk", close)
+            return True
+        except Exception as exc:
+            self.logger.exception("Could not close the current disk.")
+            QMessageBox.critical(self, "Close Error", str(exc))
+            return False
+
     def reset_ui(self, *, confirm_changes: bool = True) -> bool:
         """Close the current disk and clear the UI only after authorization.
 
@@ -349,14 +389,8 @@ class FileBrowserApp(QMainWindow):
         if confirm_changes and not self.editor_manager.confirm_pending_changes():
             return False
         self.logger.info("Resetting UI to initial state.")
-        if self.controller:
-            try:
-                self.controller.close_disk()
-            except Exception as exc:
-                self.logger.exception("Could not close the current disk.")
-                QMessageBox.critical(self, "Close Error", str(exc))
-                return False
-            self.logger.debug("Closed existing disk controller.")
+        if not self._close_current_disk():
+            return False
         self.controller = None
         self.sectors.locations.reset()
         self.sectors.clear()
@@ -486,18 +520,13 @@ class FileBrowserApp(QMainWindow):
         Args:
             event: The close event.
         """
-        if not self.editor_manager.confirm_pending_changes():
+        if (
+            getattr(self, "_disk_worker_active", False)
+            or not self.editor_manager.confirm_pending_changes()
+            or not self._close_current_disk()
+        ):
             event.ignore()
             return
-
-        if self.controller:
-            try:
-                self.controller.close_disk()
-            except OSError as exc:
-                self.logger.exception("Could not save pending disk changes on close.")
-                QMessageBox.critical(self, "Close Error", str(exc))
-                event.ignore()
-                return
 
         self.settings_manager.save_window_state()
         event.accept()
@@ -954,6 +983,13 @@ class FileBrowserApp(QMainWindow):
                 "Greaseweazle not available, 'Open Physical Floppy' disabled."
             )
         file_menu.addAction(open_floppy_action)
+        self.close_disk_action = QAction("Close Disk", self)
+        self.close_disk_action.setShortcut(QKeySequence.StandardKey.Close)
+        self.close_disk_action.setStatusTip(
+            "Close the disk and release the drive before changing media"
+        )
+        self.close_disk_action.triggered.connect(lambda: self.reset_ui())
+        file_menu.addAction(self.close_disk_action)
 
         file_menu.addSeparator()
 
@@ -1127,7 +1163,10 @@ class FileBrowserApp(QMainWindow):
         self.file_list.setAcceptDrops(not reason)
         self.sectors.update_actions()
         self.search.action.setEnabled(self.sectors.go_action.isEnabled())
-        self.save_as_action.setEnabled(bool(driver))
+        self.save_as_action.setEnabled(
+            bool(driver) and c.pending_physical_writes is not True
+        )
+        self.close_disk_action.setEnabled(bool(driver))
         self.choose_profile_action.setEnabled(bool(self.disk_manager.profile_choices()))
         if not driver:
             self.media_label.setText("Open a disk image or create a blank disk")
@@ -1416,13 +1455,17 @@ class FileBrowserApp(QMainWindow):
         worker.finished.connect(progress.accept)
         if cancelable:
             progress.cancellation_requested.connect(worker.cancel)
-        worker.start()
-        # A native sheet can take much longer than the scan itself. Wait only
-        # until completion or the short timeout, without admitting input that
-        # could replace the medium before the dialog becomes modal.
-        if not progress_delay_ms or not worker.wait(progress_delay_ms):
-            progress.exec()
-            worker.wait()
+        self._disk_worker_active = True
+        try:
+            worker.start()
+            # A native sheet can take much longer than the scan itself. Wait only
+            # until completion or the short timeout, without admitting input that
+            # could replace the medium before the dialog becomes modal.
+            if not progress_delay_ms or not worker.wait(progress_delay_ms):
+                progress.exec()
+                worker.wait()
+        finally:
+            self._disk_worker_active = False
         progress.deleteLater()
         if progress.was_cancelled():
             return

@@ -63,6 +63,18 @@ class DiskManager(QObject):
         self.selected_control_units = []
         self.map_update_needed.emit()
 
+    def _flush_before_replacement(self) -> None:
+        controller = self.parent.controller
+        if controller and controller.pending_physical_writes is True:
+            raise OSError(
+                "Use File → Close Disk to resolve pending physical writes first."
+            )
+        if (
+            controller
+            and getattr(controller.driver, "driver_category", None) != "physical"
+        ):
+            controller.flush()
+
     def create_disk_image(self) -> None:
         """Opens dialog to create a new disk image and formats it."""
         from ..dialogs import CreateImageDialog
@@ -126,8 +138,7 @@ class DiskManager(QObject):
             # a new file. The live controller is only swapped in on success.
             # Flush first: the requested path may replace the currently open
             # image, whose old buffer must not overwrite the new image on close.
-            if self.parent.controller:
-                self.parent.controller.flush()
+            self._flush_before_replacement()
             controller = DiskController()
             format_name = profile.name
 
@@ -266,8 +277,7 @@ class DiskManager(QObject):
         try:
             # The candidate may refer to this same file (including aliases).
             # It must read any pending writes, never a stale on-disk snapshot.
-            if self.parent.controller:
-                self.parent.controller.flush()
+            self._flush_before_replacement()
             controller = DiskController()
             self.status_message.emit(f"Opening disk: {Path(file_path).name}...")
 
@@ -343,6 +353,17 @@ class DiskManager(QObject):
                 f"Opening physical floppy: Drive {drive_letter}, "
                 f"Size {drive_size}, Format {format_info}"
             )
+
+            # A board can only have one active serial connection. Release it
+            # after the picker is accepted, before opening a new session.
+            current = self.parent.controller
+            if (
+                current
+                and current.driver
+                and current.driver.driver_category == "physical"
+                and not self.parent.reset_ui(confirm_changes=False)
+            ):
+                return
 
             def open_operation(progress_callback=None):
                 if progress_callback:

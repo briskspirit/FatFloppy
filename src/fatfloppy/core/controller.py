@@ -62,6 +62,10 @@ class DiskController:
         """Explain the current mount's mutation policy to both UI and API callers."""
         if not self.driver or not self.filesystem:
             return "No writable filesystem mounted"
+        if self.pending_physical_writes and getattr(
+            self.driver, "last_write_error", None
+        ):
+            return "A write failed. Close Disk to retry or discard pending changes."
         fs_reason = getattr(self.filesystem, "write_block_reason", None)
         if isinstance(fs_reason, str) and fs_reason:
             return fs_reason
@@ -87,14 +91,27 @@ class DiskController:
             raise PermissionError(reason)
         self.driver.check_image_version()
 
-    def close_disk(self) -> None:
+    @property
+    def pending_physical_writes(self) -> bool:
+        return bool(
+            self.driver
+            and getattr(self.driver, "driver_category", None) == "physical"
+            and getattr(self.driver, "dirty", False) is True
+        )
+
+    def close_disk(self, *, discard_pending_physical_writes: bool = False) -> None:
         """
         Closes the currently open disk, flushing any pending changes and
         resetting the controller state only after success. Failures retain the
-        open disk and pending data for retry and raise OSError.
+        open disk and pending data for retry and raise OSError. A caller
+        may explicitly abandon a failed physical write to release the drive.
+        This cannot undo any tracks already written to the disk.
         """
+        if discard_pending_physical_writes and not self.pending_physical_writes:
+            raise ValueError("No pending physical writes to discard")
         if (
-            self.disk
+            not discard_pending_physical_writes
+            and self.disk
             and self.driver
             and hasattr(self.driver, "dirty")
             and self.driver.dirty
@@ -357,6 +374,8 @@ class DiskController:
         if not self.disk or not self.driver or not self.physical_format:
             raise ValueError("No disk currently open to export")
 
+        if self.pending_physical_writes:
+            raise OSError("Resolve pending physical writes before exporting the disk")
         source_path = getattr(self.driver, "file_path", None)
         self.driver.check_image_version()
         source_type = self.driver.driver_type

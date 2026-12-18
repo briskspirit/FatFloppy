@@ -2,9 +2,13 @@
 
 from threading import get_ident
 
+import pytest
+from PyQt6.QtWidgets import QMessageBox
+
 from fatfloppy.core.drivers import greaseweazle as gw
 from fatfloppy.gui.dialogs import DriveSelectionDialog
 
+from .greaseweazle_board import SimulatedBoard
 from .sector_fixtures import make_sector_window  # noqa: F401
 
 
@@ -40,3 +44,80 @@ def test_connection_failure_preserves_the_image_and_explains_why(
     assert w.controller is previous
     assert w.controller.read_file("/FIRST.TXT") == b"Text on the disk.\n"
     assert len(errors) == 1 and "Test port is already in use" in errors[0]
+
+
+def mount_drive(w, tmp_path, monkeypatch, *, writable=False):
+    board = SimulatedBoard(
+        monkeypatch,
+        w.controller.physical_format,
+        (tmp_path / "work.img").read_bytes(),
+        drive="1",
+    )
+    main = get_ident()
+    reads = []
+    board.before_read = lambda *_: reads.append(get_ident())
+
+    def accept(dialog):
+        result = choose_drive(dialog)
+        dialog.allow_writes.setChecked(writable)
+        return result
+
+    monkeypatch.setattr(DriveSelectionDialog, "exec", accept)
+    w.open_physical_floppy()
+    assert w.controller.driver.driver_category == "physical"
+    assert w.controller.driver.read_only is not writable
+    assert board.device == "test-port"
+    assert reads and main not in reads
+    return board
+
+
+def test_reopen_releases_old_board_and_invalidates_sector_cache(
+    sector_window, tmp_path, monkeypatch
+):
+    w = sector_window
+    board = mount_drive(w, tmp_path, monkeypatch)
+    assert "Drive 1" in w.media_label.text()
+    assert w.close_disk_action.isEnabled()
+    assert w.controller.read_file("/FIRST.TXT") == b"Text on the disk.\n"
+    board.data = board.data.replace(b"Text on the disk.", b"Text on new disk.")
+    board.tracks.clear()
+    w.open_physical_floppy()
+    assert w.controller.read_file("/FIRST.TXT") == b"Text on new disk.\n"
+    w.close_disk_action.trigger()
+    assert board.closed and not board.selected and not board.motor
+    assert w.controller is None and not w.close_disk_action.isEnabled()
+    assert not w.file_list.topLevelItemCount()
+
+
+@pytest.mark.parametrize("discard", [True, False])
+def test_dirty_physical_close_requires_an_explicit_choice(
+    discard, sector_window, tmp_path, monkeypatch
+):
+    w = sector_window
+    board = mount_drive(w, tmp_path, monkeypatch, writable=True)
+    c = w.controller
+    main = get_ident()
+    writes = []
+    board.before_write = lambda *_: writes.append(get_ident())
+    c.disk.write_sector(12, 1, 2, b"X" * 512)
+    board.write_protected = True
+    with pytest.raises(OSError):
+        c.flush()
+    board.write_protected = False
+    writes.clear()
+    answers = [
+        QMessageBox.StandardButton.Cancel,
+        QMessageBox.StandardButton.Discard
+        if discard
+        else QMessageBox.StandardButton.Retry,
+    ]
+    monkeypatch.setattr(QMessageBox, "warning", lambda *_: answers.pop(0))
+    assert c.pending_physical_writes and "Close Disk" in c.write_block_reason
+    with pytest.raises(OSError, match="pending physical writes"):
+        c.export_disk(str(tmp_path / "other.img"), "IMG")
+    assert not w.reset_ui()
+    assert not board.closed and w.controller is c and not writes
+    assert w.reset_ui()
+    assert board.closed and not c.driver and not answers
+    assert main not in writes
+    assert board.writes == ({} if discard else {(12, 1): 1})
