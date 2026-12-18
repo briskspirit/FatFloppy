@@ -637,6 +637,7 @@ class DiskController:
         format_info: Optional[dict[str, Any]] = None,
         *,
         allow_physical_writes: bool = False,
+        double_step: bool = False,
     ) -> bool:
         """
         Opens a disk source and prepares it for use.
@@ -645,10 +646,11 @@ class DiskController:
             source: Path to disk image file or physical drive identifier.
             disk_type: Type of disk (IMG, IMD, H17, PHYSICAL, etc.); "auto"
                 (the default) content-detects the right driver.
-            drive_letter: Drive letter for physical drives.
+            drive_letter: PC drive A/B or Shugart select 0/1/2.
             drive_size: Physical drive size hint (3.5 or 5.25).
             format_info: Optional format parameters to apply.
             allow_physical_writes: Explicit opt-in for this physical session only.
+            double_step: Read 40-track media in an 80-track 5.25-inch drive.
 
         Returns:
             True if disk opened successfully, False otherwise.
@@ -669,10 +671,11 @@ class DiskController:
                 source=source,
                 drive_letter=drive_letter,
                 drive_size=drive_size,
+                **({"double_step": True} if double_step else {}),
             )
 
             if self.driver.driver_category == "physical":
-                self.driver.read_only = not allow_physical_writes
+                self.driver.read_only = double_step or not allow_physical_writes
 
             is_valid, error = self.driver.validate_for_opening(
                 source, drive_letter=drive_letter, drive_size=drive_size

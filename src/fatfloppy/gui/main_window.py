@@ -1136,9 +1136,7 @@ class FileBrowserApp(QMainWindow):
         )
         self.new_folder_action.setEnabled(not reason and directory_support)
         path = getattr(driver, "file_path", None)
-        source = (
-            Path(path).name if path else f"Drive {getattr(driver, 'drive_letter', '')}"
-        )
+        source = Path(path).name if path else f"Drive {getattr(driver, 'drive', '')}"
         layout = c._cached_format_name or "Inferred layout"
         self.setWindowTitle(f"{source} — FatFloppy")
         self.media_label.setText(

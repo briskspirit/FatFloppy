@@ -234,7 +234,7 @@ class DriveSelectionDialog(QDialog):
             parent: The parent widget, if any.
         """
         super().__init__(parent)
-        self.setWindowTitle("Floppy Drive Selection")
+        self.setWindowTitle("Open Physical Floppy")
         self.resize(480, 320)
 
         self.format_params_group: QGroupBox
@@ -293,44 +293,52 @@ class DriveSelectionDialog(QDialog):
 
     def _create_drive_selection_widgets(self, layout: QVBoxLayout) -> None:
         """Creates widgets for drive selection."""
-        drive_layout = QHBoxLayout()
-        drive_layout.addWidget(QLabel("Drive:"))
+        ports = QFormLayout()
+        self.device = QLineEdit()
+        self.device.setPlaceholderText("Auto-detect Greaseweazle")
+        self.device.setToolTip("Optional serial port, e.g. COM4 or /dev/ttyACM0")
+        ports.addRow("Device port", self.device)
         self.drive_combo = QComboBox()
-        for letter in ("A", "B"):
-            self.drive_combo.addItem(letter, letter)
-        drive_layout.addWidget(self.drive_combo)
-        drive_layout.addStretch()
-        layout.addLayout(drive_layout)
+        for letter in ("A", "B", "0", "1", "2"):
+            name = (
+                f"PC drive {letter}" if letter.isalpha() else f"Shugart select {letter}"
+            )
+            self.drive_combo.addItem(name, letter)
+        ports.addRow("Drive", self.drive_combo)
+        layout.addLayout(ports)
 
     def _create_format_widgets(self, layout: QVBoxLayout) -> None:
         """Creates widgets for format selection."""
-        format_layout = QHBoxLayout()
-        format_layout.addWidget(QLabel("Format (optional):"))
+        formats = QFormLayout()
         self.format_combo = QComboBox()
-        self.format_combo.addItem("Auto-detect", None)
-        self.format_combo.addItem("Custom...", "custom")
-        format_layout.addWidget(self.format_combo)
-        format_layout.addStretch()
-        layout.addLayout(format_layout)
+        self.format_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.format_combo.setMinimumContentsLength(32)
+        formats.addRow("Disk format", self.format_combo)
+        layout.addLayout(formats)
 
     def _create_size_widgets(self, layout: QVBoxLayout) -> None:
-        """Creates widgets for drive size selection."""
-        size_layout = QHBoxLayout()
-        size_layout.addWidget(QLabel("Drive Size:"))
+        sizes = QFormLayout()
         self.size_combo = QComboBox()
-        self.size_combo.addItem('3.5"', "3.5")
-        self.size_combo.addItem('5.25"', "5.25")
-        self.size_combo.addItem('8"', "8")
+        for size in ("3.5", "5.25", "8"):
+            self.size_combo.addItem(f'{size}"', size)
         self.size_combo.currentIndexChanged.connect(self._update_format_list)
-        size_layout.addWidget(self.size_combo)
-        size_layout.addStretch()
-        layout.addLayout(size_layout)
+        sizes.addRow("Drive size", self.size_combo)
+        layout.addLayout(sizes)
+        self.double_step = QCheckBox(
+            "40-track disk in an 80-track drive (double step, read-only)"
+        )
+        self.double_step.toggled.connect(self._update_format_list)
+        layout.addWidget(self.double_step)
 
     def _init_ui(self) -> None:
         """Initializes and lays out the UI components."""
         main_layout = QVBoxLayout()
 
         self._create_drive_selection_widgets(main_layout)
+        self._create_size_widgets(main_layout)
+        self._create_format_widgets(main_layout)
         self.allow_writes = QCheckBox("Enable experimental writes for this session")
         main_layout.addWidget(self.allow_writes)
         warning = QLabel(
@@ -338,9 +346,6 @@ class DriveSelectionDialog(QDialog):
         )
         warning.setWordWrap(True)
         main_layout.addWidget(warning)
-        self._create_size_widgets(main_layout)
-        self._create_format_widgets(main_layout)
-
         self.format_params_group, self.format_widgets = (
             _create_format_parameters_group()
         )
@@ -354,29 +359,6 @@ class DriveSelectionDialog(QDialog):
 
         main_layout.addStretch()
         self.setLayout(main_layout)
-
-        if not self._is_greaseweazle_connected():
-            self.ok_button.setEnabled(False)
-            no_device_label = QLabel("No Greaseweazle device found")
-            main_layout.addWidget(no_device_label)
-
-    def _is_greaseweazle_connected(self) -> bool:
-        """
-        Checks if a Greaseweazle device is connected.
-
-        Returns:
-            True if a device is found, False otherwise.
-        """
-        try:
-            from greaseweazle.tools.util import usb_open
-
-            usb = usb_open(None)
-            if usb and hasattr(usb, "ser") and usb.ser:
-                usb.ser.close()
-            return True
-        except Exception as e:
-            logger.warning(f"Could not check for Greaseweazle device: {e}")
-            return False
 
     def _on_format_changed(self) -> None:
         """
@@ -413,6 +395,16 @@ class DriveSelectionDialog(QDialog):
         self.format_combo.addItem("Auto-detect", None)
         self.format_combo.addItem("Custom...", "custom")
         drive_size = self.size_combo.currentData()
+        self.double_step.setVisible(drive_size == "5.25")
+        if drive_size != "5.25":
+            with QSignalBlocker(self.double_step):
+                self.double_step.setChecked(False)
+        stepping = self.double_step.isChecked()
+        if stepping:
+            self.allow_writes.setChecked(False)
+        self.allow_writes.setEnabled(not stepping)
+        self.format_widgets["cylinders_spin"].setMaximum(40 if stepping else 84)
+        self.format_widgets["rpm_combo"].setEnabled(not stepping)
 
         try:
             from ..core.filesystem_registry import FilesystemRegistry
@@ -422,6 +414,13 @@ class DriveSelectionDialog(QDialog):
                 if (
                     drive_size in profile.media_sizes
                     and not profile.physical_format.read_only_image
+                    and (
+                        not stepping
+                        or (
+                            profile.physical_format.cylinders <= 40
+                            and profile.physical_format.rpm == 300
+                        )
+                    )
                 ):
                     self.format_combo.addItem(f"{profile.description} ({name})", name)
         except Exception as e:

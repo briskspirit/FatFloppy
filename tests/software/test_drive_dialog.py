@@ -1,0 +1,53 @@
+"""The drive picker is usable before connecting USB and never probes it on the GUI thread."""
+
+import os
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+from PyQt6.QtWidgets import QApplication
+
+from fatfloppy.gui.dialogs import DriveSelectionDialog
+
+
+@pytest.fixture
+def drive_dialog(monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(
+        "greaseweazle.tools.util.usb_open",
+        lambda *_args, **_kwargs: pytest.fail("dialog attempted USB I/O"),
+    )
+    dialog = DriveSelectionDialog()
+    yield dialog
+    dialog.deleteLater()
+    app.processEvents()
+
+
+def test_offline_picker_defaults_and_drive_bus(drive_dialog):
+    d = drive_dialog
+    assert d.get_selection() == ("A", "3.5", {})
+    assert d.ok_button.isEnabled() and not d.allow_writes.isChecked()
+    assert d.double_step.isHidden()
+    for drive in ("A", "B", "0", "1", "2"):
+        d.drive_combo.setCurrentIndex(d.drive_combo.findData(drive))
+        assert d.get_selection()[0] == drive
+
+
+def test_double_stepping_locks_writes_and_filters_geometry(drive_dialog):
+    d = drive_dialog
+    d.size_combo.setCurrentIndex(d.size_combo.findData("5.25"))
+    assert not d.double_step.isHidden()
+    assert d.format_combo.findData("ibm_5.25_1.2m") >= 0
+    d.allow_writes.setChecked(True)
+    d.double_step.setChecked(True)
+    assert not d.allow_writes.isEnabled() and not d.allow_writes.isChecked()
+    assert d.format_combo.findData("ibm_5.25_360k") >= 0
+    assert d.format_combo.findData("ibm_5.25_1.2m") < 0
+    d.format_combo.setCurrentIndex(d.format_combo.findData("custom"))
+    assert d.get_selection()[2]["cylinders"] == 40
+    assert d.format_widgets["cylinders_spin"].maximum() == 40
+    assert not d.format_widgets["rpm_combo"].isEnabled()
+    d.size_combo.setCurrentIndex(d.size_combo.findData("8"))
+    assert d.double_step.isHidden() and not d.double_step.isChecked()
+    assert d.get_selection()[2]["cylinders"] == 77
+    assert d.allow_writes.isEnabled() and not d.allow_writes.isChecked()
