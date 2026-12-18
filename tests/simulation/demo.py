@@ -2,25 +2,29 @@
 
 From the checkout with FatFloppy and pytest installed:
     python -m tests.simulation.demo
+    python -m tests.simulation.demo --northstar
 
 Only Greaseweazle I/O is simulated. Save As, extraction and editing host
 images still affect real files. Quit to discard the simulated floppy.
 """
 
+import argparse
 import sys
-import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import sleep
 
 from PyQt6 import QtCore
 from PyQt6.QtWidgets import QApplication, QLabel
 from pytest import MonkeyPatch
 
 from fatfloppy.core.filesystem_registry import FilesystemRegistry
+from fatfloppy.core.northstar import northstar_geometry
 from fatfloppy.gui import dialogs
 from fatfloppy.gui.main_window import FileBrowserApp
 from fatfloppy.gui.managers import settings_manager
 from tests.software.greaseweazle_board import SimulatedBoard
+from tests.software.northstar_board import NorthStarBoard
 
 
 class DemoPicker(dialogs.DriveSelectionDialog):
@@ -40,20 +44,37 @@ class DemoPicker(dialogs.DriveSelectionDialog):
             widget.setEnabled(False)
 
 
-def create_demo(patch, directory: Path):
+class NorthStarPicker(DemoPicker):
+    """Match the simulated ten-sector, single-sided Horizon disk."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.format_combo.setCurrentIndex(self.format_combo.findData("northstar.fm.ss"))
+        self.format_combo.setEnabled(False)
+
+
+def create_demo(patch, directory: Path, northstar=False):
     prefs = QtCore.QSettings(
         str(directory / "demo.ini"), QtCore.QSettings.Format.IniFormat
     )
     prefs.setFallbacksEnabled(False)
     patch.setattr(QtCore, "QSettings", lambda *_: prefs)
     patch.setattr(settings_manager, "QSettings", lambda *_: prefs)
-    patch.setattr(dialogs, "DriveSelectionDialog", DemoPicker)
-    geometry = FilesystemRegistry.get_all_formats()["ibm_5.25_360k"].physical_format
-    image = Path(__file__).parents[1] / "resources" / "populated_read_test_360k.img"
-    board = SimulatedBoard(patch, geometry, image.read_bytes(), drive="2")
+    resources = Path(__file__).parents[1] / "resources"
+    if northstar:
+        patch.setattr(dialogs, "DriveSelectionDialog", NorthStarPicker)
+        data = (resources / "northstar" / "synthetic_horizon.nsi").read_bytes()
+        board = NorthStarBoard(
+            patch, northstar_geometry(len(data)), data, drive="2", rpm=297
+        )
+    else:
+        patch.setattr(dialogs, "DriveSelectionDialog", DemoPicker)
+        geometry = FilesystemRegistry.get_all_formats()["ibm_5.25_360k"].physical_format
+        image = resources / "populated_read_test_360k.img"
+        board = SimulatedBoard(patch, geometry, image.read_bytes(), drive="2")
     # Slow the ideal board down enough to see the UI. This delay is not
     # intended to model spindle speed or mechanical movement.
-    board.before_read = board.before_write = lambda *_: time.sleep(0.1)
+    board.before_read = board.before_write = lambda *_: sleep(0.1)
     window = FileBrowserApp()
     window.statusBar().addPermanentWidget(
         QLabel("Simulated floppy · Host files are real")
@@ -62,10 +83,19 @@ def create_demo(patch, directory: Path):
 
 
 def main():
-    app = QApplication(sys.argv)
+    parser = argparse.ArgumentParser(
+        description="Browse a simulated Greaseweazle floppy."
+    )
+    parser.add_argument(
+        "--northstar",
+        action="store_true",
+        help="Use a 10-sector North Star Horizon disk instead of a 360 KiB PC floppy.",
+    )
+    args, qt_args = parser.parse_known_args()
+    app = QApplication([sys.argv[0], *qt_args])
     app.setApplicationName("FatFloppy drive simulation")
     with TemporaryDirectory() as tmp, MonkeyPatch.context() as patch:
-        window = create_demo(patch, Path(tmp))
+        window = create_demo(patch, Path(tmp), args.northstar)
         window.show()
         QtCore.QTimer.singleShot(0, window.open_physical_floppy)
         return app.exec()
