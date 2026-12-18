@@ -58,7 +58,7 @@ from .managers import DiskManager, EditorManager, FileManager, SettingsManager
 from .managers.file_manager import _node_source_path
 from .models import FileSystemNode
 from .northstar_write import image_recording, write_northstar_floppy
-from .physical_io import run_physical_io
+from .physical_io import lost_northstar_capture, run_physical_io
 from .search_dialog import SearchDialog
 from .sector_browser import SectorBrowser
 from .themes import get_dark_theme, get_light_theme
@@ -233,7 +233,7 @@ class FileBrowserApp(QMainWindow):
     @pyqtSlot()
     def draw_disk_map(self, *, selection_only: bool = False) -> None:
         """Draws or redraws the disk map visualization."""
-        if not self.controller:
+        if not self.controller or lost_northstar_capture(self.controller):
             self.disk_map.clear()
             self.disk_map._draw_no_disk_message(
                 self.app_font, self.palette().color(QPalette.ColorRole.WindowText)
@@ -306,6 +306,14 @@ class FileBrowserApp(QMainWindow):
         self.logger.info(f"Refreshing filesystem UI (preserve_path: {preserve_path}).")
         self.sectors.locations.reset()
         self.sectors.clear()
+        if lost_northstar_capture(self.controller):
+            self.editor_manager.clear_hex_viewer_state()
+            if self.editor_manager.has_unsaved_changes():
+                self.text_viewer.setReadOnly(True)
+                self.save_button.setEnabled(False)
+                self.save_action.setEnabled(False)
+            else:
+                self.editor_manager.clear_text_viewer_state()
 
         def read_browser_data():
             return self._build_fs_tree(), self.disk_manager.read_summary()
@@ -1172,8 +1180,9 @@ class FileBrowserApp(QMainWindow):
         self.file_list.setAcceptDrops(not reason)
         self.sectors.update_actions()
         self.search.action.setEnabled(self.sectors.go_action.isEnabled())
+        lost_capture = lost_northstar_capture(c)
         self.save_as_action.setEnabled(
-            bool(driver) and c.pending_physical_writes is not True
+            bool(driver) and c.pending_physical_writes is not True and not lost_capture
         )
         self.write_northstar_action.setEnabled(
             self.greaseweazle_available and image_recording(c) is not None
@@ -1199,6 +1208,8 @@ class FileBrowserApp(QMainWindow):
         path = getattr(driver, "file_path", None)
         source = Path(path).name if path else f"Drive {getattr(driver, 'drive', '')}"
         layout = c._cached_format_name or "Inferred layout"
+        if lost_capture:
+            layout = "Reopen to check the disk"
         self.setWindowTitle(f"{source} — FatFloppy")
         medium = driver.driver_type
         if driver.driver_category == "physical":

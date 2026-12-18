@@ -4,7 +4,15 @@ from typing import Callable, TypeVar
 
 from PyQt6.QtCore import QCoreApplication, QThread
 
+from ..core.northstar_mount import is_northstar_drive
+
 T = TypeVar("T")
+
+
+def lost_northstar_capture(controller) -> bool:
+    """The port stays open after a failed write, but the old bytes are stale."""
+    driver = getattr(controller, "driver", None)
+    return is_northstar_drive(driver) and not driver.image_data
 
 
 def run_physical_io(window, title: str, operation: Callable[[], T]) -> T:

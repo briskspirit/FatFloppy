@@ -9,6 +9,7 @@ from fatfloppy.core.sectors import SectorInfo
 
 from .extraction import Extraction
 from .file_locations import FileLocations
+from .physical_io import lost_northstar_capture
 from .sector_address import SectorAddressDialog
 from .sector_inspector import SectorInspector
 
@@ -91,7 +92,9 @@ class SectorBrowser:
     @property
     def disk(self):
         controller = self.window.controller
-        return controller.disk if controller else None
+        if not controller or lost_northstar_capture(controller):
+            return None
+        return controller.disk
 
     def selected(self, lba: int):
         if lba < 0 or not self.disk:

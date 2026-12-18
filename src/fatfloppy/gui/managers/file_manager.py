@@ -31,7 +31,7 @@ from ..extraction import (
 from ..extraction import (
     _unique_host_name as _unique_host_name,
 )
-from ..physical_io import run_physical_io
+from ..physical_io import lost_northstar_capture, run_physical_io
 
 
 def _active_filesystem(manager):
@@ -69,10 +69,10 @@ def _node_source_path(directory: str, node) -> str:
     return getattr(node, "path", None) or _source_child_path(directory, node.name)
 
 
-def _pending_physical_writes(controller) -> bool:
-    """A later file action could flush tracks from a failed operation."""
+def _stop_physical_writes(controller) -> bool:
+    """Do not continue after an unverified change or a failed track flush."""
     driver = getattr(controller, "driver", None)
-    return (
+    return lost_northstar_capture(controller) or (
         getattr(driver, "driver_category", None) == "physical"
         and getattr(driver, "dirty", False) is True
     )
@@ -89,12 +89,16 @@ def _write_failure_message(
     controller, message: str, skipped: Optional[list[str]] = None
 ) -> str:
     """Keep the drive error even when the filesystem only returns False."""
-    if not _pending_physical_writes(controller):
+    if not _stop_physical_writes(controller):
         return message
     error = getattr(controller.driver, "last_write_error", None)
     if isinstance(error, str) and error and error not in message:
         message += "\n" + error
-    message += "\n\nThe drive has pending writes. Keep the original disk inserted."
+    if lost_northstar_capture(controller):
+        if "Reopen" not in message:
+            message += "\n\nReopen the disk to check its contents."
+    else:
+        message += "\n\nThe drive has pending writes. Keep the original disk inserted."
     if skipped:
         message += "\nSkipped:\n" + "\n".join(skipped)
     return message
@@ -117,6 +121,14 @@ class FileManager(QObject):
         super().__init__(parent)
         self.parent = parent
         self.logger: logging.Logger = parent.logger
+
+    def _show_write_failure(self, title: str, error) -> None:
+        controller = self.parent.controller
+        if lost_northstar_capture(controller):
+            self.refresh_needed.emit("/")
+        QMessageBox.warning(
+            self.parent, title, _write_failure_message(controller, str(error))
+        )
 
     def add_file(self) -> None:
         """
@@ -188,11 +200,7 @@ class FileManager(QObject):
                 self.logger.info(f"Successfully created directory: {full_path}")
 
             def on_create_error(exception):
-                QMessageBox.warning(
-                    self.parent,
-                    "Warning",
-                    _write_failure_message(self.parent.controller, str(exception)),
-                )
+                self._show_write_failure("Warning", exception)
                 self.logger.warning(f"Failed to create directory {full_path}.")
 
             self.parent._run_threaded_operation(
@@ -296,9 +304,7 @@ class FileManager(QObject):
 
             run_physical_io(self.parent, f"Replacing {node.name}", replace)
         except (OSError, ValueError) as exc:
-            QMessageBox.warning(
-                self.parent, "Replacement Failed", _write_failure_message(c, str(exc))
-            )
+            self._show_write_failure("Replacement Failed", exc)
             return
         editor = self.parent.editor_manager
         editor.clear_text_viewer_state()
@@ -414,7 +420,7 @@ class FileManager(QObject):
                         self.logger.error(
                             f"Error deleting item {path}: {e}", exc_info=True
                         )
-                    if _pending_physical_writes(self.parent.controller):
+                    if _stop_physical_writes(self.parent.controller):
                         return failures, paths_to_delete[idx + 1 :]
 
                 if progress_callback:
@@ -636,18 +642,14 @@ class FileManager(QObject):
                     )
                 except Exception as e:
                     if isinstance(e, (ValueError, FileExistsError)) and not (
-                        _pending_physical_writes(controller)
+                        _stop_physical_writes(controller)
                     ):
                         # Retry invalid names only before a write is pending.
                         self.logger.warning(f"Name '{new_name}' rejected: {e}")
                         prompt = f"{e}\nEnter file name ({hint}):"
                         continue
                     self.logger.error(f"Write error for '{new_name}': {e}")
-                    QMessageBox.warning(
-                        self.parent,
-                        "Write Error",
-                        _write_failure_message(controller, str(e)),
-                    )
+                    self._show_write_failure("Write Error", e)
                     return
                 self.logger.info(f"Imported 1 item to '{target_path}'.")
                 self.refresh_needed.emit(target_path)
@@ -699,7 +701,7 @@ class FileManager(QObject):
                 except Exception as exc:
                     self.logger.exception("Failed to import %s", dest_name)
                     failures.append(f"{dest_name}: {exc}")
-                    if _pending_physical_writes(controller):
+                    if _stop_physical_writes(controller):
                         skipped = [name for _, name, _ in plan[index + 1 :]]
                         return count, failures, skipped
             if progress_callback and total:
@@ -826,12 +828,8 @@ class FileManager(QObject):
                 saved = True
 
             def on_save_error(exception):
-                QMessageBox.warning(
-                    self.parent,
-                    "Save Failed",
-                    _write_failure_message(
-                        self.parent.controller, f"Could not write changes: {exception}"
-                    ),
+                self._show_write_failure(
+                    "Save Failed", f"Could not write changes: {exception}"
                 )
                 self.logger.warning(f"Failed to write file data for {file_path}")
 

@@ -14,6 +14,7 @@ from fatfloppy.core.filesystems.hdos_fs import HDOS_BYTES_PER_SECTOR
 
 from ..extraction import Extraction, _sanitize_local_name
 from ..hex_viewer import HexViewer, format_hex_dump
+from ..physical_io import lost_northstar_capture
 from .file_manager import _node_source_path, _source_display_name
 
 
@@ -91,6 +92,9 @@ class EditorManager(QObject):
             )
 
             if reply == QMessageBox.StandardButton.Yes:
+                if lost_northstar_capture(self.parent.controller):
+                    self.clear_text_viewer_state()
+                    return
                 self.parent.text_viewer.blockSignals(True)
                 self.parent.text_viewer.setPlainText(self.original_text_content)
                 self.parent.text_viewer.blockSignals(False)
@@ -137,17 +141,20 @@ class EditorManager(QObject):
             if self.current_file_path
             else "this file"
         )
+        rescue = lost_northstar_capture(self.parent.controller)
         reply = QMessageBox.question(
             self.parent,
             "Unsaved Changes",
-            f"Do you want to save changes to {name}?",
+            f"Save a copy of the edits to {name} on your computer before continuing?"
+            if rescue
+            else f"Do you want to save changes to {name}?",
             QMessageBox.StandardButton.Save
             | QMessageBox.StandardButton.Discard
             | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )
         if reply == QMessageBox.StandardButton.Save:
-            return self.save_file()
+            return self.save_copy() if rescue else self.save_file()
         return reply == QMessageBox.StandardButton.Discard
 
     def on_text_editor_changed(self) -> None:

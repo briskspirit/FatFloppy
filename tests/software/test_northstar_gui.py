@@ -12,7 +12,7 @@ from fatfloppy.gui.dialogs import DriveSelectionDialog, SaveAsDialog
 from .northstar_board import NorthStarBoard
 from .sector_fixtures import make_sector_window  # noqa: F401
 from .test_61_editor_transitions import select_file
-from .test_nsdos_fs import image
+from .test_nsdos_fs import image, slot
 
 
 @pytest.fixture
@@ -180,3 +180,55 @@ def test_binary_replacement_verifies_both_sides_and_only_after_confirmation(
     assert board.recorded_track(34, 1)[:512] == payload[512:]
     assert w.controller.read_stored_file("/CHESS/SD") == payload
     assert w._selected_map_path() == "/CHESS/SD"
+
+
+@pytest.mark.parametrize("operation", ["save", "batch"])
+def test_incomplete_update_clears_stale_disk_but_rescues_unsaved_text(
+    browser, monkeypatch, tmp_path, operation
+):
+    w, errors = browser
+    data = image(256)
+    data[64:80] = slot(b"NOTES", 5, 1, 0)
+    data[5 * 256 : 6 * 256] = b"initial".ljust(256, b"\0")
+    board = _writable_drive(w, monkeypatch, bytes(data), "northstar.fm.ss")
+    select_file(w, "NOTES")
+    w.view_file_content()
+    assert not w.text_viewer.isReadOnly()
+    board.write_protected = True
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Discard
+    )
+    if operation == "save":
+        w.text_viewer.setPlainText("rescue this")
+        assert not w.save_file()
+    else:
+        sources = [tmp_path / name for name in ("ITEM1", "ITEM2")]
+        for source in sources:
+            source.write_bytes(source.name.encode())
+        w.import_multiple_paths(list(map(str, sources)), "/")
+    assert len(errors) == 1
+    assert "Reopen" in errors[0][1] and "Write Protected" in errors[0][1]
+    assert not w.controller.filesystem and not w.controller.driver.image_data
+    assert not w.file_list.topLevelItemCount() and not w.file_list.acceptDrops()
+    assert w.close_disk_action.isEnabled() and w.choose_profile_action.isEnabled()
+    assert not w.search.action.isEnabled() and not w.sectors.go_action.isEnabled()
+    assert not w.save_as_action.isEnabled() and not w.save_action.isEnabled()
+    assert not w.save_button.isEnabled() and w.text_viewer.isReadOnly()
+    assert not w.hex_viewer.toPlainText()
+    if operation == "save":
+        assert w.editor_manager.has_unsaved_changes() and w.save_copy_action.isEnabled()
+        assert w.text_viewer.toPlainText() == "rescue this"
+        rescued = tmp_path / "rescue.txt"
+        monkeypatch.setattr(
+            QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Save
+        )
+        monkeypatch.setattr(
+            QFileDialog, "getSaveFileName", lambda *_: (str(rescued), "")
+        )
+    else:
+        assert not w.text_viewer.toPlainText() and "Skipped:\nITEM2" in errors[0][1]
+    board.write_protected = False
+    w.close_disk_action.trigger()
+    assert board.closed and not board.writes and not w.controller
+    if operation == "save":
+        assert rescued.read_bytes() == b"rescue this".ljust(256, b"\0")
