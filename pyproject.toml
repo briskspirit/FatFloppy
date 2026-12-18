@@ -11,7 +11,7 @@ description = "Graphical utility for working with vintage floppy images via Grea
 readme = "README.md"
 requires-python = ">=3.9"
 dependencies = [
-  "greaseweazle @ git+https://github.com/keirf/greaseweazle@dcb3d5d9d71b58d51aa22938cf96272a3b507292",
+  "greaseweazle @ git+https://github.com/keirf/greaseweazle@623f6d369904c60b3ba61ca9a90934d77723bfa4",
   "PyQt6",
   "pyserial>=3.5",
   "crcmod",  # CRC-16/TELEDISK for the TD0 driver (also a greaseweazle dependency)
