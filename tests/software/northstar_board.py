@@ -114,9 +114,35 @@ class NorthStarBoard(SimulatedBoard):
         assert 0 <= first_sector <= 10
         self.first_sector = first_sector
         self.hard_sector_ticks = []
+        self.passive_writes = False
+        self._timing_sources = {}
         self.holes = tuple(round(i * self.ticks / 10) for i in range(10)) + (
             round(0.95 * self.ticks),
         )
+
+    def set_rpm(self, rpm):
+        """Change the spindle speed between commands, preserving angular positions."""
+        assert rpm > 0
+        ticks = round(60 * self.sample_freq / rpm)
+        if ticks == self.ticks:
+            return
+
+        # Always resample from the original recording. Rounding repeatedly
+        # would slowly move the physical holes and transitions. A replaced
+        # track (including an injected fault) establishes a new baseline.
+        def resample(key, samples):
+            last, source, period = self._timing_sources.get(key, (None, None, None))
+            if last is not samples:
+                source, period = samples, self.ticks
+            offsets = (round(t * ticks / period) for t in source)
+            result = tuple(offsets) if key is None else array("I", offsets)
+            self._timing_sources[key] = result, source, period
+            return result
+
+        self.holes = resample(None, self.holes)
+        for pos, track in self.tracks.items():
+            self.tracks[pos] = resample(pos, track)
+        self.ticks = ticks
 
     def _source_track(self, cylinder, head):
         physical, half_track = divmod(cylinder, self.step)
@@ -211,7 +237,10 @@ class NorthStarBoard(SimulatedBoard):
         assert transitions[-1] >= self.ticks, "Write stopped before next index"
         # Discard only the portion beyond the next genuine sector-zero cue.
         turn = transitions[: bisect_right(transitions, self.ticks)]
-        _check_recording(turn, self.ticks, self.pf.bytes_per_sector)
+        # In passive mode preserve even badly timed writes so the software
+        # under test must diagnose them using a fresh capture.
+        if not self.passive_writes:
+            _check_recording(turn, self.ticks, self.pf.bytes_per_sector)
         return array("I", turn)
 
     def recorded_track(self, cylinder, head):

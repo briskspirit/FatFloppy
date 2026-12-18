@@ -161,3 +161,41 @@ def test_rejects_wrong_write_cues_and_record_phase(monkeypatch):
     with_drive_selected(check, unit, board.drive)
     unit.ser.close()
     assert not board.writes
+
+
+@pytest.mark.parametrize("size", NSI_SIZES[:2])
+def test_spindle_drift_preserves_old_flux_but_exposes_stale_write_timing(
+    monkeypatch, size
+):
+    pf = northstar_geometry(size)
+    bps = pf.bytes_per_sector
+    board = NorthStarBoard(monkeypatch, pf, bytes(size), rpm=300)
+    board.passive_writes = True
+    unit = board.connect(None)
+
+    def write_and_check():
+        payload = _payload(bps, 12)
+        track = _definition(bps).mk_track(0, 0)
+        track.set_img_track(payload)
+        old_ticks = board.ticks
+        intervals = _intervals(track.master_track(), old_ticks)
+        unit.write_track(intervals, True, hard_sector_ticks=old_ticks // 10)
+        for speed in (298.35, 297, 302, 300, 298.35):
+            board.set_rpm(speed)
+            assert board.recorded_track(0, 0) == payload
+        flux = unit.read_track(revs=22)
+        flux.identify_hard_sectors()
+        assert flux.ticks_per_rev == board.ticks > old_ticks
+        assert track.verify_track(flux)
+
+        # Replaying the old stream after the same speed change shifts the
+        # last sync into the controller's initial 96 µs command window. The
+        # pinned decoder still finds all ten payloads and checksums.
+        unit.seek(1, 0)
+        unit.write_track(intervals, True, hard_sector_ticks=old_ticks // 10)
+        assert track.verify_track(unit.read_track(revs=22))
+        with pytest.raises(AssertionError, match="out of phase"):
+            board.recorded_track(1, 0)
+
+    with_drive_selected(write_and_check, unit, board.drive)
+    unit.ser.close()
