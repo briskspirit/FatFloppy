@@ -53,6 +53,7 @@ from ..core.drivers import GREASEWEAZLE_AVAILABLE
 from ..core.h17_recording import H17_FORMATS, h17_image_format
 from ..core.northstar import NORTHSTAR_FORMATS
 from ..core.utils.logging_config import get_logger
+from .dialogs import recording_label
 from .disk_map import DiskMapView
 from .file_browser import DragDropTreeWidget
 from .h17_write import write_h17_floppy
@@ -62,7 +63,11 @@ from .managers.file_manager import _node_source_path
 from .models import FileSystemNode
 from .northstar_write import image_recording as northstar_image_format
 from .northstar_write import write_northstar_floppy
-from .physical_io import lost_hard_sector_capture, run_physical_io
+from .physical_io import (
+    hard_sector_recording,
+    lost_hard_sector_capture,
+    run_physical_io,
+)
 from .search_dialog import SearchDialog
 from .sector_browser import SectorBrowser
 from .themes import get_dark_theme, get_light_theme
@@ -1224,9 +1229,13 @@ class FileBrowserApp(QMainWindow):
         self.new_folder_action.setEnabled(not reason and directory_support)
         path = getattr(driver, "file_path", None)
         source = Path(path).name if path else f"Drive {getattr(driver, 'drive', '')}"
-        layout = c._cached_format_name or "Inferred layout"
+        capture = hard_sector_recording(driver)
         if lost_capture:
             layout = "Reopen to check the disk"
+        elif capture:
+            layout = recording_label(capture)
+        else:
+            layout = c._cached_format_name or "Inferred layout"
         self.setWindowTitle(f"{source} — FatFloppy")
         medium = driver.driver_type
         if driver.driver_category == "physical":

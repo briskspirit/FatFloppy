@@ -220,6 +220,7 @@ def test_h17_double_step_reopen_and_lossless_capture(
     )
     assert w.controller.filesystem.filesystem_type == "HDOS"
     assert "Heathkit H17" in w.detected_format_info.text()
+    assert "Heathkit H17 · 40 tracks · 1 side" in w.media_label.text()
     assert "360.0 RPM" in w.detected_format_info.text()
     assert set(board.reads) == {(2 * c, 0) for c in range(40)}
     assert reads and main not in reads
@@ -298,6 +299,7 @@ def test_h17_failed_apply_clears_stale_files_and_prevents_export(
     assert not board.writes and not board.motor and not board.selected
     [(_title, text)] = errors
     assert "Write Protected" in text and "Reopen" in text
+    assert "Reopen" in w.media_label.text()
     assert not w.controller.filesystem and not w.controller.driver.image_data
     assert not w.file_list.topLevelItemCount() and not w.file_list.acceptDrops()
     assert w.close_disk_action.isEnabled() and w.choose_profile_action.isEnabled()

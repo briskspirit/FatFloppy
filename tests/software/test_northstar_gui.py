@@ -68,6 +68,7 @@ def test_double_step_capture_reopens_with_recording_and_exports_nsi(
     assert w.controller.driver.read_only
     assert w.controller.filesystem.filesystem_type == "NSDOS"
     assert "North Star SSSD" in w.detected_format_info.text()
+    assert "North Star SSSD" in w.media_label.text()
     assert "Measured speed: 360.0 RPM" in w.detected_format_info.text()
     assert "Read-Only: yes" in w.filesystem_info.text()
     assert not w.file_list.acceptDrops()
