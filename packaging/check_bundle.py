@@ -8,6 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from fatfloppy import __version__
 from fatfloppy.bundle_check import inventory
 
 RESOURCES = Path(__file__).resolve().parents[1] / "tests/resources"
@@ -97,7 +98,12 @@ def prepare(directory: Path) -> dict:
         requests[image.name] = member
         expected[image.name] = result
     (directory / "samples.json").write_text(json.dumps(requests), encoding="utf-8")
-    return {"inventory": inventory(), "samples": expected, "frozen": True}
+    return {
+        "version": __version__,
+        "inventory": inventory(),
+        "samples": expected,
+        "frozen": True,
+    }
 
 
 def verify(executable: Path) -> None:
@@ -123,7 +129,9 @@ def verify(executable: Path) -> None:
                 raise RuntimeError(
                     f"Bundle {key} mismatch. Expected {value}, got {report.get(key)}"
                 )
-        print(f"Frozen plugin check passed for {len(SAMPLES)} reference images.")
+        print(
+            f"FatFloppy {__version__} frozen plugin check passed for {len(SAMPLES)} reference images."
+        )
 
 
 if __name__ == "__main__":

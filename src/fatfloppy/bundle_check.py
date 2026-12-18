@@ -7,6 +7,8 @@ import sys
 import traceback
 from pathlib import Path
 
+from . import __version__
+
 
 def inventory() -> dict:
     from .core.detector_registry import DetectorRegistry
@@ -54,6 +56,7 @@ def run_check(directory: Path) -> int:
     try:
         request = json.loads((directory / "samples.json").read_text(encoding="utf-8"))
         report = {
+            "version": __version__,
             "frozen": bool(getattr(sys, "frozen", False)),
             "inventory": inventory(),
             "samples": {

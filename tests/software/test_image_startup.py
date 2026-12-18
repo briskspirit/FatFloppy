@@ -21,8 +21,10 @@ from PyQt6.QtCore import QSettings
 from PyQt6.QtWidgets import QApplication
 QtCore.QSettings = lambda *_: QSettings("settings.ini", QSettings.Format.IniFormat)
 from fatfloppy.gui.main_window import FileBrowserApp, run_gui
+from fatfloppy import __version__
 
 def check(app):
+    assert app.applicationVersion() == __version__
     window = next(w for w in app.topLevelWidgets() if isinstance(w, FileBrowserApp))
     assert window.controller.read_file("/TEST.TXT")
     window.controller.close_disk()

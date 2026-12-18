@@ -46,6 +46,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from .. import __version__
 from ..core.controller import DiskController
 from ..core.driver_factory import DriverFactory
 from ..core.drivers import GREASEWEAZLE_AVAILABLE
@@ -1610,6 +1611,7 @@ def run_gui() -> None:
     app = QApplication(sys.argv)
 
     app.setApplicationName("FatFloppy")
+    app.setApplicationVersion(__version__)
     app.setApplicationDisplayName("FatFloppy")
     app.setOrganizationName("FatFloppy")
     app.setOrganizationDomain("fatfloppy.local")
