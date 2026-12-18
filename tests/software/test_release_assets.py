@@ -33,7 +33,7 @@ def release(tmp_path):
 
 
 def test_draft_notes_and_checksums(release):
-    paths = sorted(release.iterdir())
+    paths = sorted(release.iterdir(), key=lambda path: path.name)
     assert PREPARE("v1.2.3", release, release.parent) == "### Added\n\n- Feature"
     assert (release / "SHA256SUMS").read_text().splitlines() == [
         f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}"
