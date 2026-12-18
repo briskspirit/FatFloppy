@@ -55,3 +55,13 @@ def test_invalid_release_fails_before_drafting(release, problem):
     with pytest.raises(ValueError):
         PREPARE("v1.2.4" if problem == "tag" else "v1.2.3", release, release.parent)
     assert not (release / "SHA256SUMS").exists()
+
+
+def test_installer_fallback_and_changelog_match_package():
+    from fatfloppy import __version__
+
+    root = Path(__file__).resolve().parents[2]
+    installer = (root / "packaging/windows/installer.iss").read_text(encoding="utf-8")
+    assert f'#define MyAppVersion "{__version__}"' in installer
+    changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert changelog.count(f"\n## [{__version__}] - ") == 1

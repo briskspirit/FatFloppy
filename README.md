@@ -52,12 +52,14 @@ A sector image may omit timing, comments and other capture metadata.
 
 **Physical drives open read-only by default.** Greaseweazle supports
 soft-sectored FM/MFM media. The physical drive dialog offers experimental
-writes for the current session. Use expendable media only. An interrupted or
+writes for the current session. Keep the same disk inserted throughout.
+Comparing previously read sectors can miss a swap between similar disks.
+Use expendable media only. An interrupted or
 failed track write can leave a disk partly changed even when verification
 reports an error. Keep the original disk write-protected and work on an image.
 
-Use image files for hard-sectored Heath H17 disks, Commodore 5.25" GCR
-media, Apollo floppies and RT-11 volumes.
+Use image files for hard-sectored Heath H17, MITS Altair and North Star
+disks, Commodore 5.25" GCR media, Apollo floppies and RT-11 volumes.
 
 ## Installation
 
@@ -134,6 +136,7 @@ pip install -e ".[dev]"
 
 ```bash
 fatfloppy
+fatfloppy "path/to/disk image.img"
 ```
 
 Open a disk with **File > Open Disk Image File** or **File > Open Physical
@@ -409,7 +412,7 @@ pip install pyinstaller pillow
 # Linux
 pip install -e ".[dev]"
 pip install pyinstaller
-make appimage  # Creates AppImage (requires linuxdeploy and linuxdeploy-plugin-qt)
+make appimage  # Creates AppImage (requires linuxdeploy and ImageMagick)
 ```
 
 ### Verification and diagnostics
@@ -417,7 +420,7 @@ make appimage  # Creates AppImage (requires linuxdeploy and linuxdeploy-plugin-q
 Run `python -m pytest tests/software` for the software suite. The opt-in
 corpus test reads images from `FATFLOPPY_TEST_IMAGES`. After a PyInstaller
 build, run `python packaging/check_bundle.py <path-to-frozen-executable>`
-to compare plugin registries and check file hashes from reference images.
+to check the version, plugin registries and file hashes from reference images.
 Set `FATFLOPPY_LOG_LEVEL=DEBUG` before starting FatFloppy to log individual
 sector operations. The default level is `INFO`.
 
@@ -426,7 +429,8 @@ sector operations. The default level is `INFO`.
 - **Save As** verifies conversions against the source and reopens the result
   before publishing it. Some conversions are refused, including raw IMG
   output that would lose sparse sector IDs and IMD output for 2.88 MB disks.
-  Keep an unchanged archive copy when a layout cannot be represented.
+  A conversion also stops if missing IMD or TD0 sectors would be filled
+  with zeros. Preserve the original capture and its error information.
 - A disagreement between FAT copies can prevent writes. FatFloppy does not
   choose a copy to repair automatically.
 - Progress windows cover conversions, batch transfers and physical operations.

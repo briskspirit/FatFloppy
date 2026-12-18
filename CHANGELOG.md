@@ -7,52 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- Respect H17 draft record boundaries and error fields. Detect both MITS
-  minifloppy boot layouts and reject raw sector offsets outside their track.
-- Keep the hard-link extraction check compatible with Python 3.9.
-
-- Stage image edits, directory operations and folder imports before updating
-  the source. Detect stale saves, conflicting FAT copies and import collisions.
-- Protect the open image during extraction, isolate drags and report failed
-  and partial transfers. Preserve file protection flags and HDOS sector data.
-- Correct CP/M extents, legacy FAT data offsets, nonstandard sector IDs,
-  IMD headers and H17 volume numbers. Check conversions before replacing files.
-- Use the actual allocation mapping for CP/M and RT-11 highlights and refresh
-  selection after edits. Show mixed-density capacity in KiB.
-- Collect dynamic plugins and Greaseweazle definitions in all release builds.
-
-### Changed
-
-- Open physical drives read-only by default. Experimental writes check
-  observed geometry, track timing and sector metadata and verify readback.
-- Show the active disk and write status, offer explicit profile selection
-  and filter output options by the selected disk layout.
-- Keep filenames visible on small screens, defer hex rendering, reuse disk
-  map geometry and index sector locations. Enable sector logs with
-  `FATFLOPPY_LOG_LEVEL=DEBUG`.
+## [0.3.0] - 2026-12-18
 
 ### Added
 
-- Identify four North Star CP/M layouts and translate their allocated blocks
-  to the original controller sectors for the disk map and extraction.
-- Browse, inspect, search and extract North Star DOS sector images read-only,
-  including double-sided Horizon disks and shared allocations.
-- Preview tokenized Altair BASIC programs with the original bytes in Hex.
+- Explore the disk map with the mouse or keyboard. Zoom, pan, jump to a
+  sector, follow file ownership in either direction and export decoded
+  sector data.
+- Search filenames, stored file contents and disk sectors with text or hex
+  patterns. Follow each part of a match across fragmented files.
+- Browse and extract native Altair DOS and Disk BASIC images from 8-inch
+  and 5.25-inch MITS disks. Preview tokenized BASIC alongside its original
+  bytes and inspect sector chains, random file indexes and shared sectors.
+- Read North Star DOS and four North Star CP/M layouts, including
+  double-sided Horizon images. File selections reveal the original
+  controller sectors. Both new S-100 families open read-only.
+- Save pending editor changes to the computer when the disk image has
+  changed elsewhere.
 
-- Browse and extract native Altair DOS and Disk BASIC images read-only.
-  Inspect sector links, random file indexes and conflicting ownership on
-  8-inch and 5.25-inch MITS disks.
+### Changed
 
-- Navigate the logical map with the mouse or keyboard, zoom, pan and jump
-  directly to a sector. Inspect and export complete decoded payloads.
-- Follow file ownership in either direction on the built-in filesystems.
-- Search names, stored file contents or disk sectors with text or hex patterns.
-  Reveal individual parts of a match, including across fragmented files.
+- Physical drives open read-only by default. Experimental writes check
+  geometry, timing, sector metadata and previously read data, then verify
+  readback. Use expendable media only. Hardware qualification is pending.
+- Show the current image, layout and write status. Reopen ambiguous CP/M
+  images with an explicit profile and offer compatible Save As targets.
+- Stage image edits and directory operations before updating the source.
+  Check imports for name collisions and report partial transfers.
+- Keep filenames visible on smaller screens, follow light and dark themes,
+  defer hex rendering and reuse disk map geometry and sector indexes.
+  Enable per-sector logging with `FATFLOPPY_LOG_LEVEL=DEBUG`.
+- Check the packaged version, plugins, Greaseweazle definitions and
+  reference file hashes before assembling a release draft with checksums.
 
-- Save pending edits to a separate host file after a conflict.
-- Verify frozen plugin inventories and reference-image reads in release CI.
+### Fixed
+
+- Detect stale images during open and save. Protect the source image during
+  extraction, isolate drag operations and retain file protection flags.
+- Verify conversions before replacing the destination. Refuse conversions
+  that would turn missing IMD or TD0 records into ordinary zero-filled sectors.
+  Preserve North Star sector order when reopening a raw copy.
+- Correct H17 record boundaries, volume numbers and error handling, HDOS
+  sector preservation, MITS Mini-Disk boot detection, IMD headers and raw
+  sector bounds. Respect nonstandard sector IDs and mixed-density capacity.
+- Correct CP/M extents, FAT12 data offsets and CP437 name comparisons.
+  Block unsafe changes when FAT copies disagree, directory entries are
+  hidden from deletion checks or CP/M allocations conflict.
+- Map CP/M and RT-11 allocations to their recorded sectors. Refresh
+  highlights after edits and keep keyboard selection in sync with the
+  preview and unsaved-changes prompts.
+- Recognize literal dots and slashes in flat catalogs, prevent invisible
+  D81 partitions and open images passed by desktop file associations.
 
 ## [0.2.0] - 2026-09-13
 
@@ -248,6 +253,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Known Issues
 - No progress indicators for long operations
 
+[0.3.0]: https://github.com/briskspirit/FatFloppy/releases/tag/v0.3.0
 [0.2.0]: https://github.com/briskspirit/FatFloppy/releases/tag/v0.2.0
 [0.1.1]: https://github.com/briskspirit/FatFloppy/releases/tag/v0.1.1
 [0.1.0]: https://github.com/briskspirit/FatFloppy/releases/tag/v0.1.0
