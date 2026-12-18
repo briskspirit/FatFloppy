@@ -9,6 +9,23 @@ from .physical_format import PhysicalFormat, TrackFormat
 NSI_SIZES = (35 * 10 * 256, 35 * 10 * 512, 70 * 10 * 512)
 
 
+# These are recording formats, independent of the operating system. FM
+# double-sided dumps share their length with MFM single-sided dumps and
+# are not one of the NSI layouts implemented here.
+NORTHSTAR_FORMATS = {
+    "northstar.fm.ss": NSI_SIZES[0],
+    "northstar.mfm.ss": NSI_SIZES[1],
+    "northstar.mfm.ds": NSI_SIZES[2],
+}
+
+
+def northstar_ch(logical_track: int, sides: int) -> tuple[int, int]:
+    """Translate a sequential NSI track to the physical cylinder and head."""
+    if sides not in (1, 2) or not 0 <= logical_track < 35 * sides:
+        raise ValueError("North Star track outside the selected recording")
+    return (logical_track, 0) if logical_track < 35 else (69 - logical_track, 1)
+
+
 def northstar_geometry(size: int) -> PhysicalFormat:
     if size not in NSI_SIZES:
         raise ValueError("Unsupported North Star disk size")
