@@ -44,10 +44,11 @@ class H17Board(HardSectorBoard):
         assert pf.bytes_per_sector == 256
         n = pf.total_sectors
         self.volumes = bytes(n) if volumes is None else volumes
+        # Ultimeth DKH17 v3 p. 7 numbers tracks 0,2,... on side zero
+        # and 1,3,... on side one. A supplied tracks array can override it.
+        # https://heathkit.garlanger.com/software/library/Ultimeth/manuals/DKH17V3.pdf#page=7
         self.header_tracks = (
-            bytes(c for c in range(pf.cylinders) for _ in range(10 * pf.heads))
-            if tracks is None
-            else tracks
+            bytes(i // 10 for i in range(n)) if tracks is None else tracks
         )
         self.order = bytes(range(10)) * (n // 10) if order is None else order
         assert len(self.volumes) == len(self.header_tracks) == len(self.order) == n

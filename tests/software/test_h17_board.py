@@ -49,8 +49,8 @@ def test_h17_wire_bytes_at_each_hole(monkeypatch, mame, cells, lead, body):
         def at(bit):
             return sum(1 << i for i in range(8) if 2 * (bit + i + 1) in positions)
 
-        # Slot zero has header 1b 27 05 and payload 1b 03 then 254 zeroes.
-        assert at((lead + 4) * 8) == 0x4E
+        # Slot zero has header 1b 4f 05 and payload 1b 03 then 254 zeroes.
+        assert at((lead + 4) * 8) == 0xEF
         assert at((body + 257) * 8) == 0x9A
         for slot in range(10):
             sector = (slot + 5) % 10
@@ -60,7 +60,7 @@ def test_h17_wire_bytes_at_each_hole(monkeypatch, mame, cells, lead, body):
             assert [at(header + 8 * j) for j in range(4)] == [
                 0xFD,
                 (790 + sector) % 256,
-                39,
+                79,
                 sector,
             ]
             assert [at(data + 8 * j) for j in range(3)] == [
@@ -69,7 +69,10 @@ def test_h17_wire_bytes_at_each_hole(monkeypatch, mame, cells, lead, body):
                 3,
             ]
         assert board.recorded_track(78, 1) == payload[-2560:]
-        assert board.recorded_headers(78, 1)[0] == bytes((27, 39, 5))
+        assert board.recorded_headers(78, 1)[0] == bytes((27, 79, 5))
+        unit.seek(78, 0)
+        unit.read_track(revs=22)
+        assert board.recorded_headers(78, 0)[0] == bytes((17, 78, 5))
 
     with_drive_selected(read, unit, board.drive)
     unit.ser.close()
