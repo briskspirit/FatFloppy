@@ -18,7 +18,7 @@ from .filesystem_factory import create_filesystem, get_filesystem_class_by_type
 from .filesystems.fs_base import Filesystem
 from .format_profile import FormatProfile
 from .image_verification import conversion_payload, verify_conversion
-from .northstar_mount import is_northstar_drive
+from .northstar_mount import capture_bytes, is_northstar_drive
 from .physical_format import PhysicalFormat, TrackFormat
 from .utils.logging_config import get_logger
 
@@ -397,6 +397,11 @@ class DiskController:
 
         if source_type == target_disk_type and source_path:
             return self._export_same_format(source_path, target_path, target_disk_type)
+
+        if is_northstar_drive(self.driver):
+            return self._export_northstar(
+                target, target_disk_type, progress_callback, is_cancelled
+            )
 
         self.driver.validate_conversion_source()
         source_geometry = copy.deepcopy(self.physical_format)
@@ -1621,6 +1626,63 @@ class DiskController:
             self.filesystem = None
             self.active_filesystem_config = None
             return False
+
+    def _open_northstar_copy(self, staged: Path, data: bytes) -> "DiskController":
+        """Blindly reopen a complete capture, proving the layout and every byte."""
+        staged.write_bytes(data)
+        candidate = DiskController()
+        if (
+            not candidate.open_disk(str(staged))
+            or candidate.driver.driver_type != "IMG"
+            or candidate.driver.image_bytes() != data
+            or candidate.physical_format != self.physical_format
+            or type(candidate.filesystem) is not type(self.filesystem)
+            or (
+                self.filesystem
+                and not self.filesystem.configs_match(
+                    self.active_filesystem_config, candidate.active_filesystem_config
+                )
+            )
+        ):
+            candidate.close_disk()
+            raise OSError(
+                "The North Star copy did not reopen with the same bytes and layout"
+            )
+        return candidate
+
+    def _export_northstar(
+        self,
+        target: Path,
+        disk_type: str,
+        progress_callback: Optional[Callable[[int, int, str], None]],
+        is_cancelled: Optional[Callable[[], bool]],
+    ) -> bool:
+        """NSI already stores the captured sectors in their controller order."""
+        from .drivers.img import IMGImageDriver
+
+        suffixes = (
+            IMGImageDriver.creation_extensions(self.physical_format)
+            if self.filesystem
+            else [".nsi"]
+        )
+        if disk_type.upper() != "IMG" or target.suffix.lower() not in suffixes:
+            raise ValueError("Save a North Star capture as " + " or ".join(suffixes))
+        driver = self.driver
+        data = capture_bytes(driver)
+        if is_cancelled and is_cancelled():
+            return False
+        with tempfile.TemporaryDirectory(
+            prefix=".fatfloppy-", dir=target.absolute().parent
+        ) as staging_dir:
+            staged = Path(staging_dir) / target.name
+            if progress_callback:
+                progress_callback(0, 0, "Verifying the North Star image…")
+            self._open_northstar_copy(staged, data).close_disk()
+            if is_cancelled and is_cancelled():
+                return False
+            if self.driver is not driver or capture_bytes(driver) != data:
+                raise OSError("The active disk changed during export")
+            return self._publish_staged_image(staged, target, "IMG", None)
 
     def _export_same_format(
         self, source_path: str, target_path: str, disk_type: str

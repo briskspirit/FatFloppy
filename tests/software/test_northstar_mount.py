@@ -23,6 +23,7 @@ def mount(monkeypatch):
                 return
             assert driver.northstar_format == recording
             driver.initialized = True
+            driver.usb = object()
             driver.measured_rpm = 300
             driver.physical_format = northstar_geometry(NORTHSTAR_FORMATS[recording])
             driver.image_data = bytes(data)
@@ -100,3 +101,70 @@ def test_cannot_substitute_manual_filesystem_for_capture_detection():
     )
     assert "without a separate filesystem profile" in c.last_open_error
     assert not c.driver
+
+
+@pytest.mark.parametrize("suffix", [".NSI", ".img", ".dsk"])
+@pytest.mark.parametrize("os_name", ["CPM", "NSDOS"])
+def test_export_preserves_every_captured_sector_and_adopts_copy(
+    mount, tmp_path, suffix, os_name
+):
+    raw = _image(0xF0)[0] if os_name == "CPM" else image(sides=2)
+    raw[-512:] = bytes(range(256)) * 2  # An unallocated sector on the second side.
+    c = mount(raw)
+    source = c.driver
+    name = c.detect_format()[0]
+    target = tmp_path / ("disk" + suffix)
+    assert c.export_disk(str(target), "IMG")
+    assert not source.initialized
+    assert target.read_bytes() == raw == source.image_data
+    assert c.driver.driver_type == "IMG" and c.driver.file_path == str(target)
+    assert c.detect_format()[0] == name and c.filesystem.filesystem_type == os_name
+    assert not c.write_block_reason
+    assert c.import_file("/", "LOCAL", b"x" * 128)
+    assert target.read_bytes() != raw == source.image_data
+
+
+def test_unrecognized_capture_exports_only_to_nsi(mount, tmp_path):
+    raw = b"?" * 89600
+    c = mount(raw, writable=True)
+    assert not c.filesystem
+    for suffix, kind in [(".dsk", "IMG"), (".img", "IMG"), (".nsi", "IMD")]:
+        target = tmp_path / ("disk" + suffix)
+        with pytest.raises(ValueError, match=".nsi"):
+            c.export_disk(str(target), kind)
+        assert not target.exists()
+    target = tmp_path / "disk.nsi"
+    assert c.export_disk(str(target), "IMG")
+    assert not c.filesystem and c.driver.read_only
+    assert target.read_bytes() == raw and c.driver.required_copy_suffix == ".nsi"
+
+
+def test_export_abort_preserves_previous_target_and_drive(mount, monkeypatch, tmp_path):
+    raw = image()
+    c = mount(raw)
+    source = c.driver
+    target = tmp_path / "disk.nsi"
+    target.write_bytes(b"previous copy")
+    progress = []
+    assert not c.export_disk(
+        str(target),
+        "IMG",
+        progress_callback=lambda *args: progress.append(args),
+        is_cancelled=lambda: bool(progress),
+    )
+    assert progress and target.read_bytes() == b"previous copy"
+    assert c.driver is source and source.initialized
+
+    open_disk = DiskController.open_disk
+
+    def corrupt_copy(candidate, path):
+        assert open_disk(candidate, path)
+        candidate.driver.image_data[-1] ^= 1
+        return True
+
+    monkeypatch.setattr(DiskController, "open_disk", corrupt_copy)
+    with pytest.raises(OSError, match="same bytes"):
+        c.export_disk(str(target), "IMG")
+    assert target.read_bytes() == b"previous copy"
+    assert c.driver is source and source.initialized
+    assert list(tmp_path.iterdir()) == [target]
