@@ -7,7 +7,7 @@ from greaseweazle.tools.util import with_drive_selected
 
 from fatfloppy.core.h17_recording import h17_geometry
 
-from .h17_board import H17Board
+from .h17_board import H17Board, SiemensBoard
 
 
 @pytest.mark.parametrize(
@@ -117,3 +117,48 @@ def test_h17_write_checks_both_checksums_and_actual_sector_phase(monkeypatch):
 
     with_drive_selected(write, unit, board.drive)
     unit.ser.close()
+
+
+def test_siemens_fdd100_5_step_and_settle_over_usb(monkeypatch):
+    board = SiemensBoard(monkeypatch, h17_geometry("h17.40.ss"), None)
+    unit = board.connect(None)
+
+    def capture():
+        unit.seek(39, 0)
+        assert board.elapsed_us == 50_000 + 1_000_000 + 39 * 25_000 + 15_000
+        assert not unit.read_track(revs=22).list
+        assert board.elapsed_us == 2_040_000 + 406_667
+        assert board.steps == 39
+        with pytest.raises(OSError, match="40 tracks"):
+            unit.seek(40, 0)
+        with pytest.raises(OSError, match="only one head"):
+            unit.seek(39, 1)
+
+    board.delays = (50_000, 25_000, 15, 1000, *board.delays[4:])
+    with_drive_selected(capture, unit, board.drive)
+    unit.ser.close()
+
+
+@pytest.mark.parametrize(
+    "delays, error",
+    [
+        ((0, 25_000, 15, 0), "50 ms to load"),
+        ((50_000, 25_000, 15, 999), "1 s to spin up"),
+        ((50_000, 24_999, 16, 1000), "25 ms between steps"),
+        ((50_000, 25_000, 14, 1000), "40 ms from the final step"),
+    ],
+)
+def test_siemens_rejects_short_delays(monkeypatch, delays, error):
+    board = SiemensBoard(monkeypatch, h17_geometry("h17.40.ss"), None)
+    board.delays = (*delays, *board.delays[4:])
+    unit = board.connect(None)
+
+    def capture():
+        unit.read_track(revs=22)
+        unit.seek(2, 0)
+        unit.read_track(revs=22)
+
+    with pytest.raises(OSError, match=error):
+        with_drive_selected(capture, unit, board.drive)
+    unit.ser.close()
+    assert not board.motor and not board.writes

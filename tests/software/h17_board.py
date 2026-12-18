@@ -9,6 +9,7 @@ and byte gaps in https://github.com/mamedev/mame/blob/master/src/lib/formats/h17
 
 from bitarray import bitarray
 
+from .drive_mechanics import SingleHeadMechanism
 from .hard_sector_board import HardSectorBoard, checksum, sample_cells
 
 
@@ -135,3 +136,17 @@ class H17Board(HardSectorBoard):
     def recorded_headers(self, cylinder, head):
         """Read (volume, track, sector) triples in physical slot order."""
         return self._inspect(self.tracks[cylinder, head])[0]
+
+
+class SiemensBoard(SingleHeadMechanism, H17Board):
+    """FDD100-5, 40-track, single-sided option with HS (load on select).
+
+    Operations and Maintenance Manual §§4.1.11–4.2, pp. 4-4–4-5.
+    https://deramp.com/downloads/floppy_drives/siemens/Siemens%20FDD100-5%20Operation%20Maintenance.pdf#page=41
+    """
+
+    model = "Siemens FDD100-5"
+    track_count = 40
+    step_ms = 25
+    load_ms = 50
+    access_ms = 40  # 25 ms travel followed by 15 ms settling.
