@@ -159,3 +159,38 @@ def test_head_load_before_capture(monkeypatch, spec):
             board, settings, lambda unit: unit.read_track(revs=1, ticks=3 * board.ticks)
         )
     assert not board.reads
+
+
+@pytest.mark.parametrize("guarded", [False, True])
+def test_fd35_strict_post_write_side_change(monkeypatch, guarded):
+    spec = next(s for s in MODELS if s.preset == "TEAC FD-35HFN-22")
+    board, _, settings = _setup(monkeypatch, spec)
+    board.delays = (*board.delays[:6], 650, 200)
+
+    def change_side(unit):
+        unit.write_track([200] * (board.ticks // 200), terminate_at_index=True)
+        # A seek to the current cylinder consumes the delay but no steps.
+        unit.seek(0, 1)
+
+    if guarded:
+        _run(board, settings, change_side)
+        assert board.side_changes == 1
+    else:
+        with pytest.raises(OSError, match="post-write"):
+            _run(board, replace(settings, min_post_write_us=None), change_side)
+        assert not board.side_changes
+
+
+@pytest.mark.parametrize(
+    "spec", [s for s in MODELS if s.reverse_us], ids=lambda s: s.preset
+)
+def test_turnaround_can_precede_read_ready(monkeypatch, spec):
+    board, _, settings = _setup(monkeypatch, spec)
+    settings = replace(settings, step_us=spec.reverse_us, settle_ms=0)
+
+    def reverse(unit):
+        unit.seek(1, 0)
+        unit.seek(0, 0)
+
+    _run(board, settings, reverse)
+    assert board.reversals == 1

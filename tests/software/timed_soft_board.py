@@ -27,10 +27,13 @@ class Mechanism:
     pre_us: int = 0
     post_us: int = 0
     select_us: int = 1
+    # When no distinct turnaround is given, wait for full settling.
+    reverse_us: int = 0
+    post_to_head_us: int = 0
 
 
 MODELS = (
-    # Sony's errata correct Fig. 3-7 to microseconds.
+    # Sony's errata correct the write-to-step time in Fig. 3-6 to microseconds.
     Mechanism(
         "Sony MP-F53W",
         "ibm_3.5_720k",
@@ -44,7 +47,7 @@ MODELS = (
         post_us=895,
         select_us=2,
     ),
-    # TEAC §§8.3.4–5 use strict lower bounds; START-to-READY can be
+    # TEAC §§8.3.4–7 use strict lower bounds; START-to-READY can be
     # twice the specified 400 ms spindle startup.
     Mechanism(
         "TEAC FD-35HFN-22",
@@ -57,6 +60,8 @@ MODELS = (
         18001,
         pre_us=101,
         post_us=650,
+        reverse_us=6001,
+        post_to_head_us=651,
     ),
     # Tandon TM100-2, Fig. 3-2.
     Mechanism(
@@ -137,6 +142,7 @@ MODELS = (
         18000,
         50,
         100,
+        reverse_us=15000,
     ),
 )
 
@@ -184,7 +190,10 @@ class TimedSoftBoard(StepperMechanism, SimulatedBoard):
         ):
             # Firmware waits only for the remainder of a pending timer.
             self.elapsed_us = max(self.elapsed_us, self.write_end + self.delays[6])
-            if self.elapsed_us - self.write_end < self.spec.post_us:
+            limit = self.spec.post_us
+            if change:
+                limit = max(limit, self.spec.post_to_head_us)
+            if self.elapsed_us - self.write_end < limit:
                 raise OSError(f"{self.model} post-write delay too short")
         if change:
             self.side_changed = self.elapsed_us
@@ -197,7 +206,9 @@ class TimedSoftBoard(StepperMechanism, SimulatedBoard):
             direction = 1 if data[2] > self.cylinder else -1
             if self.direction == -direction:
                 self.reversals += 1
-                if self.elapsed_us < self.settled:
+                last_step = self.settled - self.spec.last_step_us
+                turnaround = self.spec.reverse_us or self.spec.last_step_us
+                if self.elapsed_us - last_step < turnaround:
                     raise OSError(f"{self.model} reversed before settling")
             self.direction = direction
         return super().write(data)

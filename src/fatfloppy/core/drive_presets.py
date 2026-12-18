@@ -13,14 +13,15 @@ _COMMON = {
 }
 _BY_SIZE = {
     "3.5": {
-        # Sony specification correction sheet, Figs. 3-5 to 3-8.
+        # Sony specification correction sheet, Figs. 3-4, 3-6 and 3-7.
         "Sony MP-F53W": DriveSettings(
             10, 6000, 15, 1000, min_pre_write_us=100, min_post_write_us=925
         ),
-        # FD-35HFN-22 §§8.3.4–5. Strictly more than 3 ms between steps
-        # and 100 µs from side switch to write. Wait for READY, not just RPM.
+        # FD-35HFN-22 §§8.3.4–7. Strictly more than 3 ms per step,
+        # 100 µs from side switch to write and 650 µs from write to
+        # side switch. Allow the additional time to READY at startup.
         "TEAC FD-35HFN-22": DriveSettings(
-            10, 4000, 15, 900, min_pre_write_us=150, min_post_write_us=650
+            10, 4000, 15, 900, min_pre_write_us=150, min_post_write_us=700
         ),
     },
     "5.25": {
