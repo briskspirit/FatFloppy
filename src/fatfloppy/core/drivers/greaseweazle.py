@@ -322,6 +322,7 @@ class GreaseweazleDriver(DiskIODriver):
         self._read_only = False
         self._formatting = False
         self.write_block_reason: Optional[str] = None
+        self.last_write_error: Optional[str] = None
         self.verify_writes: bool = True
         self.uses_physical_heads: bool = True
 
@@ -436,6 +437,16 @@ class GreaseweazleDriver(DiskIODriver):
                 failed write, or, when verify_writes is set, a read-back
                 mismatch). Failed tracks are left dirty so they can be retried.
         """
+        try:
+            self._flush_tracks()
+        except Exception as error:
+            # Some filesystem APIs report only success/failure. Retain the
+            # driver's specific cause until the pending write is resolved.
+            self.last_write_error = str(error)
+            raise
+        self.last_write_error = None
+
+    def _flush_tracks(self) -> None:
         if self.dirty_tracks and self.read_only:
             raise PermissionError("Physical drive opened read-only")
         if self.dirty_tracks and self.write_block_reason and not self._formatting:
