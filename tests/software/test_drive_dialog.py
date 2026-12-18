@@ -518,3 +518,15 @@ def test_timing_dropdown_tracks_manual_edits_defaults_and_session_reload(drive_d
     assert dialog.get_settings() == DriveSettings()
     assert combo.currentText() == "Board defaults"
     dialog.reject()
+
+
+def test_drive_write_guard_fields_round_trip_without_changing_pin(drive_dialog):
+    current = DriveSettings(min_pre_write_us=150, min_post_write_us=1200, pin2=False)
+    dialog = DriveSettingsDialog(current, drive_dialog)
+    assert dialog.get_settings() == current
+    assert dialog.timing_preset.currentIndex() == -1
+    assert "Post-write ≥ 1200 µs" in current.summary
+    dialog.min_pre_write_us.setValue(500)
+    assert dialog.get_settings().min_pre_write_us == 500
+    dialog.timing_preset.setCurrentText("Board defaults")
+    assert dialog.get_settings() == DriveSettings(pin2=False)

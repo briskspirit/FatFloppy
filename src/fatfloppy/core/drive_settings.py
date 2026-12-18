@@ -10,6 +10,8 @@ _TIMERS = (
     ("step_us", "step", "Step", "µs"),
     ("settle_ms", "seek_settle", "Settle", "ms"),
     ("motor_ms", "motor", "Motor", "ms"),
+    ("min_pre_write_us", "pre_write", "Pre-write ≥", "µs"),
+    ("min_post_write_us", "post_write", "Post-write ≥", "µs"),
 )
 
 
@@ -23,6 +25,9 @@ class DriveSettings:
     # A dynamic write-current signal is applied only at the track being
     # written, separately from the static settings for the whole motor run.
     tg43: bool = False
+    # Minimum guards must never shorten an existing firmware delay.
+    min_pre_write_us: Optional[int] = None
+    min_post_write_us: Optional[int] = None
 
     def __post_init__(self) -> None:
         for field, _, name, _unit in _TIMERS:
@@ -101,6 +106,18 @@ def temporary_drive_settings(unit, settings: DriveSettings):
             original = Delays(unit) if timers else None
             if original is not None:
                 updated = copy(original)
+                # Older firmware negotiates a shorter block. Never extend
+                # it or silently skip a requested minimum.
+                for name in ("pre_write", "post_write"):
+                    if name in timers:
+                        current = getattr(original, name)
+                        if current is None:
+                            label = name.replace("_", "-")
+                            raise DriveSettingsError(
+                                f"Firmware does not expose the {label} delay. "
+                                "Update the firmware or review the drive timing."
+                            )
+                        timers[name] = max(current, timers[name])
                 for name, value in timers.items():
                     setattr(updated, name, value)
                 # A complete seek can include homing. Allow even long belt-drive

@@ -158,3 +158,40 @@ def test_tg43_never_overrides_static_pin_settings(monkeypatch, tmp_path):
     with temporary_drive_settings(board.connect(None), settings):
         assert not board.pin2_writes
     assert not board.pin2_writes
+
+
+@pytest.mark.parametrize("pre,post", [(100, 1000), (250, 1450), (100, 1450)])
+def test_minimum_write_guards_never_shorten_delays(monkeypatch, tmp_path, pre, post):
+    board = media(monkeypatch, tmp_path)
+    original = board.delays = (*board.delays[:5], pre, post, board.delays[7])
+    settings = DriveSettings(min_pre_write_us=150, min_post_write_us=1200)
+    unit = board.connect(None)
+    with temporary_drive_settings(unit, settings):
+        assert board.delays == (
+            *original[:5],
+            max(pre, 150),
+            max(post, 1200),
+            original[7],
+        )
+    assert board.delays == original
+    assert len(board.delay_writes) == (2 if pre < 150 or post < 1200 else 0)
+    unit.ser.close()
+
+
+@pytest.mark.parametrize("count,label", [(5, "pre-write"), (6, "post-write")])
+def test_missing_write_guard_fails_before_any_override(
+    monkeypatch, tmp_path, count, label
+):
+    board = media(monkeypatch, tmp_path)
+    board.delays = board.delays[:count]
+    settings = DriveSettings(
+        step_us=15000, pin2=False, min_pre_write_us=150, min_post_write_us=1200
+    )
+    unit = board.connect(None)
+    with (
+        pytest.raises(DriveSettingsError, match=label),
+        temporary_drive_settings(unit, settings),
+    ):
+        pytest.fail("unsupported timing applied")
+    assert not board.delay_writes and not board.pin2_writes and not board.motor_starts
+    unit.ser.close()

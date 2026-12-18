@@ -314,8 +314,24 @@ class DriveSettingsDialog(QDialog):
         self.step_us = self._delay(form, "Step interval (µs)")
         self.settle_ms = self._delay(form, "Head settle (ms)")
         self.motor_ms = self._delay(form, "Motor spin-up (ms)")
+        self.min_pre_write_us = self._delay(form, "Min. before write (µs)")
+        self.min_post_write_us = self._delay(form, "Min. after write (µs)")
+        self.min_pre_write_us.setToolTip(
+            "Minimum delay after changing heads before writing. Longer board delays are kept."
+        )
+        self.min_post_write_us.setToolTip(
+            "Minimum delay after writing before moving or changing heads. Longer board delays are kept."
+        )
+        self._timing_fields = {
+            "select_us": self.select_us,
+            "step_us": self.step_us,
+            "settle_ms": self.settle_ms,
+            "motor_ms": self.motor_ms,
+            "min_pre_write_us": self.min_pre_write_us,
+            "min_post_write_us": self.min_post_write_us,
+        }
         self.timing_preset.currentIndexChanged.connect(self._apply_preset)
-        for spin in (self.select_us, self.step_us, self.settle_ms, self.motor_ms):
+        for spin in self._timing_fields.values():
             spin.valueChanged.connect(self._sync_preset)
         layout.addWidget(timing)
 
@@ -379,12 +395,8 @@ class DriveSettingsDialog(QDialog):
         self._sync_preset()
 
     def _load_timing(self, settings: DriveSettings) -> None:
-        for spin, delay in (
-            (self.select_us, settings.select_us),
-            (self.step_us, settings.step_us),
-            (self.settle_ms, settings.settle_ms),
-            (self.motor_ms, settings.motor_ms),
-        ):
+        for field, spin in self._timing_fields.items():
+            delay = getattr(settings, field)
             with QSignalBlocker(spin):
                 spin.setValue(-1 if delay is None else delay)
 
@@ -409,10 +421,7 @@ class DriveSettingsDialog(QDialog):
 
         pin = self.pin2.currentData()
         return DriveSettings(
-            select_us=delay(self.select_us),
-            step_us=delay(self.step_us),
-            settle_ms=delay(self.settle_ms),
-            motor_ms=delay(self.motor_ms),
+            **{field: delay(spin) for field, spin in self._timing_fields.items()},
             pin2=None if pin == "tg43" else pin,
             tg43=pin == "tg43",
         )
