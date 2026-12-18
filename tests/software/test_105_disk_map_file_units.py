@@ -2,6 +2,7 @@
 
 import os
 from itertools import combinations
+from pathlib import Path
 from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -109,6 +110,41 @@ def test_fat_selection_matches_raw_cluster_ownership(
         "★ Selected File:" in item.toolTip() for item in window.disk_map.scene.items()
     )
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("extension", ["h8d", "h17disk"])
+def test_hdos_map_highlights_one_based_groups(window, extension):
+    path = (
+        Path(__file__).parents[1] / "resources" / "HDOS" / f"HDOS_2-0_TEST.{extension}"
+    )
+    controller = window.controller = DiskController()
+    assert controller.open_disk(str(path))
+    window.refresh_filesystem_ui()
+    sectors = window.disk_map.view._sectors
+    assert "Unit:" not in sectors[0].toolTip()
+    assert "Unit: 1" in sectors[2].toolTip().splitlines()
+    assert window.file_list.topLevelItemCount() == 61
+    for row in range(window.file_list.topLevelItemCount()):
+        item = window.file_list.topLevelItem(row)
+        name = item.node.name
+        window.file_list.setCurrentItem(
+            item, 0, QItemSelectionModel.SelectionFlag.ClearAndSelect
+        )
+        expected = {
+            span.lba for span in controller.filesystem.iter_file_spans("/" + name)
+        }
+        if name == "BOOT.ABS":
+            assert expected == {16, 17, 18, 19}
+        assert {
+            lba
+            for lba, sector in sectors.items()
+            if sector.brush().color().name() == "#00ff00"
+        } == expected
+        assert {
+            lba
+            for lba, sector in sectors.items()
+            if f"★ Selected File: {name}" in sector.toolTip()
+        } == expected
 
 
 def test_cbm_absolute_sector_selection_remains_correct(app, tmp_path):

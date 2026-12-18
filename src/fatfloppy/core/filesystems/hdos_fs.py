@@ -712,6 +712,12 @@ class HDOSFilesystem(Filesystem):
 
         allocated_groups = set(self.get_allocated_units())
 
+        def get_allocation_unit(lba: int) -> Optional[int]:
+            # Group 1 begins at the data base. GRT entry 0 heads the free list.
+            if lba < data_area_start_lba:
+                return None
+            return (lba - data_area_start_lba) // sectors_per_group + 1
+
         def get_sector_type(lba: int) -> str:
             if lba in system_lbas:
                 return "system"
@@ -722,13 +728,10 @@ class HDOSFilesystem(Filesystem):
             if lba in directory_lbas:
                 return "directory"
 
-            if lba >= data_area_start_lba:
-                group_num = ((lba - data_area_start_lba) // sectors_per_group) + 1
-                if group_num in allocated_groups:
-                    return "data_used"
-                else:
-                    return "data_free"
-            return "unknown"
+            group_num = get_allocation_unit(lba)
+            if group_num is None:
+                return "unknown"
+            return "data_used" if group_num in allocated_groups else "data_free"
 
         legend_colors = {
             "System Track": "#A0A0A0",
@@ -761,6 +764,7 @@ class HDOSFilesystem(Filesystem):
         return {
             "legend": legend,
             "get_sector_type": get_sector_type,
+            "get_allocation_unit": get_allocation_unit,
             "allocation_unit_size_sectors": sectors_per_group,
             "first_data_sector": data_area_start_lba,
             "type_color_map": type_map,
