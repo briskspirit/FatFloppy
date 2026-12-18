@@ -5,9 +5,18 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Retry a draft from an existing tag (run from master). Leave blank for builds only.'
+        required: false
+        type: string
 
 permissions:
   contents: read
+
+env:
+  # A retry uses the repaired workflow but builds and packages the tagged source.
+  BUILD_REF: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.sha }}
 
 jobs:
   build-windows:
@@ -17,6 +26,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BUILD_REF }}
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -81,6 +92,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BUILD_REF }}
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -113,6 +126,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BUILD_REF }}
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -170,14 +185,19 @@ jobs:
   draft:
     name: Prepare draft with all verified builds
     needs: [build-windows, build-macos, build-linux]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master' && startsWith(inputs.release_tag, 'v'))
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.BUILD_REF }}
           persist-credentials: false
 
       - name: Collect builds from this run
@@ -188,11 +208,11 @@ jobs:
           merge-multiple: true
 
       - name: Verify version and assets and extract release notes
-        run: python3 packaging/prepare_release.py "$GITHUB_REF_NAME" release > notes.md
+        run: python3 packaging/prepare_release.py "$RELEASE_TAG" release > notes.md
 
       - name: Create draft for the existing tag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
-            --title "FatFloppy $GITHUB_REF_NAME" --notes-file notes.md release/*
+          gh release create "$RELEASE_TAG" --draft --verify-tag \
+            --title "FatFloppy $RELEASE_TAG" --notes-file notes.md release/*
