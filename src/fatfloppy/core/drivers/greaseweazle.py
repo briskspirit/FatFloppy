@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any, ClassVar, Optional
 
 from ..drive_activity import drive_activity
+from ..drive_settings import DriveSettings, DriveSettingsError, temporary_drive_settings
 from ..drivers.base_driver import DiskIODriver
 from ..format_profile import FormatProfile
 from ..physical_format import PhysicalFormat, TrackFormat
@@ -301,6 +302,7 @@ class GreaseweazleDriver(DiskIODriver):
         drive_size: str = DRIVE_SIZE_3_5,
         *,
         double_step: bool = False,
+        drive_settings: Optional[DriveSettings] = None,
     ):
         """
         Initializes the GreaseweazleDriver.
@@ -327,6 +329,7 @@ class GreaseweazleDriver(DiskIODriver):
         if double_step and drive_size != DRIVE_SIZE_5_25:
             raise ValueError('Double stepping requires a 5.25" drive')
         self.double_step = double_step
+        self.drive_settings = drive_settings or DriveSettings()
         self.physical_format: Optional[PhysicalFormat] = None
         self._read_only = False
         self._formatting = False
@@ -448,7 +451,12 @@ class GreaseweazleDriver(DiskIODriver):
             finally:
                 self._motor_active = False
 
-        util.with_drive_selected(selected, self.usb, self.drive_obj, motor=True)
+        try:
+            with temporary_drive_settings(self.usb, self.drive_settings):
+                util.with_drive_selected(selected, self.usb, self.drive_obj, motor=True)
+        except DriveSettingsError as error:
+            self.write_block_reason = str(error)
+            raise
         if not result:
             raise OSError("Drive operation did not complete")
         return result[0]
@@ -704,9 +712,15 @@ class GreaseweazleDriver(DiskIODriver):
                         self.measured_rpm = nominal
                         break
 
-            util.with_drive_selected(measure_rpm, self.usb, self.drive_obj)
+            with temporary_drive_settings(self.usb, self.drive_settings):
+                util.with_drive_selected(measure_rpm, self.usb, self.drive_obj)
             self.logger.debug(f"RPM measured: ticks_per_rev={self.drive_ticks_per_rev}")
-        except (usb.CmdError, SerialException, TimeoutError) as error:
+        except (
+            usb.CmdError,
+            SerialException,
+            TimeoutError,
+            DriveSettingsError,
+        ) as error:
             # A missing index or loss of the board is not a measured speed.
             # Do not probe a guessed layout or report an empty disk as mounted.
             self.close()

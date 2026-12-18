@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .disk import Disk
+from .drive_settings import DriveSettings
 from .driver_factory import DriverFactory
 from .drivers import DiskIODriver
 from .drivers.base_driver import image_publication
@@ -675,6 +676,7 @@ class DiskController:
         *,
         allow_physical_writes: bool = False,
         double_step: bool = False,
+        drive_settings: Optional[DriveSettings] = None,
     ) -> bool:
         """
         Opens a disk source and prepares it for use.
@@ -684,10 +686,11 @@ class DiskController:
             disk_type: Type of disk (IMG, IMD, H17, PHYSICAL, etc.); "auto"
                 (the default) content-detects the right driver.
             drive_letter: PC drive A/B or Shugart select 0/1/2/3.
-            drive_size: Physical drive size hint (3.5 or 5.25).
+            drive_size: Physical drive size hint (3.5, 5.25 or 8).
             format_info: Optional format parameters to apply.
             allow_physical_writes: Explicit opt-in for this physical session only.
             double_step: Read 40-track media in an 80-track 5.25-inch drive.
+            drive_settings: Temporary overrides for each physical drive selection.
 
         Returns:
             True if disk opened successfully, False otherwise.
@@ -710,6 +713,11 @@ class DiskController:
                 drive_letter=drive_letter,
                 drive_size=drive_size,
                 **({"double_step": True} if double_step else {}),
+                **(
+                    {"drive_settings": drive_settings}
+                    if drive_settings is not None
+                    else {}
+                ),
             )
 
             if self.driver.driver_category == "physical":
