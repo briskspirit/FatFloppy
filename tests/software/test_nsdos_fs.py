@@ -54,6 +54,7 @@ def test_native_northstar(ctrl, tmp_path, bps, sides, suffix, density):
     go, chess = fs.list_directory("/")
     assert go.attributes == "GO 2000H"
     assert chess.path == "/CHESS/SD" and chess.attributes == "BASIC"
+    assert fs.display_name(chess.path) == "CHESS/SD"
     assert fs.suggest_host_name(chess.name) == "CHESS_SD"
     assert fs.get_display_info()["Labels / aliases"] == "<*> 5.2"
     start = 349 if sides == 2 else 348

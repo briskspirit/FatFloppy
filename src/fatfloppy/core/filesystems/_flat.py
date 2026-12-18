@@ -71,8 +71,12 @@ class ReadOnlyFlatFilesystem(Filesystem):
     def get_specific_config(self):
         return self.config or self.config_class()
 
+    def display_name(self, path: str) -> str:
+        """Only the leading root separator lies outside the catalog name."""
+        return path.removeprefix("/")
+
     def _lookup(self, path: str) -> FlatFile:
-        name = path.removeprefix("/")
+        name = self.display_name(path)
         if not name:
             raise IsADirectoryError(path)
         files = self.catalog.files

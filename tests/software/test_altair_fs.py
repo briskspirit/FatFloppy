@@ -80,6 +80,7 @@ def test_native_catalog_and_sector_order(tmp_path, mini):
     assert fs.check()
     [item] = ctrl.list_directory_strict()
     assert item["name"] == "SSM I/O" and item["size"] == 131
+    assert fs.display_name(item["path"]) == "SSM I/O"
     assert item["datetime"] == ""
     assert fs.read_file("/ssm i/o") == b"a" * 127 + b"BC\0\x1a"
     assert fs.suggest_host_name(item["name"]) == "SSM I_O"
