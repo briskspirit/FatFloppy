@@ -51,6 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Detect stale images during open and save. Protect the source image during
   extraction, isolate drag operations and retain file protection flags.
+- Preserve symbolic links on Windows when saving through a chain of links
+  to a new disk image. Stop the save if the links form a loop.
 - Verify conversions before replacing the destination. Refuse conversions
   that would turn missing IMD or TD0 records into ordinary zero-filled sectors.
   Preserve North Star sector order when reopening a raw copy.

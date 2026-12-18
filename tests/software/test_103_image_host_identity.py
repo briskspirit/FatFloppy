@@ -196,6 +196,27 @@ def test_atomic_write_follows_relative_link_chain(tmp_path, existing):
     assert {p.name for p in folder.iterdir()} == {original.name}
 
 
+def test_atomic_write_rejects_link_cycle_without_replacing_either_link(tmp_path):
+    first = tmp_path / "first.img"
+    second = tmp_path / "second.img"
+    symlink(first, second.name)
+    symlink(second, first.name)
+    with pytest.raises(OSError):
+        atomic_write(str(first), b"new image")
+    assert first.is_symlink() and second.is_symlink()
+    assert {p.name for p in tmp_path.iterdir()} == {first.name, second.name}
+
+
+def test_exclusive_write_preserves_dangling_link_and_missing_target(tmp_path):
+    alias = tmp_path / "alias.img"
+    target = tmp_path / "new.img"
+    symlink(alias, target.name)
+    with pytest.raises(FileExistsError):
+        atomic_write(str(alias), b"new image", replace=False)
+    assert alias.is_symlink()
+    assert not target.exists()
+
+
 def test_parent_directory_alias_and_new_file_control(tmp_path):
     folder = tmp_path / "target"
     folder.mkdir()

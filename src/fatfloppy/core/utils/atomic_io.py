@@ -32,15 +32,17 @@ def atomic_write(file_path: str, data: bytes, *, replace: bool = True) -> None:
     Raises:
         OSError: If the data cannot be written or the rename fails.
     """
-    # Preserve the selected alias: replace its resolved target, including
-    # when a relative symlink chain points at a not-yet-created image.
-    target = Path(file_path).resolve()
+    # On Windows with Python 3.9, Path.resolve() can return the link itself
+    # when its destination doesn't exist yet. Never rename over a link.
+    target = Path(os.path.realpath(file_path))
+    if not replace and (Path(file_path).is_symlink() or target.exists()):
+        raise FileExistsError(file_path)
+    if target.is_symlink():
+        raise OSError(f"Cannot resolve symbolic link: {file_path}")
 
     # Special files (character devices like /dev/null, FIFOs, etc.) cannot be
     # atomically replaced - a rename would swap the node for a regular file.
     # Write to them directly; there is nothing to protect.
-    if not replace and (target.exists() or Path(file_path).is_symlink()):
-        raise FileExistsError(file_path)
     if target.exists() and not target.is_file():
         with target.open("wb") as f:
             f.write(data)
