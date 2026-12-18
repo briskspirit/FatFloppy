@@ -388,3 +388,48 @@ def test_compare_fat_copies_through_last_used_nibble(
         assert_rejected_unchanged(controller, image, monkeypatch, "create")
     else:
         assert controller.write_file("/NEW.BIN", b"new data")
+
+
+def test_hidden_live_child_prevents_directory_deletion_before_any_change(
+    make_image, monkeypatch
+):
+    def hidden_name(raw):
+        tree = raw.starting_cluster(raw.entry("TREE"))
+        deep = raw.starting_cluster(raw.entry("DEEP", tree))
+        raw.data[raw.entry("LAST.BIN", deep)] = ord("+")
+
+    controller, image = make_image(hidden_name, nested=True)
+    assert controller.list_directory("/TREE/DEEP") == []
+    before = image.read_bytes()
+    writes = []
+    with monkeypatch.context() as context:
+        context.setattr(
+            controller.disk, "write_sector", lambda *args: writes.append(args)
+        )
+        with pytest.raises(OSError, match="unlisted entry"):
+            controller.filesystem.delete("/TREE/DEEP")
+        assert controller.filesystem.delete_recursive("/TREE") is False
+    assert writes == []
+    assert image.read_bytes() == before
+    assert controller.read_file("/TREE/FIRST.BIN") == b"F" * 512
+    # A damaged name in a different directory must not disable healthy paths.
+    assert controller.create_directory("/OTHER")
+    assert controller.delete_item("/OTHER")
+
+
+@pytest.mark.parametrize("target", ["/", "/TREE/.", r"\TREE\DEEP\..", "/TREE/DEEP/./"])
+def test_root_and_dot_aliases_cannot_be_deletion_targets(
+    make_image, monkeypatch, target
+):
+    controller, image = make_image(nested=True)
+    before = image.read_bytes()
+    writes = []
+    monkeypatch.setattr(
+        controller.disk, "write_sector", lambda *args: writes.append(args)
+    )
+    with pytest.raises(ValueError, match="Cannot delete"):
+        controller.filesystem.delete(target)
+    assert controller.filesystem.delete_recursive(target) is False
+    assert writes == []
+    assert image.read_bytes() == before
+    assert controller.read_file("/TREE/DEEP/LAST.BIN") == b"L" * 512

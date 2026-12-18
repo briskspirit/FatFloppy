@@ -552,6 +552,15 @@ class FATFilesystem(Filesystem):
         self.disk.flush()
         self.logger.info(f"Successfully created directory '{path}'")
 
+    def _deletion_target(self, path: str) -> str:
+        """A dot entry is a link to a live directory, never its owner."""
+        path = self._normalize_path(path)
+        if path == "/":
+            raise ValueError("Cannot delete root directory")
+        if path.rsplit("/", 1)[-1] in (".", ".."):
+            raise ValueError("Cannot delete a FAT directory alias")
+        return path
+
     def delete(self, path: str) -> None:
         """
         Deletes a file or an empty directory.
@@ -566,9 +575,7 @@ class FATFilesystem(Filesystem):
         """
         if self.get_validity_score() < self.validity_threshold:
             raise OSError("Filesystem is not valid or not recognized as FAT.")
-        path = self._normalize_path(path)
-        if path == "/":
-            raise ValueError("Cannot delete root directory")
+        path = self._deletion_target(path)
 
         self.logger.debug(f"Deleting: {path}")
         parent_path, name = self._split_path(path)
@@ -581,7 +588,7 @@ class FATFilesystem(Filesystem):
             self.logger.warning(f"Item '{path}' not found for deletion.")
             return
 
-        self._prepare_allocation_mutation()
+        self._prepare_allocation_mutation(deleting=entry_to_delete)
 
         if "R" in entry_to_delete.attributes:
             raise PermissionError(f"Cannot delete read-only FAT entry: {path}")
@@ -639,10 +646,11 @@ class FATFilesystem(Filesystem):
             True if successful, False otherwise.
         """
         try:
-            if _visited is None:
-                self._prepare_allocation_mutation()
-                _visited = set()
+            path = self._deletion_target(path)
             entry_info = self._find_path(path)
+            if _visited is None:
+                self._prepare_allocation_mutation(deleting=entry_info)
+                _visited = set()
             if entry_info.is_dir:
                 start = getattr(entry_info, "starting_cluster", 0)
                 if start and start in _visited:
@@ -1663,7 +1671,9 @@ class FATFilesystem(Filesystem):
         if old_start >= 2:
             self._free_cluster_chain(old_start)
 
-    def _prepare_allocation_mutation(self) -> None:
+    def _prepare_allocation_mutation(
+        self, *, deleting: Optional[FileInfo] = None
+    ) -> None:
         """Require complete, exclusive ownership before changing allocation.
 
         Recovery reads deliberately tolerate truncated chains and damaged names.
@@ -1716,6 +1726,12 @@ class FATFilesystem(Filesystem):
                 # the next iteration instead of returning a truncated chain.
                 current = following
 
+        # An apparently empty folder can contain live files with names
+        # that recovery listing suppresses. Check the entire target tree
+        # before recursive deletion can remove even its first visible file.
+        delete_tree = set()
+        if deleting and deleting.is_dir:
+            delete_tree.add(deleting.starting_cluster)
         pending = [(0, 0, "/", [])]
         while pending:
             directory, parent, path, chain = pending.pop()
@@ -1754,6 +1770,18 @@ class FATFilesystem(Filesystem):
                     if not directory or not is_dir or start != expected_start:
                         raise OSError(f"Invalid directory alias in {path}")
                     continue
+                if directory in delete_tree:
+                    child = self._parse_single_directory_entry(entry)
+                    if (
+                        child is None
+                        or child.name in (".", "..")
+                        or child.attributes == "VOL"
+                    ):
+                        raise OSError(
+                            f"Cannot delete a directory with an unlisted entry in {path}"
+                        )
+                    if is_dir:
+                        delete_tree.add(start)
                 size = struct.unpack_from("<I", entry, 28)[0]
                 owner = f"{path}{name!r} (entry {offset})"
                 if start == 0 and not is_dir and size == 0:
