@@ -13,6 +13,7 @@ requires-python = ">=3.9"
 dependencies = [
   "greaseweazle @ git+https://github.com/keirf/greaseweazle@dcb3d5d9d71b58d51aa22938cf96272a3b507292",
   "PyQt6",
+  "pyserial>=3.5",
   "crcmod",  # CRC-16/TELEDISK for the TD0 driver (also a greaseweazle dependency)
 ]
 

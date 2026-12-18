@@ -9,7 +9,7 @@ from fatfloppy.core.physical_format import PhysicalFormat, TrackFormat
 
 def make_driver(monkeypatch):
     monkeypatch.setattr(
-        gw.util, "usb_open", Mock(side_effect=AssertionError("hardware forbidden"))
+        gw, "open_board", Mock(side_effect=AssertionError("hardware forbidden"))
     )
     monkeypatch.setattr(
         gw.util, "with_drive_selected", lambda fn, *_args, **_kwargs: fn()

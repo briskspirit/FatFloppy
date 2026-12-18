@@ -12,6 +12,8 @@ from itertools import accumulate
 
 from greaseweazle import usb
 
+from fatfloppy.core import greaseweazle_transport as transport
+from fatfloppy.core.drivers import greaseweazle as gw
 from fatfloppy.core.drivers.greaseweazle import ibm, util
 
 
@@ -43,13 +45,19 @@ class SimulatedBoard:
         self.closed = True
         self._reply = bytearray()
         self._writing = False
-        monkeypatch.setattr(util, "usb_open", self.connect)
+        monkeypatch.setattr(util, "find_port", lambda: "simulated")
+        monkeypatch.setattr(transport, "DrivePort", self.port)
+        monkeypatch.setattr(gw, "open_board", self.connect)
         # The scan codec remembers a timing guess across disks.
         monkeypatch.setattr(ibm.IBMTrack_Scan, "BEST_GUESS", None)
 
-    def connect(self, _device):
-        assert self.closed
-        self._unit = usb.Unit(self)
+    def port(self, device, *, timeout, write_timeout):
+        assert self.closed and 0 < timeout < 60 and 0 < write_timeout < 60
+        self.device = device
+        return self
+
+    def connect(self, device):
+        self._unit = transport.open_board(device)
         return self._unit
 
     def reset_output_buffer(self):

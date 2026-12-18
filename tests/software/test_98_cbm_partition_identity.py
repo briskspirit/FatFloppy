@@ -213,7 +213,8 @@ def test_gui_save_preserves_selection_and_readable_prompts(
     if physical:
         monkeypatch.setattr(w.controller.driver, "driver_category", "physical")
         monkeypatch.setattr(
-            "greaseweazle.tools.util.usb_open", lambda *_: pytest.fail("No USB")
+            "fatfloppy.core.drivers.greaseweazle.open_board",
+            lambda *_: pytest.fail("No USB"),
         )
     progress = []
     run = w._run_threaded_operation

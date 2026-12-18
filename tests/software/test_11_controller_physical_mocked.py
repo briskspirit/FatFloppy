@@ -157,7 +157,7 @@ def mocked_controller() -> Generator[
 
     patch_paths = {
         "create_diskdef": "fatfloppy.core.drivers.greaseweazle.create_greaseweazle_diskdef",
-        "usb_open": "greaseweazle.tools.util.usb_open",
+        "usb_open": "fatfloppy.core.drivers.greaseweazle.open_board",
         "drive": "greaseweazle.tools.util.Drive",
         "with_drive": "greaseweazle.tools.util.with_drive_selected",
         "get_diskdef": "greaseweazle.codec.codec.get_diskdef",

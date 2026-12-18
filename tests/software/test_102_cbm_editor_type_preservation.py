@@ -269,7 +269,8 @@ def test_actual_editor_save_preserves_the_selected_file_type(
     if physical:
         monkeypatch.setattr(c.driver, "driver_category", "physical")
         monkeypatch.setattr(
-            "greaseweazle.tools.util.usb_open", lambda *_: pytest.fail("No USB")
+            "fatfloppy.core.drivers.greaseweazle.open_board",
+            lambda *_: pytest.fail("No USB"),
         )
     w = FileBrowserApp()
     w.controller = c

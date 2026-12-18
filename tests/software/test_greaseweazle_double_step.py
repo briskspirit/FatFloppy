@@ -37,7 +37,7 @@ def test_scan_and_fixed_decoder_keep_recorded_addresses(monkeypatch, rpm):
 
 def test_double_step_blocks_all_write_paths(monkeypatch):
     connect = Mock(side_effect=AssertionError("hardware forbidden"))
-    monkeypatch.setattr(gw.util, "usb_open", connect)
+    monkeypatch.setattr(gw, "open_board", connect)
     driver = double_step_driver()
     driver.read_only = False
     assert driver.read_only and not driver.supports_in_place_formatting
@@ -53,7 +53,7 @@ def test_double_step_blocks_all_write_paths(monkeypatch):
 
 def test_double_step_limits_before_seek(monkeypatch):
     connect = Mock(side_effect=AssertionError("hardware forbidden"))
-    monkeypatch.setattr(gw.util, "usb_open", connect)
+    monkeypatch.setattr(gw, "open_board", connect)
     with pytest.raises(ValueError, match="5.25"):
         gw.GreaseweazleDriver(drive_size="3.5", double_step=True)
     driver = double_step_driver()

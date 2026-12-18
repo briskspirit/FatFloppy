@@ -150,7 +150,10 @@ def test_drive_selection_dialog_get_selection_returns_triple():
     from fatfloppy.gui.dialogs import DriveSelectionDialog
 
     # Make device-presence check fast/deterministic (no hardware).
-    with patch("greaseweazle.tools.util.usb_open", side_effect=OSError("no device")):
+    with patch(
+        "fatfloppy.core.drivers.greaseweazle.open_board",
+        side_effect=OSError("no device"),
+    ):
         dialog = DriveSelectionDialog(parent=None)
 
     result = dialog.get_selection()

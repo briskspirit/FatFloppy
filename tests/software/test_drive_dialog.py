@@ -14,7 +14,7 @@ from fatfloppy.gui.dialogs import DriveSelectionDialog
 def drive_dialog(monkeypatch):
     app = QApplication.instance() or QApplication([])
     monkeypatch.setattr(
-        "greaseweazle.tools.util.usb_open",
+        "fatfloppy.core.drivers.greaseweazle.open_board",
         lambda *_args, **_kwargs: pytest.fail("dialog attempted USB I/O"),
     )
     dialog = DriveSelectionDialog()

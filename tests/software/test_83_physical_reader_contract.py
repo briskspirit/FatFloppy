@@ -18,7 +18,7 @@ def test_real_reader_decodes_simulated_flux(monkeypatch):
     assert driver.read_sector(0, 0, 0) == payloads[1]
     assert driver.read_sector(0, 0, 1) == payloads[2]
     assert driver.usb.read_track.call_count == 1
-    gw.util.usb_open.assert_not_called()
+    gw.open_board.assert_not_called()
 
 
 @pytest.mark.parametrize(

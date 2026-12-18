@@ -149,7 +149,7 @@ def test_physical_dialog_custom_ids_reach_shared_builder(app, monkeypatch, start
     del app
     # The dialog's device-presence check is the only hardware entry point.
     monkeypatch.setattr(
-        "greaseweazle.tools.util.usb_open",
+        "fatfloppy.core.drivers.greaseweazle.open_board",
         lambda *_: (_ for _ in ()).throw(OSError("simulated no USB")),
     )
     dialog = DriveSelectionDialog()

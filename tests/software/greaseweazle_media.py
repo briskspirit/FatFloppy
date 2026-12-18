@@ -18,7 +18,7 @@ class MemoryDrive:
         self.flux = {}
         self.reads = Counter()
         self.writes = Counter()
-        monkeypatch.setattr(gw.util, "usb_open", lambda _device: self)
+        monkeypatch.setattr(gw, "open_board", lambda _device: self)
         monkeypatch.setattr(
             gw.util, "with_drive_selected", lambda fn, *_args, **_kwargs: fn()
         )

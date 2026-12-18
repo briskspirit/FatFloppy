@@ -146,7 +146,7 @@ def test_gui_save_keeps_selected_literal_name(window, monkeypatch, physical_save
         # backend. No physical driver is constructed and USB cannot be reached.
         monkeypatch.setattr(w.controller.driver, "driver_category", "physical")
         monkeypatch.setattr(
-            "greaseweazle.tools.util.usb_open",
+            "fatfloppy.core.drivers.greaseweazle.open_board",
             lambda *_: pytest.fail("USB access is forbidden"),
         )
     item = next(

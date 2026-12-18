@@ -27,7 +27,7 @@ def test_drive_selects_correct_bus_on_requested_device(
     board = Mock(sample_freq=72_000_000)
     board.read_track.return_value = SimpleNamespace(ticks_per_rev=14_400_000)
     connect = Mock(return_value=board)
-    monkeypatch.setattr(gw.util, "usb_open", connect)
+    monkeypatch.setattr(gw, "open_board", connect)
     driver = DriverFactory.create("physical", "test-port", drive_letter=selector)
     assert driver.validate_for_opening(None) == (True, None)
     driver.initialize()
@@ -44,7 +44,7 @@ def test_drive_selects_correct_bus_on_requested_device(
 
 def test_unsupported_selector_cannot_open_a_port(monkeypatch):
     connect = Mock(side_effect=AssertionError("hardware forbidden"))
-    monkeypatch.setattr(gw.util, "usb_open", connect)
+    monkeypatch.setattr(gw, "open_board", connect)
     driver = gw.GreaseweazleDriver(drive="3")
     assert not driver.validate_for_opening(None)[0]
     with pytest.raises(ArgumentTypeError):

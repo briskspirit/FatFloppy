@@ -17,6 +17,8 @@ try:
     from greaseweazle.codec.ibm import ibm
     from greaseweazle.tools import read, util
 
+    from ..greaseweazle_transport import open_board
+
     GREASEWEAZLE_AVAILABLE = True
 except ImportError:
     GREASEWEAZLE_AVAILABLE = False
@@ -659,7 +661,7 @@ class GreaseweazleDriver(DiskIODriver):
         self.drive_obj = util.Drive()(self.drive)
         self.logger.debug(f"Opening USB device: {self.device_name or 'default'}")
         drive_activity(f"Connecting to Greaseweazle · drive {self.drive}")
-        self.usb = util.usb_open(self.device_name)
+        self.usb = open_board(self.device_name)
         drive_activity(f"Measuring drive {self.drive} speed")
 
         self.logger.debug("Attempting to measure drive RPM")
