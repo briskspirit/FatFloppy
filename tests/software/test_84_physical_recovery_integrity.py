@@ -88,7 +88,7 @@ def test_caller_can_replace_unread_sector_without_losing_recovered_data(
     partial.sectors[0].idam.crc = 0
     good = decoded_track(driver, intended)
     reader = Mock(
-        side_effect=[(None, SimpleNamespace(track=t)) for t in (partial, good)]
+        side_effect=[(None, SimpleNamespace(track=t)) for t in (partial, partial, good)]
     )
     monkeypatch.setattr(gw.read, "read_with_retry", reader)
     driver.write_sector(0, 0, 0, intended[1])
@@ -99,4 +99,4 @@ def test_caller_can_replace_unread_sector_without_losing_recovered_data(
     assert not driver.dirty
     assert driver.track_data[(0, 0)] == intended
     driver.usb.write_track.assert_called_once()
-    assert reader.call_count == 2
+    assert reader.call_count == 3

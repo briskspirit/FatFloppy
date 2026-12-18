@@ -34,7 +34,7 @@ def test_retry_preserves_every_intended_sector(monkeypatch, failure, edit_before
 
     def read_track(*_args):
         reads.append(dict(media))
-        if failure == "read_exception" and len(reads) == 2:
+        if failure == "read_exception" and len(reads) == 3:
             raise OSError("verification read failed")
         return None, SimpleNamespace(track=decoded_track(driver, media))
 

@@ -603,12 +603,12 @@ class GreaseweazleDriver(DiskIODriver):
                 raise OSError(
                     f"Pre-write scan failed for C:{cylinder} H:{head} ({error})"
                 ) from error
-        for index, ((cylinder, head), (intended, marks)) in enumerate(prepared.items()):
+        for index, ((cylinder, head), plan) in enumerate(prepared.items()):
             done = len(tracks) + steps * index
             self._flush_progress = done, total
             drive_activity(f"Writing cylinder {cylinder}, head {head}", done, total)
             try:
-                self._flush_track(cylinder, head, intended, marks)
+                self._flush_track(cylinder, head, *plan)
             except Exception as error:
                 raise OSError(
                     f"Failed to flush C:{cylinder} H:{head} ({error})"
@@ -673,12 +673,13 @@ class GreaseweazleDriver(DiskIODriver):
             tf = self.physical_format.get_track_format(cylinder, head)
             ids = range(tf.id_start, tf.id_start + tf.sectors_per_track)
             if dirty.keys() == set(ids):
-                return dict(dirty), dict.fromkeys(ids, ibm.Mark.DAM)
-        intended, marks = self._preflight_track(cylinder, head)
-        intended.update(dirty)
+                return dict(dirty), dict.fromkeys(ids, ibm.Mark.DAM), None
+        original = self._preflight_track(cylinder, head)
+        payloads, marks = original
+        intended = {**payloads, **dirty}
         if intended.keys() != marks.keys():
             raise OSError("Unrecovered or unexpected sector IDs")
-        return intended, self._pending_marks.get(track_id, marks)
+        return intended, self._pending_marks.get(track_id, marks), original
 
     def _flush_track(
         self,
@@ -686,18 +687,26 @@ class GreaseweazleDriver(DiskIODriver):
         head: int,
         intended: dict[int, bytes],
         marks: dict[int, int],
+        original: Optional[tuple[dict[int, bytes], dict[int, int]]],
     ) -> None:
         """Keep all intended bytes and marks until the write has been verified."""
         track_id = (cylinder, head)
-        self.dirty_sectors[track_id] = dict(intended)
-        self._pending_marks[track_id] = marks
-        self.track_data[track_id] = intended
-        flux_list = self._convert_to_flux(cylinder, head)
         written = False
 
         def write_track_wrapper():
             nonlocal written
-            self.usb.seek(cylinder, head)
+            # A missed step after preflight can persist through readback and
+            # falsely verify a write to an adjacent track. The scan performs
+            # the final seek. Never seek again between that scan and writing.
+            if original is None and self._formatting:
+                # Only explicit full-track formatting accepts blank media.
+                self.usb.seek(cylinder, head)
+            elif self._inspect_track(cylinder, head) != original:
+                raise OSError("Disk changed after the pre-write scan")
+            self.dirty_sectors[track_id] = dict(intended)
+            self._pending_marks[track_id] = marks
+            self.track_data[track_id] = intended
+            flux_list = self._convert_to_flux(cylinder, head)
             self.usb.write_track(
                 flux_list=flux_list, cue_at_index=True, terminate_at_index=True
             )

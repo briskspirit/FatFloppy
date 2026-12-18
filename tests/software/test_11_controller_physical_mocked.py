@@ -605,10 +605,10 @@ def test_cache_invalidation(
     ) -> tuple[MagicMock, MagicMock]:
         nonlocal flush_reads_list
         call_num = len(flush_reads_list) + 1
-        if call_num == 1 and spt > 1:
-            flush_reads_list.append("pre-read")
+        if call_num in (1, 2):
+            flush_reads_list.append("pre-read" if call_num == 1 else "landing")
             return (create_mock_flux(), initial_track_data)
-        elif (call_num == 1 and spt == 1) or (call_num == 2 and spt > 1):
+        elif call_num == 3:
             flush_reads_list.append("verify-read")
             return (create_mock_flux(), verify_track_data)
         pytest.fail(f"Unexpected flush read call {call_num}")
@@ -620,9 +620,8 @@ def test_cache_invalidation(
     controller.driver.flush()
 
     mock_usb.write_track.assert_called()
-    expected_flush_reads = 1 if spt == 1 else 2
-    assert len(flush_reads_list) == expected_flush_reads
-    assert mock_read_with_retry.call_count == expected_flush_reads
+    assert flush_reads_list == ["pre-read", "landing", "verify-read"]
+    assert mock_read_with_retry.call_count == 3
 
     controller.driver.track_data.clear()
     controller.driver.sector_cache.clear()
@@ -684,15 +683,15 @@ def test_write_verify_success(
     ) -> tuple[MagicMock, MagicMock]:
         nonlocal flush_reads_list
         call_num = len(flush_reads_list) + 1
-        if call_num == 1 and spt > 1:
-            flush_reads_list.append("pre-read")
+        if call_num in (1, 2):
+            flush_reads_list.append("pre-read" if call_num == 1 else "landing")
             return (
                 create_mock_flux(),
                 create_mock_track_data(
                     0, 0, test_format, sectors_present=list(range(1, spt + 1))
                 ),
             )
-        elif (call_num == 1 and spt == 1) or (call_num == 2 and spt > 1):
+        elif call_num == 3:
             flush_reads_list.append("verify-read")
             return (create_mock_flux(), mock_dat_verify)
         pytest.fail(f"Unexpected flush read call {call_num}")
@@ -702,9 +701,8 @@ def test_write_verify_success(
     controller.disk.write_sector(0, 0, 0, data)
     controller.driver.flush()
 
-    expected_calls = 1 if spt == 1 else 2
-    assert mock_read_with_retry.call_count == expected_calls
-    assert "verify-read" in flush_reads_list
+    assert flush_reads_list == ["pre-read", "landing", "verify-read"]
+    assert mock_read_with_retry.call_count == 3
 
 
 def test_initialize_rpm_fail(
