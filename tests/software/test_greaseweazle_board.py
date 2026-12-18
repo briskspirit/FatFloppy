@@ -106,6 +106,42 @@ def test_mixed_fm_mfm_cpm_round_trip(monkeypatch, tmp_path):
     c.close_disk()
 
 
+def test_hdos_h47_preserves_scanned_mfm_geometry(monkeypatch, tmp_path):
+    name = "hdos_8_1m_dsdd"
+    pf, image = _seed(tmp_path, name, b"Hello H47")
+    board = SimulatedBoard(monkeypatch, pf, image, drive="1")
+    c = DiskController()
+    assert c.open_disk(None, "physical", "1", "8")
+    assert c.detect_format()[0] == name
+    assert "HELLO.TXT" in {f["name"] for f in c.list_directory()}
+    assert c.read_file("/HELLO.TXT") == b"Hello H47"
+    with pytest.raises(PermissionError):
+        c.write_file("/HELLO.TXT", b"blocked")
+    c.close_disk()
+    assert not board.writes
+
+    assert c.open_disk(None, "physical", "1", "8", allow_physical_writes=True)
+    assert c.write_file("/HELLO.TXT", b"Updated H47")
+    c.close_disk()
+    assert board.writes
+    assert c.open_disk(None, "physical", "1", "8")
+    assert c.read_file("/HELLO.TXT") == b"Updated H47"
+    c.close_disk()
+
+
+def test_hdos_h37_ambiguous_track_count_stays_read_only(monkeypatch, tmp_path):
+    pf, image = _seed(tmp_path, "hdos_5.25_200k_dssd", b"Hello H37")
+    board = SimulatedBoard(monkeypatch, pf, image)
+    c = DiskController()
+    assert c.open_disk(None, "physical", "A", "5.25", allow_physical_writes=True)
+    assert c.read_file("/HELLO.TXT") == b"Hello H37"
+    assert "Multiple physical profiles" in c.write_block_reason
+    with pytest.raises(PermissionError):
+        c.write_file("/HELLO.TXT", b"blocked")
+    c.close_disk()
+    assert not board.writes
+
+
 def test_write_protect_ack_preserves_pending_track_for_retry(monkeypatch, tmp_path):
     pf, image = _seed(tmp_path, "ibm_3.5_720k", b"leave unchanged")
     board = SimulatedBoard(monkeypatch, pf, image)

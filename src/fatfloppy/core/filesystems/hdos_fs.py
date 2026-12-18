@@ -910,11 +910,8 @@ class HDOSFilesystem(Filesystem):
             return 0
         original_pf = self.disk.physical_format
 
-        # Scoring force-swaps to the canonical H17 geometry below, so without
-        # a gate any disk whose bytes at canonical LBA 9 happen to parse as a
-        # plausible label record gets claimed (e.g. file data on a Commodore
-        # D64). HDOS only ever lives on geometries its controllers support,
-        # so refuse disks whose known geometry is not an HDOS shape.
+        # LBA 9 on an unrelated disk (e.g. a Commodore D64) may accidentally
+        # look like a label. Require an HDOS shape before interpreting it.
         if original_pf is not None and not self._geometry_plausible_for_hdos(
             original_pf
         ):
@@ -924,32 +921,14 @@ class HDOSFilesystem(Filesystem):
             self._cached_validity_score = 0
             return 0
 
+        # A physical geometry controls the decoder. Imposing the canonical
+        # H17 image layout would try to decode H47 MFM tracks as 10-sector FM.
+        physical = self.disk.driver.driver_category == "physical"
+        if physical and original_pf is None:
+            return 0
         try:
-            canonical_pf = FormatProfile(
-                name="hdos_canonical",
-                description="",
-                physical_format=PhysicalFormat(
-                    cylinders=HDOS_TRACKS,
-                    heads=1,
-                    rpm=300,
-                    heads_inverted=False,
-                    bytes_per_sector=HDOS_BYTES_PER_SECTOR,
-                    track_formats=[
-                        TrackFormat(
-                            0,
-                            39,
-                            0,
-                            0,
-                            HDOS_SECTORS_PER_TRACK,
-                            "FM",
-                            250,
-                            1,
-                        )
-                    ],
-                ),
-                filesystem_config=None,
-            ).physical_format
-            self.disk.set_geometry(canonical_pf)
+            if not physical:
+                self.disk.set_geometry(self._canonical_image_geometry())
 
             self._initialize()
             self._cached_validity_score = 100
@@ -957,7 +936,7 @@ class HDOSFilesystem(Filesystem):
             self.logger.debug(f"HDOS validation failed: {e}")
             self._cached_validity_score = 0
         finally:
-            if original_pf:
+            if original_pf and not physical:
                 self.disk.set_geometry(original_pf)
             if self._cached_validity_score == 0:
                 self._init_completed = False
@@ -965,6 +944,21 @@ class HDOSFilesystem(Filesystem):
                 self._data_base_lba_cache = None
 
         return self._cached_validity_score
+
+    @staticmethod
+    def _canonical_image_geometry() -> PhysicalFormat:
+        """Use the linear H17 layout to probe HDOS image label records."""
+        track = TrackFormat(
+            0, HDOS_TRACKS - 1, 0, 0, HDOS_SECTORS_PER_TRACK, "FM", 250, 1
+        )
+        return PhysicalFormat(
+            cylinders=HDOS_TRACKS,
+            heads=1,
+            rpm=300,
+            heads_inverted=False,
+            bytes_per_sector=HDOS_BYTES_PER_SECTOR,
+            track_formats=[track],
+        )
 
     @staticmethod
     def _geometry_plausible_for_hdos(pf: PhysicalFormat) -> bool:
