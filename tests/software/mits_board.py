@@ -115,6 +115,11 @@ class MITSBoard(HardSectorBoard):
             assert any(abs(sync - 8 * n) <= 1 for n in leads), "Misplaced MITS D7 sync"
             end = sync + 8 * _FRAME
             assert end <= len(slot), "MITS frame crosses sector hole"
+            # The DSK ends at byte 137. MITS 248067A, p. 138 requires a
+            # final zero byte on the medium before the rest of the gap.
+            assert end + 8 <= len(slot) and not slot[end : end + 8].any(), (
+                "MITS byte 138 must be present and zero"
+            )
             result.extend(slot[sync:end].tobytes())
         return bytes(result)
 

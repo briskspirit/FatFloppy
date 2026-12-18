@@ -144,6 +144,12 @@ def test_board_checks_written_clocks_and_d7_location(monkeypatch, sectors):
         d7 = board.lead * 8 + 1
         with pytest.raises(AssertionError, match="D7 sync"):
             submit(times[:d7] + times[d7 + 1 :])
+        # On this test disk only D7 carries a data pulse. Add one halfway
+        # between the first two FM clocks following the captured bytes.
+        gap = d7 + 8 * 137
+        pulse = (times[gap] + times[gap + 1]) // 2
+        with pytest.raises(AssertionError, match="byte 138"):
+            submit(times[: gap + 1] + [pulse] + times[gap + 1 :])
         assert not board.writes
         submit(times)
         assert board.writes == {(0, 0): 1}
