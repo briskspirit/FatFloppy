@@ -104,6 +104,28 @@ def test_sequential_directory_boundary_preserves_frames(tmp_path, reserved):
     reopened.close_disk()
 
 
+@pytest.mark.parametrize("mini", [False, True])
+def test_exact_size_save_preserves_short_records_skips_and_slack(tmp_path, mini):
+    d = AltairDisk(mini)
+    d.frame(d.directory, 0, data=entry(b"LINKED", 15, 0) + b"\xff")
+    d.frame(15, 0, 1, b"one and slack", (15, 3), length=3)
+    d.frame(15, 1, 9, b"old file in skipped sector")
+    d.frame(15, 3, 1, b"empty record", (15, 5), length=0)
+    d.frame(15, 5, 1, b"23 slack", (19, 8), length=2)
+    d.frame(19, 8, 1, b"45 tail", length=2)
+    c = d.mount(tmp_path)
+    path = tmp_path / "source.dsk"
+    assert c.read_stored_file("/LINKED") == b"one2345"
+    assert c.save_file_to_image("/LINKED", b"one2345")
+    assert path.read_bytes() == d.raw
+    assert c.write_file("/LINKED", b"ABCDEF!")
+    d.frame(15, 0, 1, b"ABC and slack", (15, 3), length=3)
+    d.frame(15, 5, 1, b"DE slack", (19, 8), length=2)
+    d.frame(19, 8, 1, b"F! tail", length=2)
+    assert path.read_bytes() == d.raw
+    assert c.read_stored_file("/LINKED") == b"ABCDEF!"
+
+
 def test_full_mini_uses_zero_zero_only_as_first_pointer(tmp_path):
     c = AltairDisk(True).mount(tmp_path)
     path = tmp_path / "source.dsk"

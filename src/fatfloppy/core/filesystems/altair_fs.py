@@ -307,9 +307,11 @@ class AltairFilesystem(FlatFilesystem):
         if deleting:
             slots[pos] = 0
             released = existing
-        elif entry and entry.kind == "RANDOM":
-            self._replace_random(entry, data, changes)
+        elif entry and entry.size == len(data):
+            self._replace_data_spans(entry, data, changes)
             released = []
+        elif entry and entry.kind == "RANDOM":
+            raise ValueError("Altair random files require an exact-size replacement")
         else:
             # Prefer the existing chain, then high tracks (71–76 on 8" disks
             # are sequential-only). Even an empty file owns one group.
@@ -348,12 +350,10 @@ class AltairFilesystem(FlatFilesystem):
         ):
             raise OSError("Altair file verification failed")
 
-    def _replace_random(
+    def _replace_data_spans(
         self, entry: FlatFile, data: bytes, changes: dict[tuple[int, int], bytearray]
     ) -> None:
-        """Preserve both index sectors and every record's position."""
-        if len(data) != entry.size:
-            raise ValueError("Altair random files require an exact-size replacement")
+        """Keep short records, skipped sectors and random indexes in place."""
         for span in entry.spans:
             if span.role != "data":
                 continue
@@ -361,7 +361,8 @@ class AltairFilesystem(FlatFilesystem):
             logical = self._slot(physical)  # The permutation is its own inverse.
             frame = bytearray(self._frame(track, logical))
             start = span.file_offset
-            frame[7:135] = data[start : start + 128]
+            offset = 7 + span.sector_offset
+            frame[offset : offset + span.length] = data[start : start + span.length]
             changes[track, logical] = frame
 
     def _write_sequential(
