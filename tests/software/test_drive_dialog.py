@@ -368,3 +368,33 @@ def test_altair_picker_requires_correct_drive_and_explicit_recording(
     assert d.format_combo.findData(recording) == -1
     assert not d.mits_format and not d.recording_options and d.recording_hint.isHidden()
     assert not d.double_step.isChecked()
+
+
+@pytest.mark.parametrize("recording", ["mits.8", "mits.mini"])
+def test_altair_save_as_keeps_complete_dsk_frames(drive_dialog, tmp_path, recording):
+    from pathlib import Path
+
+    from fatfloppy.core.controller import DiskController
+
+    source = (
+        "lifeboat_cpm22_8inch.dsk"
+        if recording == "mits.8"
+        else "synthetic_altair_mini.dsk"
+    )
+    c = DiskController()
+    assert c.open_disk(str(Path(__file__).parents[1] / "resources/mits" / source))
+    drive_dialog.controller = SimpleNamespace(
+        driver=SimpleNamespace(mits_format=recording)
+    )
+    dialog = SaveAsDialog(None, "physical", drive_dialog, c.physical_format)
+    c.close_disk()
+    dialog.directory_input.setText(str(tmp_path))
+    assert dialog.driver_combo.count() == 1
+    assert dialog.get_selection() == (str(tmp_path / "disk.dsk"), "MITS_DSK")
+    assert "137 bytes" in dialog.capture_hint.text()
+    dialog.file_name_input.setText("ARCHIVE.DSK")
+    assert dialog.get_selection() == (str(tmp_path / "ARCHIVE.DSK"), "MITS_DSK")
+    for suffix in (".img", ".imd", ".nsi", ".txt", ""):
+        dialog.file_name_input.setText("archive" + suffix)
+        with pytest.raises(ValueError, match="dsk"):
+            dialog.get_selection()

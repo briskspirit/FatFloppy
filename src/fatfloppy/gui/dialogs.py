@@ -1076,7 +1076,14 @@ class SaveAsDialog(QDialog):
             self.current_driver_type == "PHYSICAL"
             and getattr(driver, "h17_format", None) in H17_FORMATS
         )
-        if self._h17_capture:
+        self._mits_capture = (
+            self.current_driver_type == "PHYSICAL"
+            and getattr(driver, "mits_format", None) in MITS_RECORDINGS
+        )
+        if self._mits_capture:
+            self._outputs = {"MITS_DSK": ("MITS Altair disk", [".dsk"])}
+            self._required_copy_suffix = ".dsk"
+        elif self._h17_capture:
             self._outputs = {"H17": ("Heathkit H17 disk", [".h17disk", ".h17"])}
             if getattr(driver, "h17_raw_export", False) is True:
                 self._outputs["IMG"] = ("Raw sector data", [".h8d", ".img", ".dsk"])
@@ -1178,10 +1185,18 @@ class SaveAsDialog(QDialog):
         driver_layout.addWidget(self.driver_combo)
         driver_layout.addStretch()
         layout.addLayout(driver_layout)
-        if self._h17_capture:
-            message = "H17 preserves sector headers, volume numbers and sector order."
-            if "IMG" in self._outputs:
-                message += " Raw images contain only the 256-byte sector data."
+        if self._mits_capture or self._h17_capture:
+            if self._mits_capture:
+                message = (
+                    "DSK preserves all 137 bytes per sector, including the header, "
+                    "checksum and file links."
+                )
+            else:
+                message = (
+                    "H17 preserves sector headers, volume numbers and sector order."
+                )
+                if "IMG" in self._outputs:
+                    message += " Raw images contain only the 256-byte sector data."
             self.capture_hint = QLabel(message)
             self.capture_hint.setWordWrap(True)
             layout.addWidget(self.capture_hint)
