@@ -271,9 +271,11 @@ the original machine. Double stepping is read-only.
 
 1. Open a saved, complete image. Check the detected profile. For an early
    DOS image without a BIOS parameter block, use **File > Reopen with
-   profile…** and explicitly choose `ibm_5.25_320k` for Compaq DOS 1.25
-   or `ibm_5.25_160k` for PC DOS 1.0. FatFloppy checks both FAT copies and
-   the directory and leaves the original boot program intact.
+   profile…** and explicitly choose `ibm_5.25_320k` for a 320 KiB Compaq
+   DOS disk or `ibm_5.25_160k` for a 160 KiB PC DOS disk. FatFloppy checks
+   both FAT copies and the directory and leaves the original boot program
+   intact. The sample named `msdos125_compaq_320k.img` reports COMPAQ
+   Personal Computer DOS 1.12 at boot.
 2. Replace the test disk with an expendable, writable floppy. Choose
    **File > Write Soft-Sector Floppy…**. Check the drive select, recording
    and timing. If several boards are connected, enter the exact port.
