@@ -165,7 +165,7 @@ class SimulatedBoard:
             ("bps", tf.bytes_per_sector),
             ("secs", tf.sectors_per_track),
             ("id", tf.id_start),
-            ("interleave", tf.interleave),
+            ("interleave", tf.rotational_interleave),
             ("rate", tf.rate),
             ("rpm", self.pf.rpm),
             ("iam", "yes" if tf.iam_present else "no"),
