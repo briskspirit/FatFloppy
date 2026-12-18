@@ -71,7 +71,7 @@ class SectorBrowser:
             action.setEnabled(self.go_action.isEnabled())
 
     def go_to_sector(self):
-        dialog = SectorAddressDialog(self.disk, self.map.selected_lba or 0, self.window)
+        dialog = SectorAddressDialog(self.disk, self._current_lba(), self.window)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.jump(dialog.lba.value())
         dialog.deleteLater()
@@ -127,18 +127,21 @@ class SectorBrowser:
         if self.inspector.sector is not None:
             self.inspect(self.inspector.sector.info.lba + delta)
 
+    def _current_lba(self) -> int:
+        """Prefer the cursor, then the first available track on the visible side."""
+        if self.map.selected_lba is not None:
+            return self.map.selected_lba
+        geometry = self.disk.physical_format
+        head = self.window.disk_manager.current_head
+        for cylinder in range(geometry.cylinders):
+            try:
+                return geometry.sector_lba(cylinder, head, 0)
+            except ValueError:
+                continue
+        return 0
+
     def inspect_current(self):
-        lba = self.map.selected_lba
-        if lba is None:
-            geometry = self.disk.physical_format
-            head = self.window.disk_manager.current_head
-            for cylinder in range(geometry.cylinders):
-                try:
-                    lba = geometry.sector_lba(cylinder, head, 0)
-                    break
-                except ValueError:
-                    continue
-        self.inspect(lba if lba is not None else 0)
+        self.inspect(self._current_lba())
 
     def inspect(self, lba: int):
         self.window.disk_map_dock.show()

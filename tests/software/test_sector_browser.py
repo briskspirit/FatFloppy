@@ -86,3 +86,28 @@ def test_map_zoom_keys_are_local_to_the_map(sector_window):
     view.setFocus()
     QTest.keyClick(view, Qt.Key.Key_Home)
     assert view.transform().m11() == 1 and view.selected_lba == 2
+
+
+def test_go_to_and_inspect_default_to_visible_side_then_cursor(
+    sector_window, monkeypatch
+):
+    from fatfloppy.gui.sector_address import SectorAddressDialog
+
+    w = sector_window
+    initial = []
+
+    def cancel(dialog):
+        initial.append((dialog.lba.value(), dialog.head.value()))
+        return dialog.DialogCode.Rejected
+
+    monkeypatch.setattr(SectorAddressDialog, "exec", cancel)
+    w.toggle_head()
+    w.sectors.go_action.trigger()
+    assert w.disk_map.selected_lba is None
+    w.sectors.inspect_action.trigger()
+    assert w.sectors.inspector.sector.info.lba == 9
+    w.sectors.jump(14)
+    w.sectors.go_action.trigger()
+    w.sectors.jump(0)
+    w.sectors.go_action.trigger()
+    assert initial == [(9, 1), (14, 1), (0, 0)]
