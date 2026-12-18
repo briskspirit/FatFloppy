@@ -197,6 +197,10 @@ class IMGImageDriver(DiskIODriver):
             extensions.remove(".h8d")
         return extensions
 
+    def image_bytes(self) -> bytes:
+        """Return the complete serialized image after applying sector edits."""
+        return bytes(self.image_data)
+
     def flush(self) -> None:
         """
         Writes the in-memory image data back to the file if it is dirty.
@@ -212,7 +216,7 @@ class IMGImageDriver(DiskIODriver):
 
         try:
             with self.image_update():
-                atomic_write(self.file_path, bytes(self.image_data))
+                atomic_write(self.file_path, self.image_bytes())
             self.logger.info(
                 f"Flushed {len(self.image_data)} bytes to {self.file_path}"
             )

@@ -950,7 +950,7 @@ class DiskController:
             disk = filesystem.disk
             if (
                 check.driver.driver_type != disk.driver.driver_type
-                or check.driver.image_data != disk.driver.image_data
+                or check.driver.image_bytes() != disk.driver.image_bytes()
                 or check.physical_format != disk.physical_format
                 or check.filesystem.filesystem_type != filesystem.filesystem_type
                 or not filesystem.configs_match(

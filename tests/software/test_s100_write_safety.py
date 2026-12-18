@@ -108,3 +108,31 @@ def test_save_as_is_independent_and_concurrent_edits_are_rejected(mounted):
         assert other.delete_item_recursive("/ADDED")
     finally:
         other.close_disk()
+
+
+def test_truncated_altair_transport_padding_cancels_save(tmp_path, monkeypatch):
+    source = NATIVE["ALTAIR"].read_bytes() + bytes(range(80))
+    path = tmp_path / "padded.dsk"
+    path.write_bytes(source)
+    ctrl = DiskController()
+    assert ctrl.open_disk(str(path))
+    open_disk = DiskController.open_disk
+
+    def drop_padding(check, staged):
+        temp = Path(staged)
+        assert temp.parent.name.startswith(".fatfloppy-save-")
+        data = temp.read_bytes()
+        assert data.endswith(bytes(range(80)))
+        temp.write_bytes(data[:-80])
+        assert open_disk(check, staged)
+        assert not check.write_block_reason
+        return True
+
+    try:
+        monkeypatch.setattr(DiskController, "open_disk", drop_padding)
+        with pytest.raises(OSError, match="reopen"):
+            ctrl.import_file("/", "TRAILER", b"new file")
+        assert path.read_bytes() == source
+        assert ctrl.driver.image_bytes() == source
+    finally:
+        ctrl.close_disk()

@@ -430,6 +430,10 @@ class MITSDSKDriver(DiskIODriver):
             return list(cls.driver_file_extensions)
         return []
 
+    def image_bytes(self) -> bytes:
+        """Return the complete serialized image after applying sector edits."""
+        return bytes(self.image_data) + self._native_padding
+
     def flush(self) -> None:
         """
         Writes the in-memory image data back to the file.
@@ -464,9 +468,7 @@ class MITSDSKDriver(DiskIODriver):
                 )
 
             with self.image_update():
-                atomic_write(
-                    self.file_path, bytes(self.image_data) + self._native_padding
-                )
+                atomic_write(self.file_path, self.image_bytes())
 
             self.logger.info(
                 f"Flushed {len(self.modified_sectors)} sectors to {self.file_path}"
