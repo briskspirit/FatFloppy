@@ -122,32 +122,39 @@ a.datas = [x for x in a.datas if not any([
     'Qt6/qml/' in x[0],  # Remove all QML files
 ])]
 
-# Remove unnecessary Qt frameworks
-a.binaries = [x for x in a.binaries if not any([
-    'QtQuick' in x[0],
-    'QtQml' in x[0],
-    'QtPdf' in x[0],
-    'QtDesigner' in x[0],
-    'QtMultimedia' in x[0],
-    'QtBluetooth' in x[0],
-    'QtNfc' in x[0],
-    'QtSensors' in x[0],
-    'QtWebEngine' in x[0],
-    'QtWebChannel' in x[0],
-    'QtWebSockets' in x[0],
-    'Qt3D' in x[0],
-    'QtShader' in x[0],
-    'QtSvg' in x[0],
-    'QtSql' in x[0],
-    'QtTest' in x[0],
-    'QtRemoteObjects' in x[0],
-    'QtNetworkAuth' in x[0],
-    'QtHelp' in x[0],
-    'QtOpenGL' in x[0],
-    'QtPrintSupport' in x[0],
-    'QtTextToSpeech' in x[0],
-    'QtSerialPort' in x[0],
-])]
+# PyInstaller splits each framework between binaries and data. Remove the
+# resources and symlinks too so the bundle passes strict signature checks.
+excluded_frameworks = (
+    'QtQuick',
+    'QtQml',
+    'QtPdf',
+    'QtDesigner',
+    'QtMultimedia',
+    'QtBluetooth',
+    'QtNfc',
+    'QtSensors',
+    'QtWebEngine',
+    'QtWebChannel',
+    'QtWebSockets',
+    'Qt3D',
+    'QtShader',
+    'QtSvg',
+    'QtSql',
+    'QtTest',
+    'QtRemoteObjects',
+    'QtNetworkAuth',
+    'QtHelp',
+    'QtOpenGL',
+    'QtPrintSupport',
+    'QtTextToSpeech',
+    'QtSerialPort',
+)
+
+def keep_framework(entry):
+    return not any(name in entry[0] for name in excluded_frameworks)
+
+a.binaries = list(filter(keep_framework, a.binaries))
+a.datas = list(filter(keep_framework, a.datas))
 
 pyz = PYZ(a.pure)
 
