@@ -7,7 +7,11 @@ from ...filesystem_factory import get_filesystem_class_by_type
 from ...format_detection import FormatDetector
 from ...format_profile import FormatProfile
 from ...northstar import NSI_SIZES, is_northstar, northstar_geometry
-from ...northstar_cpm import northstar_cpm_layout
+from ...northstar_cpm import (
+    NORTHSTAR_CPM_LAYOUTS,
+    erased_system_tracks_match,
+    northstar_cpm_layout,
+)
 from ...physical_format import PhysicalFormat, TrackFormat
 from ...utils.logging_config import get_logger
 
@@ -103,15 +107,17 @@ class IMGFormatDetector(FormatDetector):
 
         size = len(self.driver.image_data)
         layout = northstar_cpm_layout(self.driver.image_data)
-        if (layout and size <= layout[1]) or (
-            size in NSI_SIZES
-            and Path(getattr(self.driver, "file_path", "") or "").suffix.lower()
-            == ".nsi"
-        ):
-            # A damaged or unlabelled NSI can still be inspected safely.
-            # The filename alone never supplies a filesystem or block size.
+        suffix = Path(getattr(self.driver, "file_path", "") or "").suffix.lower()
+        if (layout and size <= layout[1]) or (size in NSI_SIZES and suffix == ".nsi"):
             pf = northstar_geometry(size if size in NSI_SIZES else layout[1])
             self.disk.set_geometry(pf)
+            if not layout and size == NSI_SIZES[1]:
+                profile = self.known_formats.get(NORTHSTAR_CPM_LAYOUTS[0x90][0])
+                if profile and erased_system_tracks_match(
+                    self.disk, profile.filesystem_config
+                ):
+                    return profile.name, profile.filesystem_config, pf
+            # A damaged or ambiguous NSI stays available for sector inspection.
             return None, None, pf
 
         # Unlabelled 40-track CP/M images need an exact track size to

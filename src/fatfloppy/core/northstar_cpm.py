@@ -38,3 +38,39 @@ def northstar_cpm_layout(image: bytes) -> Optional[tuple[str, int, int]]:
         return None
 
     return NORTHSTAR_CPM_LAYOUTS.get(marker)
+
+
+def erased_system_tracks_match(disk, config) -> bool:
+    """Prove Lifeboat's default D16 layout on an unlabelled data disk.
+
+    Some CP/M Users' Group NSI captures have two entirely erased tracks
+    instead of a FORMAT record. Reject even a valid D16 directory if another
+    block size or sector permutation can account for the same disk.
+    """
+    from .filesystems.cpm_fs import CPMFilesystem
+
+    image = disk.driver.image_data
+    reserved = 2 * 10 * 512
+    if len(image) != NSI_SIZES[1] or image[:reserved] != b"\xe5" * reserved:
+        return False
+
+    def matches(dpb):
+        fs = CPMFilesystem(disk, config=dpb)
+        return (
+            fs.get_validity_score() >= fs.validity_threshold
+            and not fs.unrecognized_slots
+            and fs.has_consistent_file_allocations()
+        )
+
+    if not matches(config):
+        return False
+    for bsh in (3, 4):
+        for skew in range(1, 10):
+            if (bsh, skew) == (config.bsh, config.skew):
+                continue
+            other = CPMFilesystem.create_config_from_params(
+                {"bsh": bsh, "skew": skew, "off": config.off}, disk.physical_format
+            )
+            if other and matches(other):
+                return False
+    return True

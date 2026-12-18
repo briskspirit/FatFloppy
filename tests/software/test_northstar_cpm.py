@@ -156,3 +156,44 @@ def test_cpm_nsi_copy_only(controller, tmp_path):
     assert controller.export_disk(str(copy), "IMG")
     assert controller.write_block_reason
     assert path.read_bytes() == copy.read_bytes() == image
+
+
+@pytest.mark.parametrize(
+    "variant", ["unique", "ambiguous", "other_skew", "no_data", "raw"]
+)
+def test_erased_system_tracks_need_unique_default_layout(controller, tmp_path, variant):
+    image, data = _image(0x90)
+    image[: 20 * 512] = b"\xe5" * (20 * 512)
+    # Only the four sectors in Lifeboat order are directory material.
+    for n in [23, 24, 28, 29]:
+        image[n * 512 : (n + 1) * 512] = b"x" * 512
+    end = 27 * 512
+    image[end - 31 : end - 20] = b"/       DOC"
+    if variant == "ambiguous":
+        # A single 128-byte record in block 2 fits either allocation size.
+        image[end - 17] = 1
+    else:
+        # Nine records require a second 1 KiB pointer.
+        image[end - 17] = 9
+        image[end - 15] = 3
+        data += b"!" * 128 + b"x" * 128
+    if variant == "no_data":
+        image[end - 32 : end] = b"\xe5" * 32
+    if variant == "other_skew":
+        image[23 * 512 : 24 * 512] = image[26 * 512 : 27 * 512]
+        image[26 * 512 : 27 * 512] = b"x" * 512
+    path = tmp_path / ("data.img" if variant == "raw" else "data.NSI")
+    path.write_bytes(image)
+    assert controller.open_disk(str(path))
+    if variant == "unique":
+        assert controller.detect_format()[0] == "cpm_5.25_northstar_ssdd_1k"
+        [doc] = controller.filesystem.list_directory("/")
+        assert doc.name == "/.DOC" and doc.path == "/U3:/.DOC"
+        assert controller.read_stored_file(doc.path) == data
+        assert controller.filesystem.suggest_host_name(doc.name) == "_.DOC"
+    elif variant == "raw":
+        assert controller.detect_format()[0] != "cpm_5.25_northstar_ssdd_1k"
+    else:
+        assert controller.filesystem is None
+    if variant != "raw":
+        assert controller.driver.read_only
