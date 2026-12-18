@@ -7,22 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- Add, edit, replace and delete files on verified Altair DOS, Disk BASIC,
-  North Star DOS and North Star CP/M images. FatFloppy reopens each staged
-  image and verifies the bytes and disk layout before committing a change.
-- Use **Replace from Computer…** in the file list to update a binary while
-  retaining its native file type. Existing Altair random files and North
-  Star BASIC programs require same-size replacements.
-- Edit North Star DOS text with automatic 256-byte or 512-byte sector
-  padding. The hex viewer and extraction retain all stored bytes.
-
-### Fixed
-
-- CP/M operations resolve complete catalog names in the selected user
-  area. An overlong or multi-dot name can no longer delete a shorter file.
-
 ## [0.3.0] - 2026-12-18
 
 ### Added
@@ -32,12 +16,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sector data.
 - Search filenames, stored file contents and disk sectors with text or hex
   patterns. Follow each part of a match across fragmented files.
-- Browse and extract native Altair DOS and Disk BASIC images from 8-inch
-  and 5.25-inch MITS disks. Preview tokenized BASIC alongside its original
-  bytes and inspect sector chains, random file indexes and shared sectors.
-- Read North Star DOS and four North Star CP/M layouts, including
-  double-sided Horizon images. File selections reveal the original
-  controller sectors. Both new S-100 families open read-only.
+- Browse, extract and edit files on verified Altair DOS and Disk BASIC
+  images from 8-inch and 5.25-inch MITS disks. Inspect sector chains and
+  random file indexes. Preview tokenized BASIC alongside its original bytes.
+- Read and write North Star DOS and four North Star CP/M layouts, including
+  double-sided Horizon images. Inspect files in controller sector order.
+  The North Star DOS text editor restores 256-byte or 512-byte sector
+  padding on save. Extraction and the hex viewer retain all stored bytes.
+- Choose **Replace from Computer…** on an Altair or North Star image to
+  update a binary while keeping its file type. Altair random files and
+  North Star DOS BASIC programs require same-size replacements.
 - Save pending editor changes to the computer when the disk image has
   changed elsewhere.
 
@@ -49,7 +37,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Show the current image, layout and write status. Reopen ambiguous CP/M
   images with an explicit profile and offer compatible Save As targets.
 - Stage image edits and directory operations before updating the source.
-  Check imports for name collisions and report partial transfers.
+  On native Altair and North Star images, reopen the staged copy and
+  verify its bytes, filesystem and layout before committing each change.
+  Keep damaged or ambiguous disks read-only.
+- Check imports for name collisions and report partial transfers.
 - Keep filenames visible on smaller screens, follow light and dark themes,
   defer hex rendering and reuse disk map geometry and sector indexes.
   Enable per-sector logging with `FATFLOPPY_LOG_LEVEL=DEBUG`.
@@ -69,6 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Correct CP/M extents, FAT12 data offsets and CP437 name comparisons.
   Block unsafe changes when FAT copies disagree, directory entries are
   hidden from deletion checks or CP/M allocations conflict.
+- Resolve complete CP/M catalog names in the selected user area. An
+  overlong or multi-dot name can no longer delete a shorter file.
 - Map CP/M and RT-11 allocations to their recorded sectors. Refresh
   highlights after edits and keep keyboard selection in sync with the
   preview and unsaved-changes prompts.
