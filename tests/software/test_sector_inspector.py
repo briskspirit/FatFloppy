@@ -100,3 +100,16 @@ def test_drive_read_requires_activation_and_runs_off_ui_thread(
     assert len(calls) == 1 and calls[0] != QApplication.instance().thread()
     w.sectors.inspect_current()
     assert len(calls) == 2
+
+
+def test_copy_hex_includes_every_byte_in_order(sector_window, monkeypatch):
+    clipboard = Mock()
+    monkeypatch.setattr(QApplication, "clipboard", lambda: clipboard)
+    w = sector_window
+    action = w.sectors.inspector.copy
+    assert not action.isEnabled()
+    w.sectors._apply_to_sector(0, action)
+    content = Path(w.controller.driver.file_path).read_bytes()[:512]
+    clipboard.setText.assert_called_once_with(content.hex(" ").upper())
+    w.sectors.clear()
+    assert not action.isEnabled()

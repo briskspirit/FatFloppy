@@ -1,6 +1,6 @@
 """Keep the map cursor independent of the file editor and file selection."""
 
-from PyQt6.QtWidgets import QDialog, QMenu
+from PyQt6.QtWidgets import QApplication, QDialog, QMenu
 
 from fatfloppy.core.sectors import SectorInfo
 
@@ -147,9 +147,23 @@ class SectorBrowser:
         else:
             display(disk.inspect_sector(lba))
 
+    def _apply_to_sector(self, lba, action):
+        self.inspect(lba)
+        if action.isEnabled():
+            action.trigger()
+
     def context_menu(self, lba, position):
         menu = QMenu(self.window)
         menu.addAction("Inspect Sector", lambda: self.inspect(lba))
+        info = self.disk.sector_info(lba)
+        menu.addAction(
+            "Copy Address",
+            lambda: QApplication.clipboard().setText(describe_address(info)),
+        )
+        menu.addAction(
+            "Copy Hex", lambda: self._apply_to_sector(lba, self.inspector.copy)
+        ).setEnabled(info.readable)
+        menu.addSeparator()
         menu.addAction(self.go_action)
         menu.exec(position)
         menu.deleteLater()

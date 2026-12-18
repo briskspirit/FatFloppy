@@ -4,6 +4,7 @@ from typing import Optional
 
 from PyQt6.QtCore import QSize, Qt
 from PyQt6.QtWidgets import (
+    QApplication,
     QDockWidget,
     QLabel,
     QPlainTextEdit,
@@ -40,6 +41,9 @@ class SectorInspector(QDockWidget):
         self.tools.setStyleSheet("QToolBar { border: none; }")
         self.previous = self.tools.addAction("Previous")
         self.next = self.tools.addAction("Next")
+        self.tools.addSeparator()
+        self.copy = self.tools.addAction("Copy Hex")
+        self.copy.triggered.connect(self.copy_hex)
         layout.addWidget(self.tools)
         self.address = QLabel()
         self.health = QLabel()
@@ -62,18 +66,24 @@ class SectorInspector(QDockWidget):
         size.setHeight(self.dump.fontMetrics().lineSpacing() * 16 + 105)
         return size
 
+    def copy_hex(self):
+        if self.sector and self.sector.data is not None:
+            QApplication.clipboard().setText(self.sector.data.hex(" ").upper())
+
     def clear(self):
         self.sector = None
         self.address.setText("Double-click a sector on the map to inspect it.")
         self.health.clear()
         self.dump.clear()
         self.dump.setPlaceholderText("")
+        self.copy.setEnabled(False)
         self.previous.setEnabled(False)
         self.next.setEnabled(False)
 
     def display(self, sector: DecodedSector, address: str, count: int):
         self.sector = sector
         info = sector.info
+        self.copy.setEnabled(sector.data is not None)
         self.previous.setEnabled(info.lba > 0)
         self.next.setEnabled(info.lba + 1 < count)
         self.address.setText(address)
