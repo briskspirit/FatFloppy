@@ -487,10 +487,19 @@ class DiskManager(QObject):
 
         controller = self.parent.controller
 
-        def export(progress_callback=None):
+        physical = controller.driver.driver_category == "physical"
+
+        def export(progress_callback=None, is_cancelled=None):
             if progress_callback:
                 progress_callback(0, 0, "Copying and verifying disk contents…")
-            if not controller.export_disk(target_path, target_driver_type):
+            options = (
+                {"progress_callback": progress_callback, "is_cancelled": is_cancelled}
+                if physical
+                else {}
+            )
+            if not controller.export_disk(target_path, target_driver_type, **options):
+                if is_cancelled and is_cancelled():
+                    return None
                 raise OSError("The disk could not be saved.")
             return target_path
 
@@ -510,7 +519,8 @@ class DiskManager(QObject):
             f"Saving {Path(target_path).name}",
             on_success=finish,
             on_error=failed,
-            cancelable=False,
+            cancelable=physical,
+            keep_completed_result=physical,
         )
 
     def toggle_head(self) -> None:

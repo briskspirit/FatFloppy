@@ -121,3 +121,53 @@ def test_dirty_physical_close_requires_an_explicit_choice(
     assert board.closed and not c.driver and not answers
     assert main not in writes
     assert board.writes == ({} if discard else {(12, 1): 1})
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_save_as_reports_tracks_and_cancels_before_publication(
+    sector_window, tmp_path, monkeypatch, cancel
+):
+    from PyQt6.QtWidgets import QApplication
+
+    from fatfloppy.gui.dialogs import SaveAsDialog
+    from fatfloppy.gui.progress_dialog import ProgressDialog
+
+    w = sector_window
+    board = mount_drive(w, tmp_path, monkeypatch)
+    target = tmp_path / "copy.img"
+    if cancel:
+        target.write_bytes(b"previous copy")
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    monkeypatch.setattr(SaveAsDialog, "exec", lambda _: 1)
+    monkeypatch.setattr(SaveAsDialog, "get_selection", lambda _: (str(target), "IMG"))
+    progress = []
+    original = ProgressDialog.update_progress
+    errors = []
+    w.disk_manager.error_occurred.disconnect()
+    w.disk_manager.error_occurred.connect(lambda _, error: errors.append(error))
+
+    def record(dialog, done, total, message):
+        original(dialog, done, total, message)
+        if total == 80:
+            progress.append(done)
+            if cancel and done == 6:
+                assert QApplication.activeModalWidget() is dialog
+                dialog.cancel_button.click()
+
+    monkeypatch.setattr(ProgressDialog, "update_progress", record)
+    w.save_as_disk_image()
+    assert not errors
+    if cancel:
+        assert not board.closed and not board.writes
+        assert target.read_bytes() == b"previous copy"
+        assert w.controller.driver.driver_category == "physical"
+        assert 6 in progress and len(progress) < 80
+        assert not list(tmp_path.glob(".fatfloppy-*"))
+    else:
+        assert board.closed and not board.writes
+        assert target.read_bytes() == (tmp_path / "work.img").read_bytes()
+        assert progress == list(range(80))
+        assert w.controller.driver.file_path == str(target)
+    assert w.controller.read_file("/FIRST.TXT") == b"Text on the disk.\n"

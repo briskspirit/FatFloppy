@@ -1423,6 +1423,7 @@ class FileBrowserApp(QMainWindow):
         cancelable: bool = False,
         *args,
         progress_delay_ms: int = 0,
+        keep_completed_result: bool = False,
         **kwargs,
     ) -> None:
         """
@@ -1435,6 +1436,8 @@ class FileBrowserApp(QMainWindow):
             on_error: Callback for errors.
             cancelable: Whether operation can be cancelled.
             progress_delay_ms: Brief grace period for fast image reads.
+            keep_completed_result: Deliver an already-published result if Cancel
+                arrived after the operation's last cancellation point.
             *args, **kwargs: Arguments for the operation.
         """
         from .progress_dialog import ProgressDialog
@@ -1467,7 +1470,9 @@ class FileBrowserApp(QMainWindow):
         finally:
             self._disk_worker_active = False
         progress.deleteLater()
-        if progress.was_cancelled():
+        if progress.was_cancelled() and not (
+            keep_completed_result and worker.result is not None
+        ):
             return
         if worker.error is not None:
             if on_error:

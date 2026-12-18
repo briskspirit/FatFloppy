@@ -352,6 +352,9 @@ class DiskController:
         target_path: str,
         target_disk_type: str,
         volume_label: Optional[str] = None,  # noqa: ARG002
+        *,
+        progress_callback: Optional[Callable[[int, int, str], None]] = None,
+        is_cancelled: Optional[Callable[[], bool]] = None,
     ) -> bool:
         """
         Exports the currently open disk to a different format, preserving physical layout.
@@ -363,6 +366,8 @@ class DiskController:
             target_path: Path where the exported image should be created.
             target_disk_type: Type of target format (IMG, IMD, H17, etc.).
             volume_label: Optional volume label (currently unused).
+            progress_callback: Report completed tracks during sector conversion.
+            is_cancelled: Stop before the next track or final publication.
 
         Returns:
             True if export succeeded and target was opened, False otherwise.
@@ -423,8 +428,12 @@ class DiskController:
                 target_disk = Disk(target_driver)
                 target_disk.set_geometry(source_geometry)
                 digest = self._copy_sectors_preserving_layout(
-                    target_disk, source_geometry
+                    target_disk, source_geometry, progress_callback, is_cancelled
                 )
+                if digest is None or (is_cancelled and is_cancelled()):
+                    return False
+                if progress_callback:
+                    progress_callback(0, 0, "Verifying the new image…")
                 target_driver.flush()
                 if (
                     target_disk_type.upper() == "IMG"
@@ -437,6 +446,8 @@ class DiskController:
                 if source_filesystem_config:
                     format_info["filesystem_config"] = source_filesystem_config
                 verify_conversion(self, staged, target_disk_type, format_info, digest)
+                if is_cancelled and is_cancelled():
+                    return False
                 return self._publish_staged_image(
                     staged, target, target_disk_type, format_info
                 )
@@ -1228,8 +1239,12 @@ class DiskController:
             raise ValueError("Incomplete raw sector mapping")
 
     def _copy_sectors_preserving_layout(
-        self, target_disk: Disk, geometry: PhysicalFormat
-    ) -> bytes:
+        self,
+        target_disk: Disk,
+        geometry: PhysicalFormat,
+        progress_callback: Optional[Callable[[int, int, str], None]] = None,
+        is_cancelled: Optional[Callable[[], bool]] = None,
+    ) -> Optional[bytes]:
         """
         Copies all sectors to preserve disk layout.
 
@@ -1256,6 +1271,14 @@ class DiskController:
 
         for cylinder in range(cylinders):
             for head in range(heads):
+                if is_cancelled and is_cancelled():
+                    return None
+                if progress_callback:
+                    track = cylinder * heads + head
+                    count = cylinders * heads
+                    progress_callback(
+                        track, count, f"Copying track {track + 1} of {count}"
+                    )
                 try:
                     track_format = geometry.get_track_format(cylinder, head)
                 except ValueError:
