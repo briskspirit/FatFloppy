@@ -427,8 +427,10 @@ class DiskController:
                 target_driver.initialize_new_image(source_geometry, profile)
                 target_disk = Disk(target_driver)
                 target_disk.set_geometry(source_geometry)
-                digest = self._copy_sectors_preserving_layout(
-                    target_disk, source_geometry, progress_callback, is_cancelled
+                digest = self.driver.run_track_batch(
+                    lambda: self._copy_sectors_preserving_layout(
+                        target_disk, source_geometry, progress_callback, is_cancelled
+                    )
                 )
                 if digest is None or (is_cancelled and is_cancelled()):
                     return False

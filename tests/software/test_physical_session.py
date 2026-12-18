@@ -167,8 +167,11 @@ def test_save_as_reports_tracks_and_cancels_before_publication(
                 clicked.set()
 
     monkeypatch.setattr(ProgressDialog, "update_progress", record)
+    before = board.motor_starts
     w.save_as_disk_image()
     assert not errors
+    assert board.motor_starts - before == 1
+    assert not board.motor and not board.selected
     if cancel:
         assert not board.closed and not board.writes
         assert target.read_bytes() == b"previous copy"

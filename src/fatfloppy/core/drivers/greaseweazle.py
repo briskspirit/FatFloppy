@@ -330,6 +330,7 @@ class GreaseweazleDriver(DiskIODriver):
         self.physical_format: Optional[PhysicalFormat] = None
         self._read_only = False
         self._formatting = False
+        self._motor_active = False
         self.write_block_reason: Optional[str] = None
         self.last_write_error: Optional[str] = None
         self._flush_progress: Optional[tuple[int, int]] = None
@@ -433,6 +434,25 @@ class GreaseweazleDriver(DiskIODriver):
         finally:
             self._formatting = False
 
+    def run_track_batch(self, operation):
+        """Keep the motor on across consecutive seeks, never across UI prompts."""
+        if self._motor_active:
+            return operation()
+        self.initialize()
+        result = []
+
+        def selected():
+            self._motor_active = True
+            try:
+                result.append(operation())
+            finally:
+                self._motor_active = False
+
+        util.with_drive_selected(selected, self.usb, self.drive_obj, motor=True)
+        if not result:
+            raise OSError("Drive operation did not complete")
+        return result[0]
+
     def flush(self) -> None:
         """
         Writes all buffered (dirty) sectors to the physical disk.
@@ -476,6 +496,9 @@ class GreaseweazleDriver(DiskIODriver):
         if self.measured_rpm != self.physical_format.rpm:
             raise OSError("Drive speed does not confirm the selected physical layout")
 
+        self.run_track_batch(self._write_verified_tracks)
+
+    def _write_verified_tracks(self) -> None:
         # Validate every affected track before changing any part of the medium.
         prepared = {}
         tracks = set(self.dirty_tracks)
@@ -602,9 +625,7 @@ class GreaseweazleDriver(DiskIODriver):
             )
             written = True
 
-        util.with_drive_selected(
-            write_track_wrapper, self.usb, self.drive_obj, motor=True
-        )
+        self.run_track_batch(write_track_wrapper)
         if not written:
             raise OSError("Track write did not complete")
 
@@ -1185,7 +1206,7 @@ class GreaseweazleDriver(DiskIODriver):
             next(track_iter)
             _, result = read.read_with_retry(self.usb, args, track_iter)
 
-        util.with_drive_selected(read_track_wrapper, self.usb, self.drive_obj)
+        self.run_track_batch(read_track_wrapper)
         return result
 
     def scan_track(self, cylinder: int, head: int):

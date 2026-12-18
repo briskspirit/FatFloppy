@@ -43,6 +43,7 @@ class SimulatedBoard:
         self.tracks = {}
         self.cylinder = self.head = 0
         self.motor = self.selected = False
+        self.motor_starts = 0
         self.closed = True
         self._reply = bytearray()
         self._writing = False
@@ -111,6 +112,8 @@ class SimulatedBoard:
         elif command == usb.Cmd.Motor:
             assert self.selected and data[2] == self.drive.unit_id
             self.motor = bool(data[3])
+            if self.motor:
+                self.motor_starts += 1
         elif command == usb.Cmd.Deselect:
             assert not self.motor
             self.selected = False

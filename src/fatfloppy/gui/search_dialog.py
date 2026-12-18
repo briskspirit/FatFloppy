@@ -220,6 +220,11 @@ class SearchDialog(QDialog):
         )
 
         def scan(progress_callback, is_cancelled):
+            return disk.driver.run_track_batch(
+                lambda: read_matches(progress_callback, is_cancelled)
+            )
+
+        def read_matches(progress_callback, is_cancelled):
             if mode == DISK:
                 return search_disk(
                     disk,

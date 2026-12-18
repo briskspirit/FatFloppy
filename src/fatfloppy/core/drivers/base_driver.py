@@ -42,6 +42,10 @@ class DiskIODriver(ABC):
         self.logger = get_logger(self.__class__.__name__)
         self.physical_format: Optional[PhysicalFormat] = None
 
+    def run_track_batch(self, operation):
+        """Run consecutive track operations together. Images need no setup."""
+        return operation()
+
     # Only controller-mounted images participate. Newly created standalone
     # drivers have no previous host file to compare.
     _mounted_version = None

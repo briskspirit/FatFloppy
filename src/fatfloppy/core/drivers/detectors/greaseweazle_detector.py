@@ -53,7 +53,7 @@ class GreaseweazleFormatDetector(FormatDetector):
         self.driver.write_block_reason = "No complete physical layout was detected"
         try:
             with self.driver.probing():
-                return self._detect(default)
+                return self.driver.run_track_batch(lambda: self._detect(default))
         except (OSError, ValueError, AttributeError, TypeError) as error:
             self.logger.warning("Physical detection failed: %s", error)
             self.disk.set_geometry(default)
