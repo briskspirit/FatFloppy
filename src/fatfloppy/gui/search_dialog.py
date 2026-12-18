@@ -24,6 +24,7 @@ from fatfloppy.core.search_pattern import compile_pattern
 from .file_locations import browser_entries
 
 NAMES, CONTENTS, DISK = "File names", "File contents", "Disk bytes"
+IMAGE_SEARCH_DELAY_MS = 150
 
 
 def _count(value: int, unit: str) -> str:
@@ -206,6 +207,7 @@ class SearchDialog(QDialog):
                 locations.index = mapping
             self._populate(report)
 
+        physical = window.controller.driver.driver_category == "physical"
         self.status.setText("Search canceled.")
         self.setEnabled(False)
         try:
@@ -215,6 +217,7 @@ class SearchDialog(QDialog):
                 on_success=finish,
                 on_error=lambda exc: self.status.setText(str(exc)),
                 cancelable=True,
+                progress_delay_ms=0 if physical else IMAGE_SEARCH_DELAY_MS,
             )
         finally:
             self.setEnabled(True)

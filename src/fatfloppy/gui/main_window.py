@@ -1350,6 +1350,7 @@ class FileBrowserApp(QMainWindow):
         on_error: Optional[Callable] = None,
         cancelable: bool = False,
         *args,
+        progress_delay_ms: int = 0,
         **kwargs,
     ) -> None:
         """
@@ -1361,6 +1362,7 @@ class FileBrowserApp(QMainWindow):
             on_success: Callback for successful completion.
             on_error: Callback for errors.
             cancelable: Whether operation can be cancelled.
+            progress_delay_ms: Brief grace period for fast image reads.
             *args, **kwargs: Arguments for the operation.
         """
         from .progress_dialog import ProgressDialog
@@ -1376,14 +1378,17 @@ class FileBrowserApp(QMainWindow):
         worker = DiskOperationWorker(operation, *args, **kwargs)
         worker.progress.connect(progress.update_progress)
 
-        # Wait in Qt's event loop until run() has returned. Dispatch callbacks
-        # once, on the GUI thread, after closing the progress window.
+        # Connect before start so completion cannot race the modal event loop.
         worker.finished.connect(progress.accept)
         if cancelable:
             progress.cancellation_requested.connect(worker.cancel)
         worker.start()
-        progress.exec()
-        worker.wait()
+        # A native sheet can take much longer than the scan itself. Wait only
+        # until completion or the short timeout, without admitting input that
+        # could replace the medium before the dialog becomes modal.
+        if not progress_delay_ms or not worker.wait(progress_delay_ms):
+            progress.exec()
+            worker.wait()
         progress.deleteLater()
         if progress.was_cancelled():
             return
