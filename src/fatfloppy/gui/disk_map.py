@@ -25,6 +25,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from fatfloppy.core.sectors import SectorInfo
+
 from .managers.file_manager import _source_display_name
 
 logger = logging.getLogger(__name__)
@@ -180,7 +182,7 @@ class DiskMapView:
             bottom = self._draw_stats(
                 current_head, free_space, total_space, label_font, text_color
             )
-            self._draw_sectors(geometry, current_head, layout_info, top, bottom)
+            self._draw_sectors(controller, current_head, layout_info, top, bottom)
             self._scene_key = scene_key
 
         name = (
@@ -264,6 +266,7 @@ class DiskMapView:
         head: int,
         logical_index: int,
         physical_sector_id: int,
+        info: Optional[SectorInfo],
         layout_info: dict[str, Any],
     ) -> tuple[Optional[int], QBrush, str]:
         """Resolve the base appearance once, independently of the selection."""
@@ -296,6 +299,11 @@ class DiskMapView:
             f" (physical sector ID)\nLogical index on track: {logical_index}"
             f"\nType: {description}"
         )
+        if info is not None:
+            tooltip += f"\n{info.size:,} bytes · {info.status}"
+            if info.detail:
+                tooltip += f"\n{info.detail}"
+            damaged |= not info.readable or "damaged" in info.flags
         if unit is not None:
             tooltip += f"\nUnit: {unit}"
         brush = self._damage_brush(color) if damaged else QBrush(QColor(color))
@@ -382,7 +390,7 @@ class DiskMapView:
 
     def _draw_sectors(
         self,
-        geometry: Any,
+        controller: Any,
         current_head: int,
         layout_info: dict[str, Any],
         top: float,
@@ -392,7 +400,7 @@ class DiskMapView:
         Draws the cylinders and sectors of the disk in logical order.
 
         Args:
-            geometry: The physical format object.
+            controller: The current disk controller.
             current_head: The current head being visualized.
             layout_info: Dictionary containing layout information.
             top, bottom: Space between the legend and the footer.
@@ -401,20 +409,8 @@ class DiskMapView:
         x0, y0 = view_width / 2, top + view_height / 2
         r_min = min(view_width, view_height) * DISK_RADIUS_INNER_MULTIPLIER
         r_max = min(view_width, view_height) * DISK_RADIUS_OUTER_MULTIPLIER
+        geometry = controller.physical_format
         num_cylinders = max(1, geometry.cylinders)
-
-        # LBA order advances through every head of a cylinder before the
-        # next cylinder, even when only one head is displayed.
-        track_lbas = {}
-        next_lba = 0
-        for c in range(num_cylinders):
-            for h in range(geometry.heads):
-                try:
-                    sectors = geometry.get_sectors_per_track(c, h)
-                except ValueError:
-                    continue
-                track_lbas[c, h] = next_lba
-                next_lba += sectors
 
         for c in range(num_cylinders):
             try:
@@ -424,7 +420,7 @@ class DiskMapView:
             if sectors_per_track <= 0:
                 continue
 
-            current_lba = track_lbas[c, current_head]
+            current_lba = geometry.sector_lba(c, current_head, 0)
             angle_per_sector_deg = 360.0 / sectors_per_track
             r_outer = r_max - (r_max - r_min) * c / num_cylinders
             r_inner = r_max - (r_max - r_min) * (c + 1) / num_cylinders
@@ -441,7 +437,7 @@ class DiskMapView:
                     r_outer,
                     x0,
                     y0,
-                    geometry,
+                    controller,
                     layout_info,
                 )
                 current_lba += 1
@@ -488,7 +484,7 @@ class DiskMapView:
         r_outer: float,
         x0: float,
         y0: float,
-        geometry: Any,
+        controller: Any,
         layout_info: dict[str, Any],
     ) -> None:
         """
@@ -503,15 +499,22 @@ class DiskMapView:
             angle_per_sector_deg: Angle per sector in degrees
             r_inner, r_outer: Inner and outer radii
             x0, y0: Center coordinates
-            geometry: Physical format object
+            controller: The current disk controller
             layout_info: Layout information dictionary
         """
         try:
-            track_format = geometry.get_track_format(c, h)
-            physical_sector_id = track_format.logical_to_physical_sector(logical_index)
+            describe = getattr(controller.disk, "sector_info", None)
+            info = describe(lba) if describe else None
+            if info is None:
+                track_format = controller.physical_format.get_track_format(c, h)
+                physical_sector_id = track_format.logical_to_physical_sector(
+                    logical_index
+                )
+            else:
+                physical_sector_id = info.sector_id
 
             unit, brush, tooltip = self._sector_appearance(
-                lba, c, h, logical_index, physical_sector_id, layout_info
+                lba, c, h, logical_index, physical_sector_id, info, layout_info
             )
 
             theta_start = math.radians(logical_index * angle_per_sector_deg)
