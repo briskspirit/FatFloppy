@@ -92,14 +92,49 @@ def _valid_cpm_boot_frame(frame: bytes, track: int) -> bool:
     )
 
 
+def _has_native_file_link(data: bytes, spt: int) -> bool:
+    """Corroborate data-only framing when the leading tracks are lost.
+
+    CP/M also has checksummed data frames. Require a native directory
+    entry pointing to an independently verified frame with the same owner.
+    Full catalog and chain validation remain the filesystem's responsibility.
+    """
+    directory = 34 if spt == MITS_MINI_SECTORS_PER_TRACK else 70
+
+    def frame_at(track: int, logical: int) -> bytes:
+        slot = (logical * 17) % spt
+        start = (track * spt + slot) * MITS_PHYSICAL_SECTOR_SIZE
+        return data[start : start + MITS_PHYSICAL_SECTOR_SIZE]
+
+    for logical in range(spt):
+        frame = frame_at(directory, logical)
+        if not valid_native_data_frame(frame, directory, logical) or frame[2]:
+            return False
+        for slot in range(8):
+            pos = 7 + slot * 16
+            if frame[pos] == 0xFF:
+                return False
+            if not frame[pos] or frame[pos + 10] not in (2, 4):
+                continue
+            track, sector = frame[pos + 8 : pos + 10]
+            if track == directory or sector >= spt or sector % 8:
+                continue
+            target = frame_at(track, sector)
+            if valid_native_data_frame(target, track, sector) and target[2] == (
+                logical * 8 + slot + 1
+            ):
+                return True
+    return False
+
+
 def _native_system_tracks(data: bytes, spt: int) -> Optional[int]:
     """Identify native framing separately from the writable CP/M variants."""
     mini = spt == MITS_MINI_SECTORS_PER_TRACK
     reserved = MITS_MINI_NATIVE_SYSTEM_TRACKS if mini else MITS_SYSTEM_TRACK_COUNT
     boot_candidate = data_candidate = first_data = False
-    # A missing first track need not hide an intact directory and files.
-    # Evidence from track 1 alone must be corroborated outside the boot area.
-    for track in (0, 1):
+    # Missing leading tracks need not hide an intact directory and files.
+    # Later boot frames must be corroborated outside the boot area.
+    for track in range(reserved):
         boot = addressed_boot = records = cpm_boot = 0
         for slot in range(spt):
             start = (track * spt + slot) * MITS_PHYSICAL_SECTOR_SIZE
@@ -114,7 +149,8 @@ def _native_system_tracks(data: bytes, spt: int) -> Optional[int]:
                 boot += 1
                 addressed_boot += frame[0] == track | MITS_TRACK_FLAG_MASK
             # The multiplier also works for the unskewed mini (17 mod 16 == 1).
-            records += valid_native_data_frame(frame, track, (slot * 17) % spt)
+            if track < 2:
+                records += valid_native_data_frame(frame, track, (slot * 17) % spt)
 
         # CP/M also has correctly addressed data frames on track 12. Check
         # both system tracks before trusting leftover data on its first one.
@@ -124,17 +160,14 @@ def _native_system_tracks(data: bytes, spt: int) -> Optional[int]:
             if addressed_boot >= MITS_VALIDATION_MIN_COUNT:
                 return reserved
             first_data = records >= MITS_VALIDATION_MIN_COUNT
+        elif track == 1 and first_data:
+            return 0 if mini else reserved
         boot_candidate |= boot >= MITS_VALIDATION_MIN_COUNT
         data_candidate |= records >= (1 if track == 0 else MITS_VALIDATION_MIN_COUNT)
-
-    if first_data:
-        return 0 if mini else reserved
 
     # Some distributed boot images retain track IDs from a different
     # location. Require corroborating checksums and sector IDs outside
     # the system area before accepting these or a sparse data-only disk.
-    if not (boot_candidate or data_candidate):
-        return None
     start = MITS_MINI_NATIVE_SYSTEM_TRACKS * spt * MITS_PHYSICAL_SECTOR_SIZE
     matches = 0
     for slot in range(spt):
@@ -144,7 +177,9 @@ def _native_system_tracks(data: bytes, spt: int) -> Optional[int]:
         ):
             matches += 1
         start += MITS_PHYSICAL_SECTOR_SIZE
-    if matches >= MITS_VALIDATION_MIN_COUNT:
+    if matches >= MITS_VALIDATION_MIN_COUNT and (
+        boot_candidate or data_candidate or _has_native_file_link(data, spt)
+    ):
         return 0 if mini and not boot_candidate else reserved
     return None
 
@@ -630,22 +665,12 @@ class MITSDSKDriver(DiskIODriver):
             geom = self._geometry_for_size(size)
             if geom is None:
                 return False, f"Unsupported MITS DSK image size: {size} bytes"
-            _tracks, spt, _system_tracks = geom
+            tracks, spt, _system_tracks = geom
 
-            # Read only the prefix the checksum sample needs - not the whole file -
-            # since auto-detection calls this on every candidate file.
-            if spt == MITS_SECTORS_PER_TRACK:
-                need = (
-                    max(MITS_VALIDATION_TRACKS) * spt + max(MITS_VALIDATION_SECTORS) + 1
-                ) * MITS_PHYSICAL_SECTOR_SIZE
-            else:
-                need = (
-                    (MITS_MINI_NATIVE_SYSTEM_TRACKS + 1)
-                    * spt
-                    * MITS_PHYSICAL_SECTOR_SIZE
-                )
+            # Only the two supported frame counts get this far. Recovery
+            # probes may need the directory and linked frames near the end.
             with Path(source).open("rb") as f:
-                data = f.read(min(size, need))
+                data = f.read(tracks * spt * MITS_PHYSICAL_SECTOR_SIZE)
 
             if _native_system_tracks(data, spt) is not None:
                 return True, None

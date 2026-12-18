@@ -123,6 +123,64 @@ def test_missing_first_track_uses_independent_frame_evidence(tmp_path, spt, rese
     assert driver.read_sector(1, 0, 0) == bytes(range(128))
 
 
+@pytest.mark.parametrize("spt,reserved", [(32, 6), (16, 12)])
+def test_later_boot_tracks_protect_native_images_with_two_lost_tracks(
+    tmp_path, spt, reserved
+):
+    path = tmp_path / "lost-boot.dsk"
+    frames = {(2, slot): boot(2) for slot in range(spt)}
+    assert not open_image(path, spt, b"", frames).native_framing
+    # Empty, checksummed sectors on tracks 6, 20 and 40 of an 8" disk
+    # also satisfy the usual CP/M sample. Native boot evidence must win.
+    for track in [6, 12, 20, 40] if spt == 32 else [12]:
+        for slot in range(spt):
+            frames[track, slot] = (
+                bytes([128 + track, (slot * 17) % spt]) + bytes(133) + b"\xff\0"
+            )
+    driver = open_image(path, spt, b"", frames)
+    assert driver.validate_for_opening(str(path))[0]
+    assert driver.native_framing and driver.system_tracks == reserved
+    with pytest.raises(PermissionError):
+        driver.write_sector(12, 0, 0, bytes(128))
+
+
+@pytest.mark.parametrize("spt,directory", [(32, 70), (16, 34)])
+def test_data_only_recovery_requires_a_matching_directory_link(
+    tmp_path, spt, directory
+):
+    path = tmp_path / "lost-data.dsk"
+    # The first directory entry points to track 25, sector 8.
+    entry = b"PROGRAM " + bytes([25, 8, 2]) + bytes(5) + b"\xff"
+    header = bytearray(137)
+    header[0] = 128 + directory
+    header[7 : 7 + len(entry)] = entry
+    header[4] = sum(entry) & 255
+    header[135] = 255
+    frames = {(12, s): record(12, (s * 17) % spt) for s in range(spt)}
+    frames[directory, 0] = header
+    target = bytearray(record(25, 8))
+    frames[25, 8] = target
+    assert not open_image(path, spt, b"", frames).native_framing
+    target[2] = 1
+    target[4] = 0
+    target[4] = sum(target[2:135]) & 255
+    driver = open_image(path, spt, b"", frames)
+    assert driver.validate_for_opening(str(path))[0]
+    assert driver.native_framing and driver.system_tracks == (6 if spt == 32 else 0)
+    assert driver.read_only
+
+
+@pytest.mark.parametrize(
+    "name,spt", [("cpm22at11_mini_5inch", 16), ("lifeboat_cpm22_8inch", 32)]
+)
+def test_missing_boot_tracks_do_not_turn_cpm_into_native(tmp_path, name, spt):
+    raw = (Path(__file__).parents[1] / "resources/mits" / f"{name}.dsk").read_bytes()
+    path = tmp_path / "damaged-cpm.dsk"
+    lost = 2 * spt * 137
+    path.write_bytes(bytes(lost) + raw[lost:])
+    assert not MITSDSKDriver(str(path)).native_framing
+
+
 def test_repeated_header_does_not_identify_a_disk(tmp_path):
     path = tmp_path / "fake.dsk"
     driver = open_image(path, 16, record(0, 0) * 16)
