@@ -104,7 +104,7 @@ class DiskMapView:
         self.view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._unit_items: dict[int, list[tuple[QGraphicsPolygonItem, QBrush, str]]] = {}
         self._selected_units: set[int] = set()
-        self._hatches: dict[tuple[str, bool], QBrush] = {}
+        self._damage_brushes: dict[str, QBrush] = {}
         self._selection_legend = ()
         self._scene_key = None
 
@@ -190,22 +190,20 @@ class DiskMapView:
         )
         self._highlight_units(set(selected_file_units or ()), name)
 
-    def _hatched_brush(self, color: str, *, damaged: bool = False) -> QBrush:
-        """Use a single diagonal for selection and a crosshatch for damage."""
-        key = (color, damaged)
-        if key not in self._hatches:
+    def _damage_brush(self, color: str) -> QBrush:
+        """Keep damage visible even when the sector is selected."""
+        if color not in self._damage_brushes:
             tile = QPixmap(6, 6)
             tile.fill(QColor(color))
             painter = QPainter(tile)
             painter.setPen(QColor("black"))
             painter.drawLine(0, 5, 5, 0)
-            if damaged:
-                painter.drawLine(0, 0, 5, 5)
+            painter.drawLine(0, 0, 5, 5)
             painter.end()
             brush = QBrush(QColor(color))
             brush.setTexture(tile)
-            self._hatches[key] = brush
-        return self._hatches[key]
+            self._damage_brushes[color] = brush
+        return self._damage_brushes[color]
 
     def _highlight_units(self, units: set[int], name: Optional[str]) -> None:
         """Update the old and new file's polygons without rebuilding the disk."""
@@ -214,14 +212,12 @@ class DiskMapView:
                 polygon.setBrush(brush)
                 polygon.setToolTip(tooltip)
 
-        highlight = self._hatched_brush(SELECTED_FILE_COLOR)
+        highlight = QBrush(QColor(SELECTED_FILE_COLOR))
         for unit in units:
             for polygon, brush, tooltip in self._unit_items.get(unit, ()):
                 damaged = brush.style() == Qt.BrushStyle.TexturePattern
                 polygon.setBrush(
-                    self._hatched_brush(SELECTED_FILE_COLOR, damaged=True)
-                    if damaged
-                    else highlight
+                    self._damage_brush(SELECTED_FILE_COLOR) if damaged else highlight
                 )
                 polygon.setToolTip(
                     f"{tooltip}\n★ Selected File: {name}" if name else tooltip
@@ -302,11 +298,7 @@ class DiskMapView:
         )
         if unit is not None:
             tooltip += f"\nUnit: {unit}"
-        brush = (
-            self._hatched_brush(color, damaged=True)
-            if damaged
-            else QBrush(QColor(color))
-        )
+        brush = self._damage_brush(color) if damaged else QBrush(QColor(color))
         return unit, brush, tooltip
 
     def _draw_legend(
@@ -345,10 +337,10 @@ class DiskMapView:
                 QPen(Qt.GlobalColor.black, 0.5),
             )
             if i == len(legend_items) - 1:
-                rect_item.setBrush(self._hatched_brush(SELECTED_FILE_COLOR))
+                rect_item.setBrush(QBrush(QColor(SELECTED_FILE_COLOR)))
                 self._selection_legend = (rect_item, text_item)
             elif color_hex == damage_color:
-                rect_item.setBrush(self._hatched_brush(color_hex, damaged=True))
+                rect_item.setBrush(self._damage_brush(color_hex))
             else:
                 rect_item.setBrush(QBrush(QColor(color_hex)))
             x += width + LEGEND_COLUMN_GAP

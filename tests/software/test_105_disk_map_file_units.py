@@ -355,7 +355,7 @@ def test_selection_reuses_polygons_and_matches_complete_redraw(window, tmp_path)
     assert not _selected_lbas(window)
 
 
-def test_damage_and_selection_hatches_survive_highlight_changes(app):
+def test_solid_green_selection_preserves_damage_crosshatch(app):
     del app
     layout = layout_base()
     layout["type_color_map"]["damaged"] = "#CC4444"
@@ -387,14 +387,18 @@ def test_damage_and_selection_hatches_survive_highlight_changes(app):
             if image.pixelColor(x, y).name() == "#000000"
         }
 
-    selected, damaged = hatch(0), hatch(1)
-    assert selected and selected < damaged
+    for item in (items[0], view._selection_legend[0]):
+        assert item.brush().style() == QtCore.Qt.BrushStyle.SolidPattern
+        assert item.brush().color().name() == "#00ff00"
+    damaged = hatch(1)
+    assert (0, 0) in damaged and (0, 5) in damaged
     assert not hatch(2)
     assert "Type: Damaged" in items[1].toolTip()
 
     view._highlight_units({1}, "OTHER")
     assert not hatch(0)
     assert hatch(1) == damaged
+    assert items[1].brush().color().name() == "#00ff00"
     assert "Selected File: OTHER" in items[1].toolTip()
     assert "Type: Damaged" in items[1].toolTip()
 
