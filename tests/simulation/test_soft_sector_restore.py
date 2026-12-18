@@ -1,5 +1,6 @@
 """Restore complete IBM images to blank simulated media and inspect the flux."""
 
+import os
 from hashlib import shake_256
 
 import pytest
@@ -107,12 +108,16 @@ def _write_sample(target, recording, positions):
 def test_restore_profile(monkeypatch, tmp_path, profile):
     recording, image = _source_image(profile, tmp_path)
     pf = profile.physical_format
-    board = SimulatedBoard(monkeypatch, pf, None, drive="2")
+    exhaustive = os.environ.get("FATFLOPPY_FULL_RESTORE") == "1"
+    # Exercise retiming on both sides of nominal speed in the longer sweep.
+    rpm = pf.rpm + (3 if pf.heads == 1 else -3) if exhaustive else pf.rpm
+    board = SimulatedBoard(monkeypatch, pf, None, drive="2", rpm=rpm)
     target = GreaseweazleDriver("simulated", drive="2", drive_size=recording.drive_size)
     target.read_only = False
-    if profile.name == "cpm_8_ssdd_imsai_mixed":
-        # A full revolution of 26 FM boot sectors followed by 76 MFM tracks.
-        positions = {(c, 0) for c in range(77)}
+    mixed = profile.name == "cpm_8_ssdd_imsai_mixed"
+    if exhaustive or mixed:
+        # Always include the transition from FM boot sectors to MFM data.
+        positions = {(c, h) for c in range(pf.cylinders) for h in range(pf.heads)}
         target.write_soft_sector_disk(recording, confirm_overwrite=True)
     else:
         # Sample both ends of each recording region to bound CI time.
@@ -137,12 +142,16 @@ def test_restore_profile(monkeypatch, tmp_path, profile):
             offset += size
     assert offset == len(image)
 
-    if profile.name == "cpm_8_ssdd_imsai_mixed":
+    if exhaustive or mixed:
         fresh = DiskController()
-        assert fresh.open_disk(None, "physical", "2", "8")
+        info = None if mixed else {"format_name": profile.name}
+        assert fresh.open_disk(
+            None, "physical", "2", recording.drive_size, format_info=info
+        )
         assert fresh.detect_format()[0] == profile.name
         assert fresh.read_file("/HELLO.TXT") == b"floppies" * 64
         fresh.close_disk()
+        assert board.closed and not board.motor and not board.selected
 
 
 def _archive(image, pf, extension, deleted):
