@@ -20,6 +20,7 @@ class SoftSectorWriter:
         self.driver = driver
         self.geometry = recording.physical_format
         self.write_started = False
+        self._previous_rpm = None
         self.tracks = recording.tracks
 
         # Prove that every track fits the requested rate before touching
@@ -42,16 +43,31 @@ class SoftSectorWriter:
     def _sample(self, turns):
         """Discard the partial turn and check every interval, not just the mean."""
         unit = self.driver.usb
-        flux = unit.read_track(revs=turns)
+        try:
+            flux = unit.read_track(revs=turns)
+        except usb.CmdError as error:
+            if error.code == usb.Ack.NoIndex:
+                raise OSError(
+                    "No index pulse. Check the disk, door and drive select."
+                ) from error
+            raise
         intervals = flux.index_list[1:]
         rpm = self.geometry.rpm
-        if len(intervals) != turns or any(
-            t <= 0 or abs(60 * unit.sample_freq / t - rpm) > 0.03 * rpm
-            for t in intervals
-        ):
+        if len(intervals) != turns or min(intervals) <= 0:
+            raise OSError("Missing or invalid drive index intervals")
+        speeds = [60 * unit.sample_freq / t for t in intervals]
+        if any(abs(speed - rpm) > 0.03 * rpm for speed in speeds):
             raise OSError(
                 f"Expected one index pulse per turn at {rpm} RPM. Check the drive speed and use soft-sectored media."
             )
+        # Retiming cannot compensate for a spindle that changes speed
+        # during a write. Apply the same spread limit as diagnostics.
+        sample = speeds if self._previous_rpm is None else [self._previous_rpm, *speeds]
+        if max(sample) - min(sample) > 0.03 * rpm:
+            raise OSError(
+                "Unstable spindle speed. Check drive timing and run Drive Diagnostics."
+            )
+        self._previous_rpm = speeds[-1]
         return flux
 
     def _verify(self, track):

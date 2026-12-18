@@ -1,6 +1,7 @@
 """Destructive soft-sector writes are opt-in, verified and isolated from mounts."""
 
 from dataclasses import replace
+from itertools import accumulate
 from pathlib import Path
 
 import pytest
@@ -11,7 +12,7 @@ from fatfloppy.core.drive_settings import DriveSettings
 from fatfloppy.core.drivers.greaseweazle import GreaseweazleDriver
 from fatfloppy.core.soft_sector_recording import soft_sector_image_recording
 
-from .greaseweazle_board import SimulatedBoard
+from .greaseweazle_board import SimulatedBoard, _index
 
 
 @pytest.fixture(scope="module")
@@ -189,3 +190,13 @@ def test_verified_at_nonideal_speed_in_one_motor_run(source, destination):
     assert sorted(set(updates)) == list(range(321))
     assert updates == sorted(updates)
     assert "verified" in reports[-1][0]
+
+
+def test_unstable_index_cannot_pass_on_average_rpm(monkeypatch, source, destination):
+    board, target = destination
+    intervals = [round(board.sample_freq * 60 / rpm) for rpm in (294, 306, 300)]
+    stream = b"".join(_index(t) for t in accumulate([1234, *intervals])) + b"\0"
+    monkeypatch.setattr(board, "_read_stream", lambda *_: stream)
+    with pytest.raises(OSError, match="No tracks written.*Unstable"):
+        target.write_soft_sector_disk(source, confirm_overwrite=True)
+    assert board.reads == {(0, 0): 1} and not board.writes
