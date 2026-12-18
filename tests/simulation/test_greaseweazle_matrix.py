@@ -10,6 +10,8 @@ to decode and verify synthetic media. It cannot qualify real drives, determine
 bootability, or establish the historical accuracy of a profile.
 """
 
+import struct
+
 import pytest
 
 from fatfloppy.core.controller import DiskController
@@ -28,6 +30,20 @@ def _profiles():
     return [profiles[name] for name in sorted(profiles)]
 
 
+def _with_h37_geometry(image, cylinders):
+    """Add the HDOS 3 label fields absent from an image-only format."""
+    data = bytearray(image)
+    label = memoryview(data)[9 * 256 : 10 * 256]
+    assert cylinders in (40, 80)
+    assert label[7] == (4 if cylinders == 40 else 8)
+    # Version, RGT block, volume sectors, sector bytes, DS/96tpi flags.
+    struct.pack_into(
+        "<BHHHB", label, 9, 0x30, 10, cylinders * 20, 256, 1 if cylinders == 40 else 3
+    )
+    label[79] = 10  # Sectors per track.
+    return bytes(data)
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("profile", _profiles(), ids=lambda p: p.name)
 def test_edit_and_reopen_recording(monkeypatch, tmp_path, profile):
@@ -42,9 +58,9 @@ def test_edit_and_reopen_recording(monkeypatch, tmp_path, profile):
 
     size = profile.media_sizes[0]
     drive = {"3.5": "A", "5.25": "B", "8": "1"}[size]
-    board = SimulatedBoard(
-        monkeypatch, profile.physical_format, path.read_bytes(), drive=drive
-    )
+    pf = profile.physical_format
+    data = path.read_bytes()
+    board = SimulatedBoard(monkeypatch, pf, data, drive=drive)
     physical = (None, "physical", drive, size)
     c = DiskController()
     assert c.open_disk(*physical, allow_physical_writes=True)
@@ -54,15 +70,29 @@ def test_edit_and_reopen_recording(monkeypatch, tmp_path, profile):
     if name in {"hdos_5.25_200k_dssd", "hdos_5.25_400k_dssd"}:
         # The same first tracks can belong to a 40- or 80-cylinder H37.
         # Automatic probing must leave the disk untouched in this case.
-        assert "Multiple physical profiles" in c.write_block_reason
+        assert "Multiple physical profiles" in (c.write_block_reason or "")
         with pytest.raises(PermissionError):
             c.write_file("/HELLO.TXT", replacement)
         c.close_disk()
         assert not board.writes
         selection = {"format_name": name}
         assert c.open_disk(*physical, format_info=selection, allow_physical_writes=True)
+        assert "H37" in (c.write_block_reason or "")
+        with pytest.raises(PermissionError):
+            c.write_file("/HELLO.TXT", replacement)
+        c.close_disk()
+        assert not board.writes
+
+        # Explicit selection alone is insufficient. Insert a second simulated
+        # disk whose on-media label confirms the requested recording.
+        board = SimulatedBoard(
+            monkeypatch, pf, _with_h37_geometry(data, pf.cylinders), drive=drive
+        )
+        assert c.open_disk(*physical, format_info=selection, allow_physical_writes=True)
+        assert c.read_file("/HELLO.TXT") == original
     else:
         assert c.detect_format()[0] == name
+    assert not board.writes
     assert not c.write_block_reason
     assert c.write_file("/HELLO.TXT", replacement)
     c.close_disk()
