@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Write complete soft-sector images to blank floppies from the **File**
+  menu. Restore 360 KiB PC disks and 29 other FAT12, CP/M and HDOS
+  layouts, including mixed-density IMSAI. Verify each track immediately
+  and read the entire disk again with progress shown throughout.
+- Restore compatible ImageDisk and Teledisk archives with deleted data
+  marks. Check both FAT copies and the directory before restoring early
+  160 KiB PC DOS and 320 KiB Compaq DOS images with an explicit profile.
+- Run read-only **Drive Diagnostics…** to check spindle speed and variation,
+  index pulses, write protection, short seeks and optional second-head
+  reads. Copy a report or adjust the settings and retry.
+- Run the full simulated soft-sector restore suite with
+  `FATFLOPPY_FULL_RESTORE=1` to independently decode every written track
+  and reopen each disk.
 - Capture and write MITS Altair 8-inch 32-sector and 5.25-inch 16-sector
   Mini Disks through Greaseweazle. Save complete 137-byte DSK frames,
   compare two revolutions and verify every track after writing.
@@ -61,6 +74,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Resolve the destination port before confirming a whole-disk write.
+  Require an explicit port when automatic discovery finds several boards.
+- Report a missing IBM track definition before encoding a track.
 - Check sector addresses, data marks and bytes after the final seek before
   writing a soft-sector file edit. Stop if the track no longer matches
   the initial scan.

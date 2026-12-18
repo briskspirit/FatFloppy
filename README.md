@@ -87,6 +87,8 @@ and [North Star](#north-star-hard-sectored-disks) disks.
 You can enable experimental writes for the current session. Keep the
 same disk inserted throughout.
 Comparing previously read sectors can miss a swap between similar disks.
+To make a boot floppy from an existing image, open the image and use the
+matching **File > Write … Floppy** command. This also works on blank media.
 Use expendable media only. A failed write can leave some tracks changed
 even when verification reports an error. Keep the original disk write-protected and work on an image.
 
@@ -185,9 +187,11 @@ After a successful export FatFloppy opens the new image.
 ### Using a Greaseweazle
 
 **Try it without hardware.** From a source checkout with FatFloppy and
-pytest installed, run `python -m tests.simulation.demo`. The normal browser
-opens a simulated 360 KiB floppy on Shugart select 2. Four more demos use
-the same select line.
+pytest installed, run `python -m tests.simulation.demo`. The default demo
+has a simulated 360 KiB floppy on Shugart select 2. Try **File > Drive
+Diagnostics…**, then **Open Physical Floppy** and **Save As…**. With the
+saved image open, choose **File > Write Soft-Sector Floppy…** and reopen
+the virtual drive to check the result. Four more demos use the same select line.
 
 - `python -m tests.simulation.demo --altair` opens Lifeboat CP/M 2.2 on a
   virtual 8-inch Pertec FD400. Use **Save As…** to make a `.dsk`, then
@@ -235,12 +239,64 @@ images, are real.
 | Map, search, inspect and export decoded sectors | Read tracks as needed | Use the captured disk |
 | Import, replace or delete files | With write permission and a confirmed layout | With write permission and a verified filesystem |
 | Save a copy | Decoded sectors | NSI, H17Disk or 137-byte Altair DSK frames |
-| Write an entire image to blank media | Unavailable | Use the matching **File** menu command and correctly punched media |
+| Write an entire image to blank media | **Write Soft-Sector Floppy…** for compatible IMG, IMD and TD0 images | Use the matching **File** menu command and correctly punched media |
 
 Double stepping is read-only. Sector inspection is read-only on both images
 and drives. The inspector shows deleted data marks on decoded IBM sectors.
 A flat sector image drops these marks and the original flux timing. Copying
 files alone can leave out the boot sector or reserved system tracks.
+
+#### Check a drive before writing
+
+Close any physical floppy and insert a known-good, write-protected disk.
+You can keep an image open. Choose **File > Drive Diagnostics…**, check
+the port, drive select and timing, then choose **Run checks**. Only enable
+the second head on a double-sided drive. Select the exact hard-sector
+recording to check its data.
+
+The report shows firmware, write protection when available, index timing
+and speed variation. With suitable media it checks track zero, seeks one
+logical cylinder, then returns and compares the two reads. A hard-sector
+hole pattern alone cannot identify a filesystem. Use **Copy report** to
+save the readings or **Adjust and retry…** to try another setting.
+This read-only check cannot measure track pitch, prove full head travel
+or test the write circuit.
+
+#### Write a complete soft-sector floppy
+
+For a 360 KiB Compaq or IBM PC boot disk, use a soft-sectored 5.25" DD
+floppy and a native 40-track, 48 TPI, 300 RPM drive. A 96 TPI drive can
+read back its own narrow tracks and still produce an unreadable disk on
+the original machine. Double stepping is read-only.
+
+1. Open a saved, complete image. Check the detected profile. For an early
+   DOS image without a BIOS parameter block, use **File > Reopen with
+   profile…** and explicitly choose `ibm_5.25_320k` for Compaq DOS 1.25
+   or `ibm_5.25_160k` for PC DOS 1.0. FatFloppy checks both FAT copies and
+   the directory and leaves the original boot program intact.
+2. Replace the test disk with an expendable, writable floppy. Choose
+   **File > Write Soft-Sector Floppy…**. Check the drive select, recording
+   and timing. If several boards are connected, enter the exact port.
+   Confirm the target and choose **Review write…**. The final prompt
+   identifies the port, drive and image.
+3. After confirmation, keep the disk inserted. FatFloppy checks index
+   timing and speed, writes each track with immediate readback, writes
+   cylinder 0 head 0 last, then reads the entire disk again. Progress
+   includes both verification passes. A restore cannot be cancelled once
+   started. A failure can leave a partial disk. The source stays open.
+
+The development build supports 30 IBM FM/MFM layouts across FAT12,
+8-inch CP/M (including mixed-density IMSAI) and HDOS H37/H47. A matching
+profile and complete recording are required. Use **Reopen with profile…**
+for ambiguous layouts. H37 requires a disk label that confirms the geometry.
+Check drive travel before using an 82-cylinder layout and confirm adapter
+wiring on 8-inch drives.
+
+Compatible IMD and TD0 sources retain deleted data marks. FatFloppy
+regenerates standard track gaps and rejects incomplete, damaged or
+incompatible recordings. The original archive stays intact. Restoring a
+disk copies its system tracks but cannot make a nonbootable image bootable
+or reproduce arbitrary flux timing and copy protection.
 
 #### Older drives and density selection
 
@@ -315,12 +371,12 @@ A USB disconnect can prevent restoration. Check the board before using
 another drive if a restore fails. These options affect the drive interface
 even when the disk is open read-only.
 
-For soft-sector writes, keep the original disk inserted after a failure.
+For file edits on a mounted soft-sector disk, keep the original disk
+inserted after a failure.
 **Close Disk** offers **Retry**, **Discard** and **Cancel** when tracks
 are pending. Discard
 releases the drive without further writes. It cannot undo tracks already
-written. Whole-image writing is available for MITS Altair, Heathkit H17
-and North Star.
+written. A whole-image restore has no pending edits to retry on close.
 
 #### MITS Altair hard-sectored disks
 
@@ -784,7 +840,21 @@ hardware. The simulator exercises the pinned client at the USB protocol
 boundary.
 
 The soft-sector matrix edits a file on each supported recording, then
-reopens the disk from the written flux. The [drive timing tests](tests/software/test_drive_mechanics.py)
+reopens the disk from the written flux. The restore suite writes complete
+360 KiB and mixed-density IMSAI disks and samples the ends of each
+recording region on the other layouts. To write every track of all 30
+profiles to blank virtual media, run the longer check from the project root.
+
+```sh
+FATFLOPPY_FULL_RESTORE=1 python -m pytest -o addopts= -q tests/simulation/test_soft_sector_restore.py
+```
+
+An [independent FM/MFM decoder](tests/software/soft_sector_verifier.py)
+checks the recorded flux, including sector addresses, data marks, CRCs
+and bytes. A fresh controller reopens each disk and checks file data.
+These tests cannot qualify real media or prove a computer will boot.
+
+The [drive timing tests](tests/software/test_drive_mechanics.py)
 exercise representative 300 and 360 RPM mechanisms with one or two heads.
 They check cold starts, travel across the disk, direction changes, head
 switching, double stepping and write delays against [separate mechanical limits](tests/software/timed_soft_board.py).
