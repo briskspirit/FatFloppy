@@ -2,6 +2,7 @@
 
 from ..core.filesystem_registry import FilesystemRegistry
 from ..core.soft_sector_recording import (
+    DDAM,
     soft_sector_image_format,
     soft_sector_image_recording,
 )
@@ -15,12 +16,21 @@ class SoftSectorWriteDialog(FloppyWriteDialog):
 
     def __init__(self, recording, parent):
         super().__init__(recording, parent)
-        geometry = FilesystemRegistry.get_all_formats()[recording].physical_format
+        profile = FilesystemRegistry.get_all_formats()[recording]
+        geometry = profile.physical_format
+        label, layout = self.label_and_layout(recording)
+        self.format_combo.setItemText(
+            self.format_combo.currentIndex(),
+            f"{profile.get_filesystem_type()} · {label}",
+        )
+        self.format_combo.setToolTip(recording)
+        self.recording_hint.setText(f"{layout}. {self.media_hint(recording)}")
+        self.double_step.hide()
         if geometry.cylinders > 80:
             self.allow_writes.setText(
                 f"Allow overwrite on a drive that can reach cylinder {geometry.cylinders - 1}"
             )
-            self.adjustSize()
+        self.adjustSize()
 
     @staticmethod
     def drive_size(recording):
@@ -61,9 +71,17 @@ class SoftSectorWriteDialog(FloppyWriteDialog):
         )
 
     @classmethod
-    def review_details(cls, _controller, recording):
+    def review_details(cls, controller, recording):
         _, layout = cls.label_and_layout(recording.profile_name)
-        return f"{recording.profile_name} · {layout}. {cls.media_hint(recording.profile_name)}"
+        notes = [
+            f"{recording.profile_name} · {layout}. {cls.media_hint(recording.profile_name)}"
+        ]
+        if controller.driver.driver_type in {"IMD", "TD0"}:
+            deleted = sum(t.marks.count(DDAM) for t in recording.tracks)
+            notes.append(
+                f"Recreate {recording.physical_format.total_sectors:,} sectors with standard track gaps. Preserve {deleted:,} deleted data marks."
+            )
+        return "\n".join(notes)
 
     @staticmethod
     def write_disk(driver, data):

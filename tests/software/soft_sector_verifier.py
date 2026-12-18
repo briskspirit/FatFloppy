@@ -70,7 +70,7 @@ def _sector_order(tf, cylinder, head):
     return [slots[i] for i in range(count)]
 
 
-def verify_written_track(board, cylinder, head):
+def verify_written_track(board, cylinder, head, *, deleted_ids=()):
     """Verify physical CHRN and marks, returning payloads in sector-ID order."""
     tf = board.pf.get_track_format(cylinder, head)
     assert tf.encoding in ("MFM", "FM")
@@ -98,5 +98,7 @@ def verify_written_track(board, cylinder, head):
     for i, sector_id in enumerate(_sector_order(tf, cylinder, head)):
         address = _field(bits, fields[2 * i], 4, 0xFE, mfm)
         assert tuple(address) == (cylinder, head, sector_id, size.bit_length() - 8)
-        payloads[sector_id] = _field(bits, fields[2 * i + 1], size, 0xFB, mfm)
+        mark = 0xF8 if sector_id in deleted_ids else 0xFB
+        payloads[sector_id] = _field(bits, fields[2 * i + 1], size, mark, mfm)
+    assert set(deleted_ids) <= payloads.keys()
     return b"".join(payloads[i] for i in sorted(payloads))

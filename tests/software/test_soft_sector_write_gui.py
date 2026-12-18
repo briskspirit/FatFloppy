@@ -163,3 +163,15 @@ def test_write_picker_describes_fixed_recording(sector_window, name, size, expec
         assert "cylinder 81" in dialog.allow_writes.text()
     dialog.reject()
     dialog.deleteLater()
+
+
+@pytest.mark.parametrize("image", ["CPM/disk17.imd", "TD0/mbc775.td0"])
+def test_archive_is_reviewed_as_a_recording(sector_window, image):
+    path = Path(__file__).parents[1] / "resources" / image
+    sector_window.disk_manager.open_disk_image_by_path(str(path))
+    assert sector_window.write_soft_sector_action.isEnabled()
+    controller = sector_window.controller
+    snapshot = SoftSectorWriteDialog.snapshot(controller)
+    text = SoftSectorWriteDialog.review_details(controller, snapshot)
+    assert "standard track gaps" in text and "deleted data marks" in text
+    assert snapshot.profile_name in text

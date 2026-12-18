@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 from pathlib import Path
-from struct import pack_into
+from struct import pack, pack_into
 
 import pytest
 
@@ -13,6 +13,8 @@ from fatfloppy.core.soft_sector_recording import (
     soft_sector_image_format,
     soft_sector_image_recording,
 )
+
+from .imd_fixtures import _td0_crc, encode_imd, fat160_tracks
 
 PROFILE = "ibm_5.25_360k"
 
@@ -213,3 +215,199 @@ def test_h37_needs_exact_label_and_excludes_hard_sector_containers(tmp_path):
     c.driver.image_data[9 * 256 + 16] = 1
     c.driver.file_path = str(tmp_path / "disk.h8d")
     assert soft_sector_image_format(c) is None
+
+
+@pytest.mark.parametrize(
+    "source, profile",
+    [
+        ("imd_720k.imd", "ibm_3.5_720k"),
+        ("CPM/disk17.imd", "cpm_8_ssdd_imsai_mixed"),
+        ("TD0/cpm22dri.td0", "cpm_8_sssd_250k_interleave6"),
+        ("TD0/ALTS8CPM.TD0", "cpm_8_sssd_250k_interleave6"),
+        ("TD0/mbc775.td0", PROFILE),
+    ],
+)
+def test_archived_images_preserve_recorded_addresses_and_payloads(source, profile):
+    c = DiskController()
+    assert c.open_disk(str(Path(__file__).parents[1] / "resources" / source))
+    assert soft_sector_image_format(c) == profile
+    rec = soft_sector_image_recording(c)
+    assert rec.profile_name == profile
+    for track in rec.tracks:
+        for index, sector_id in enumerate(track.sector_ids):
+            pos = (track.cylinder, track.head, index)
+            assert c.disk.read_sector(*pos, strict=True) == track.data[index]
+            assert c.driver.describe_sector(*pos).sector_id == sector_id
+
+
+def _open_archive(path, data):
+    path.write_bytes(data)
+    c = DiskController()
+    assert c.open_disk(str(path), format_info={"format_name": "ibm_5.25_160k"})
+    assert c.read_file("/KEEP.TXT") == b"stable keep"
+    return c
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "none",
+        "empty",
+        "flags",
+        "order",
+        "duplicate",
+        "mode",
+        "missing",
+        "damaged",
+        "cylinder",
+        "head",
+        "size",
+        "extra",
+        "gap",
+    ],
+)
+def test_imd_review_uses_actual_records_even_with_manual_geometry(tmp_path, fault):
+    tracks = fat160_tracks()
+    if fault == "head":
+        tracks[-1]["head_map"] = [0] * 7 + [1]
+    elif fault == "size":
+        tracks[-1]["payloads"][0] = bytes(256)
+    elif fault == "order":
+        tracks[-1]["ids"][:2] = [2, 1]
+    elif fault == "duplicate":
+        tracks[-1]["ids"][1] = 1
+    elif fault == "extra":
+        tracks.append(tracks[-1])
+    elif fault == "gap":
+        tracks.pop()
+    raw = bytearray(encode_imd(tracks))
+    start = len(raw) - 5 - 8 - 8 * 513
+    if fault == "flags":
+        raw[start + 2] = 2
+    elif fault == "empty":
+        raw.extend([5, 40, 0, 0, 2])
+    elif fault == "mode":
+        raw[start] = 3
+    elif fault == "cylinder":
+        raw[start + 2] = 0x80
+        raw[start + 13 : start + 13] = bytes([39] * 7 + [38])
+    elif fault == "damaged":
+        raw[-513] = 5
+    elif fault == "missing":
+        raw[-513:] = bytes([0])
+    elif fault == "none":
+        raw[start + 13 : start + 13 + 513] = b"\x04A"
+    path = tmp_path / "test.imd"
+    c = _open_archive(path, raw)
+    if fault == "none":
+        track = soft_sector_image_recording(c).tracks[-1]
+        assert track.marks_by_id()[1] == 0xF8
+        assert track.payloads_by_id()[1] == b"A" * 512
+    else:
+        assert soft_sector_image_format(c) is None
+        with pytest.raises(ValueError):
+            soft_sector_image_recording(c)
+    if fault == "empty":
+        c.close_disk()
+        path.write_bytes(encode_imd(fat160_tracks()))
+        assert c.open_disk(str(path))
+        assert soft_sector_image_format(c) == "ibm_5.25_160k"
+
+
+@pytest.fixture(scope="module")
+def td0():
+    header = b"TD" + bytes([0, 0, 21, 0, 1, 0, 0, 1])
+    raw = bytearray(header + pack("<H", _td0_crc(header)))
+    for track in fat160_tracks():
+        cyl = track["cylinder"]
+        hdr = bytes([8, cyl, 0])
+        raw.extend(hdr + bytes([_td0_crc(hdr) & 255]))
+        for sid, data in enumerate(track["payloads"], 1):
+            raw.extend([cyl, 0, sid, 2, 0, _td0_crc(data) & 255])
+            raw.extend(pack("<HB", 513, 0) + data)
+    return bytes(raw) + b"\xff"
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "none",
+        "rate",
+        "comment",
+        "allocation",
+        "track_crc",
+        "flags",
+        "empty",
+        "split",
+        "cylinder",
+        "head",
+        "extra",
+        "short",
+        "crc",
+        "missing",
+        "damaged",
+        "duplicate",
+        "unknown_flag",
+    ],
+)
+def test_td0_recovery_tolerances_never_authorize_a_write(tmp_path, td0, fault):
+    raw = bytearray(td0)
+    sector = len(raw) - 1 - 521
+    track = sector - 7 * 521 - 4
+    if fault == "rate":
+        raw[5] = 7
+        pack_into("<H", raw, 10, _td0_crc(raw[:10]))
+    elif fault == "comment":
+        raw[7] = 0x80
+        pack_into("<H", raw, 10, _td0_crc(raw[:10]))
+        comment = bytes([1, 0, 98, 0, 1, 0, 0, 0, 65])
+        raw[12:12] = pack("<H", _td0_crc(comment) ^ 1) + comment
+    elif fault == "allocation":
+        raw[8] = 1
+        pack_into("<H", raw, 10, _td0_crc(raw[:10]))
+    elif fault == "track_crc":
+        raw[track + 3] ^= 1
+    elif fault == "flags":
+        raw[track + 2] = 2
+        raw[track + 3] = _td0_crc(raw[track : track + 3]) & 255
+    elif fault == "empty":
+        extra = bytes([0, 40, 0])
+        raw[-1:-1] = extra + bytes([_td0_crc(extra) & 255])
+    elif fault == "split":
+        raw[track] = 7
+        raw[track + 3] = _td0_crc(raw[track : track + 3]) & 255
+        extra = bytes([1, 39, 0])
+        raw[sector:sector] = extra + bytes([_td0_crc(extra) & 255])
+    elif fault == "cylinder":
+        raw[sector] -= 1
+    elif fault == "head":
+        raw[sector + 1] = 1
+    elif fault in ("extra", "short"):
+        # Decoded data and CRC still agree after the recovery reader's
+        # truncation or padding. Only the original size reveals the fault.
+        delta = 1 if fault == "extra" else -1
+        raw[sector + 6 : -1] = pack("<HB", 513 + delta, 0) + bytes(512 + delta)
+    elif fault == "crc":
+        raw[sector + 5] ^= 1
+    elif fault == "missing":
+        raw[sector + 4] = 0x20
+        del raw[sector + 6 : -1]
+    else:
+        raw[sector + 4] = {"none": 4, "damaged": 2, "duplicate": 1, "unknown_flag": 64}[
+            fault
+        ]
+    path = tmp_path / "test.td0"
+    c = _open_archive(path, raw)
+    if fault == "none":
+        track = soft_sector_image_recording(c).tracks[-1]
+        assert track.marks_by_id()[8] == 0xF8
+        assert track.payloads_by_id()[8] == bytes(512)
+    else:
+        assert soft_sector_image_format(c) is None
+        with pytest.raises(ValueError):
+            soft_sector_image_recording(c)
+    if fault == "track_crc":
+        c.close_disk()
+        path.write_bytes(td0)
+        assert c.open_disk(str(path))
+        assert soft_sector_image_format(c) == "ibm_5.25_160k"

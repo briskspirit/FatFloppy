@@ -6,10 +6,12 @@ import pytest
 
 from fatfloppy.core.controller import DiskController
 from fatfloppy.core.drivers.greaseweazle import GreaseweazleDriver
+from fatfloppy.core.filesystem_registry import FilesystemRegistry
 from fatfloppy.core.soft_sector_drive import SoftSectorWriter
 from fatfloppy.core.soft_sector_recording import soft_sector_image_recording
 from tests.simulation.test_greaseweazle_matrix import _profiles, _with_h37_geometry
 from tests.software.greaseweazle_board import SimulatedBoard
+from tests.software.imd_fixtures import _td0_crc
 from tests.software.soft_sector_verifier import verify_written_track
 
 
@@ -141,3 +143,82 @@ def test_restore_profile(monkeypatch, tmp_path, profile):
         assert fresh.detect_format()[0] == profile.name
         assert fresh.read_file("/HELLO.TXT") == b"floppies" * 64
         fresh.close_disk()
+
+
+def _archive(image, pf, extension, deleted):
+    """Build a single-sided 250 kbps recording without FatFloppy's encoders."""
+    track = pf.get_track_format(0, 0)
+    fm = track.encoding == "FM"
+    assert pf.heads == 1 and track.rate == 250
+    count, size = track.sectors_per_track, track.bytes_per_sector
+    code = size.bit_length() - 8
+    # At equal bit rates the archive's controller clock code doubles for FM.
+    imd = extension == "imd"
+    if imd:
+        raw = bytearray(b"IMD 1.18: synthetic capture\r\n\x1a")
+    else:
+        header = b"TD" + bytes([0, 0, 21, 0x82 if fm else 0, 6 if fm else 1, 0, 0, 1])
+        raw = bytearray(header + _td0_crc(header).to_bytes(2, "little"))
+    for c in range(pf.cylinders):
+        if imd:
+            raw.extend([0 if fm else 5, c, 0, count, code])
+            raw.extend(range(1, count + 1))
+        else:
+            header = bytes([count, c, 0])
+            raw.extend(header + bytes([_td0_crc(header) & 255]))
+        for sector_id in range(1, count + 1):
+            start = (c * count + sector_id - 1) * size
+            data = image[start : start + size]
+            marked = c == pf.cylinders - 1 and sector_id in deleted
+            if imd:
+                if marked and len(set(data)) == 1:
+                    raw.extend([4, data[0]])  # Compressed deleted record.
+                    continue
+                raw.append(3 if marked else 1)
+            else:
+                raw.extend(
+                    [c, 0, sector_id, code, 4 if marked else 0, _td0_crc(data) & 255]
+                )
+                if marked and len(set(data)) == 1:
+                    raw.extend([5, 0, 1])  # Four-byte pattern block.
+                    raw.extend((size // 2).to_bytes(2, "little"))
+                    raw.extend(data[:2])
+                    continue
+                raw.extend((size + 1).to_bytes(2, "little"))
+                raw.append(0)
+            raw.extend(data)
+    if not imd:
+        raw.append(255)
+    return bytes(raw)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("extension", ["imd", "td0"])
+@pytest.mark.parametrize("name", ["ibm_5.25_160k", "ibm_8_250k"])
+def test_restore_archive_deleted_marks(monkeypatch, tmp_path, name, extension):
+    profile = FilesystemRegistry.get_all_formats()[name]
+    pf = profile.physical_format
+    _, image = _source_image(profile, tmp_path)
+    tf = pf.get_track_format(0, 0)
+    # Capture one ordinary and one compressed deleted record on the final track.
+    deleted = {2, tf.sectors_per_track}
+    size = tf.bytes_per_sector
+    image = image[:-size] + b"X" * size
+    path = tmp_path / f"marked.{extension}"
+    path.write_bytes(_archive(image, pf, extension, deleted))
+    source = DiskController()
+    assert source.open_disk(str(path), format_info={"format_name": name})
+    recording = soft_sector_image_recording(source)
+    source.close_disk()
+
+    board = SimulatedBoard(monkeypatch, pf, None, drive="2")
+    target = GreaseweazleDriver("simulated", drive="2", drive_size=recording.drive_size)
+    target.read_only = False
+    target.write_soft_sector_disk(recording, confirm_overwrite=True)
+    assert board.closed and not board.motor and not board.selected
+    assert len(board.writes) == pf.cylinders
+    length = size * tf.sectors_per_track
+    for c in range(pf.cylinders):
+        marks = deleted if c == pf.cylinders - 1 else ()
+        actual = verify_written_track(board, c, 0, deleted_ids=marks)
+        assert actual == image[c * length : (c + 1) * length]

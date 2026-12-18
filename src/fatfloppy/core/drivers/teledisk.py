@@ -174,6 +174,8 @@ class TD0ImageDriver(DiskIODriver):
 
         self.tracks: dict[tuple[int, int], TD0TrackInfo] = {}
         self._sector_crc_warned: bool = False
+        # Evidence discarded by recovery reads must still block a write to disk.
+        self.recording_issue: Optional[str] = None
 
         path = Path(file_path)
         if not path.exists():
@@ -446,8 +448,11 @@ class TD0ImageDriver(DiskIODriver):
         if rate_code in TD0_RATE_KBPS:
             self.data_rate_kbps = TD0_RATE_KBPS[rate_code]
         else:
+            self.recording_issue = "Unknown TD0 data rate"
             self.logger.warning(f"Unknown TD0 data-rate code {rate_code}, assuming 250")
             self.data_rate_kbps = 250
+        if sides not in (1, 2) or (stepping & ~TD0_STEPPING_COMMENT_MASK) not in (0, 1):
+            self.recording_issue = "Unsupported TD0 side count or stepping"
         self.drive_type = drive_type
         self.dos_allocation = dos != 0
         self.sides = 1 if sides == 1 else 2  # td0notes 3.9: anything-else = two
@@ -493,6 +498,8 @@ class TD0ImageDriver(DiskIODriver):
             raise ValueError(f"Truncated TD0 comment data: {self.file_path}")
 
         if _crc16(body[2:end]) != stored_crc:
+            # The comment can carry a CP/M profile hint.
+            self.recording_issue = "Invalid TD0 comment CRC"
             self.logger.warning("TD0 comment CRC mismatch, keeping comment anyway")
 
         year, month, day, hour, minute, second = body[4:10]
@@ -538,6 +545,10 @@ class TD0ImageDriver(DiskIODriver):
             # Track CRC is the low byte over header bytes 0-2; a stored 0 is
             # tolerated (some writers leave it blank).
             calc_tcrc = _crc16(body[offset : offset + 3]) & 0xFF
+            if stored_tcrc != calc_tcrc:
+                self.recording_issue = "Missing or invalid TD0 track CRC"
+            if head_byte & ~(TD0_TRACK_HEAD_MASK | TD0_FM_MASK):
+                self.recording_issue = "Unsupported TD0 track flags"
             if stored_tcrc not in (0, calc_tcrc):
                 self.logger.warning(
                     f"TD0 track header CRC mismatch at C:{cyl} "
@@ -549,6 +560,7 @@ class TD0ImageDriver(DiskIODriver):
             is_fm = bool(head_byte & TD0_FM_MASK) or self.is_fm_global
 
             if nsec == 0:
+                self.recording_issue = "Empty TD0 track"
                 # Mirror IMDImageDriver._load_and_parse_imd_file: zero-sector
                 # tracks are real (3 corpus hits) but carry nothing; skip them
                 # without registering a track, so they do not grow geometry.
@@ -559,6 +571,7 @@ class TD0ImageDriver(DiskIODriver):
 
             track_info = self.tracks.get((cyl, head))
             if track_info is not None:
+                self.recording_issue = "Duplicate TD0 track"
                 # Repeated (cyl, head) track records do not occur in the
                 # corpus; keep the first one, consistent with the
                 # first-occurrence-wins rule for duplicate sector IDs.
@@ -582,10 +595,12 @@ class TD0ImageDriver(DiskIODriver):
         """
         if offset + TD0_SECTOR_HEADER_SIZE > len(body):
             raise ValueError(f"Truncated TD0 sector header: {self.file_path}")
-        _id_cyl, _id_head, sector_id, size_code, flags, stored_scrc = body[
+        id_cyl, id_head, sector_id, size_code, flags, stored_scrc = body[
             offset : offset + TD0_SECTOR_HEADER_SIZE
         ]
         offset += TD0_SECTOR_HEADER_SIZE
+        if (id_cyl, id_head) != (track_info.cylinder, track_info.head):
+            self.recording_issue = "TD0 sector address differs from the track"
 
         if size_code > TD0_SECTOR_MAX_SIZE_CODE:
             raise ValueError(
@@ -671,6 +686,7 @@ class TD0ImageDriver(DiskIODriver):
         """
         if method == TD0_METHOD_RAW:
             data = block
+            pos = len(block)
         elif method == TD0_METHOD_PATTERN:
             # Repeated 2-byte pattern records: u16 count + 2 pattern bytes,
             # repeated until the sector is filled.
@@ -709,6 +725,8 @@ class TD0ImageDriver(DiskIODriver):
                 f"C:{track_info.cylinder} H:{track_info.head} ID:{sector_id}"
             )
 
+        if len(data) > size or pos != len(block):
+            self.recording_issue = "TD0 sector data exceeds its declared size"
         if len(data) < size:
             self.logger.warning(
                 f"Short TD0 sector decode ({len(data)}/{size} bytes) at "

@@ -215,6 +215,7 @@ class IMDImageDriver(DiskIODriver):
         self.uses_physical_heads: bool = False
         self._sector_size_cache: dict[tuple[int, int, int], int] = {}
         self._has_duplicate_records: bool = False
+        self.recording_issue: Optional[str] = None
 
         if Path(self.file_path).exists():
             try:
@@ -520,6 +521,7 @@ class IMDImageDriver(DiskIODriver):
         self.tracks, self.image_data, self.modified_sector_data = {}, bytearray(), {}
         self._sector_size_cache = {}
         self._has_duplicate_records = False
+        self.recording_issue = None
         self.dirty = True
         self.file_loaded = False
         self.last_format_fill_byte = fill_byte
@@ -1142,7 +1144,16 @@ class IMDImageDriver(DiskIODriver):
             )
             offset += IMD_HEADER_SIZE_MIN
 
+            # Recovery can mask reserved bits and skip empty tracks, but a
+            # physical write must account for every original track header.
+            if head_flags & ~(
+                IMD_HEAD_FLAG_HEAD_MASK
+                | IMD_HEAD_FLAG_CYLINDER_MAP
+                | IMD_HEAD_FLAG_HEAD_MAP
+            ):
+                self.recording_issue = "Unsupported IMD track flags"
             if num_sectors == 0:
+                self.recording_issue = "Empty IMD track"
                 self.logger.warning(
                     f"Track C:{cyl} H:{head_flags & IMD_HEAD_FLAG_HEAD_MASK} has zero sectors, "
                     "skipping to next track header."

@@ -6,7 +6,9 @@ from pathlib import Path
 from struct import unpack_from
 from typing import Optional
 
+from .drivers.imd import IMD_MODE_MAP, IMDImageDriver
 from .drivers.img import IMGImageDriver
+from .drivers.teledisk import TD0_FLAG_DELETED_DAM, TD0ImageDriver
 from .filesystem_registry import FilesystemRegistry
 from .filesystems.fat12_fs import FATVolumeInfo
 from .filesystems.hdos_fs import HDOSLabelRecord
@@ -163,13 +165,92 @@ class SoftSectorRecording:
             _check_hdos_label(self.tracks[0].data[9], profile)
 
 
-def _image_profile(controller) -> FormatProfile:
+def _archive_marks(
+    driver, geometry: PhysicalFormat
+) -> dict[tuple[int, int], tuple[int, ...]]:
+    """Check the original headers before trusting a controller-selected profile."""
+    from .drivers.greaseweazle import ibm
+
+    if driver.recording_issue:
+        raise ValueError(driver.recording_issue)
+    if not ibm or len(driver.tracks) != geometry.cylinders * geometry.heads:
+        raise ValueError("Archive does not contain the expected tracks")
+    if isinstance(driver, IMDImageDriver):
+        if driver.write_block_reason or driver.modified_sector_data:
+            raise ValueError("Unresolved or duplicate IMD records")
+    elif driver.sides != geometry.heads or driver.dos_allocation:
+        raise ValueError("Incomplete or conflicting TD0 recording")
+
+    result = {}
+    for c in range(geometry.cylinders):
+        for h in range(geometry.heads):
+            track = driver.tracks.get((c, h))
+            if not track or (track.cylinder, track.head) != (c, h):
+                raise ValueError(f"Missing archive track at cylinder {c}, head {h}")
+            tf = geometry.get_track_format(c, h)
+            # IMD and TD0 encode the controller rate. Greaseweazle uses
+            # half this value for FM. Do not infer a different spindle speed.
+            rate = tf.rate * (2 if tf.encoding == "FM" else 1)
+            rotation = ibm.sec_map(
+                tf.sectors_per_track,
+                tf.rotational_interleave,
+                tf.cskew or 0,
+                tf.hskew or 0,
+                c,
+                h,
+            )
+            order = [tf.id_start + index for index in rotation]
+            if isinstance(driver, IMDImageDriver):
+                if (
+                    IMD_MODE_MAP.get(track.mode, ())[:2] != (rate, tf.encoding)
+                    or track.sector_num_map != order
+                    or track.num_sectors != len(order)
+                    or (
+                        track.has_cyl_map
+                        and track.sector_cyl_map != dict.fromkeys(order, c)
+                    )
+                    or (
+                        track.has_head_map
+                        and track.sector_head_map != dict.fromkeys(order, h)
+                    )
+                ):
+                    raise ValueError(
+                        f"Incompatible IMD layout at cylinder {c}, head {h}"
+                    )
+            elif (
+                driver.data_rate_kbps != rate
+                or track.is_fm != (tf.encoding == "FM")
+                or track.sector_order != order
+                or any(
+                    flags & ~TD0_FLAG_DELETED_DAM
+                    for flags in track.sector_flags.values()
+                )
+            ):
+                raise ValueError(f"Incompatible TD0 layout at cylinder {c}, head {h}")
+            marks = []
+            for index, sector_id in enumerate(_sector_ids(tf)):
+                meta = driver.describe_sector(c, h, index)
+                if (
+                    meta.sector_id != sector_id
+                    or meta.flags - {"compressed", "deleted"}
+                    or driver.get_recorded_sector_size(c, h, index)
+                    != tf.bytes_per_sector
+                ):
+                    raise ValueError(
+                        f"Invalid archive sector at cylinder {c}, head {h}, ID {sector_id}"
+                    )
+                marks.append(DDAM if "deleted" in meta.flags else DAM)
+            result[c, h] = tuple(marks)
+    return result
+
+
+def _image_layout(controller):
     driver = controller.driver
     if (
-        not isinstance(driver, IMGImageDriver)
+        not isinstance(driver, (IMGImageDriver, IMDImageDriver, TD0ImageDriver))
         or not driver.file_path
         or Path(driver.file_path).suffix.lower() in (".h8d", ".nsi")
-        or driver.dirty
+        or getattr(driver, "dirty", False)
         or not controller.disk
         or controller.disk.driver is not driver
         or not controller.filesystem
@@ -183,7 +264,10 @@ def _image_profile(controller) -> FormatProfile:
         or geometry != controller.disk.physical_format
         or geometry != driver.physical_format
         or controller.filesystem.filesystem_type != profile.get_filesystem_type()
-        or len(driver.image_data) != geometry.total_bytes
+        or (
+            isinstance(driver, IMGImageDriver)
+            and len(driver.image_data) != geometry.total_bytes
+        )
     ):
         raise ValueError("The image does not match the selected soft-sector profile")
     fs = controller.filesystem
@@ -194,37 +278,41 @@ def _image_profile(controller) -> FormatProfile:
         or fs.get_validity_score() < fs.validity_threshold
     ):
         raise ValueError("Choose a confirmed CP/M layout before writing")
-    _check_boot_sector(bytes(driver.image_data[: geometry.bytes_per_sector]), profile)
+    marks = None
+    if not isinstance(driver, IMGImageDriver):
+        marks = _archive_marks(driver, geometry)
+    _check_boot_sector(bytes(driver.read_sector(0, 0, 0)), profile)
     if fs.filesystem_type == "HDOS":
-        _check_hdos_label(bytes(driver.image_data[9 * 256 : 10 * 256]), profile)
-    return profile
+        _check_hdos_label(bytes(driver.read_sector(0, 0, 9)), profile)
+    return profile, marks
 
 
 def soft_sector_image_format(controller) -> Optional[str]:
     """Check eligibility without reading the drive or changing the mounted image."""
     try:
-        return _image_profile(controller).name
-    except ValueError:
+        profile, _ = _image_layout(controller)
+        return profile.name
+    except (OSError, ValueError):
         return None
 
 
 def soft_sector_image_recording(controller) -> SoftSectorRecording:
     """Include every sector, including reserved tracks and unused space."""
-    profile = _image_profile(controller)
+    profile, archive_marks = _image_layout(controller)
     driver = controller.driver
     driver.check_image_version()
-    raw = bytes(driver.image_data)
     geometry = profile.physical_format
     tracks = []
     for c in range(geometry.cylinders):
         for h in range(geometry.heads):
             tf = geometry.get_track_format(c, h)
             ids = _sector_ids(tf)
-            data = []
-            for sector in range(tf.sectors_per_track):
-                offset = geometry.chs_to_byte_offset(c, h, sector)
-                data.append(raw[offset : offset + tf.bytes_per_sector])
-            tracks.append(SoftSectorTrack(c, h, ids, tuple(data), (DAM,) * len(ids)))
+            data = tuple(
+                bytes(driver.read_sector(c, h, sector))
+                for sector in range(tf.sectors_per_track)
+            )
+            marks = archive_marks[c, h] if archive_marks else (DAM,) * len(ids)
+            tracks.append(SoftSectorTrack(c, h, ids, data, marks))
     recording = SoftSectorRecording(profile.name, tuple(tracks))
     recording.validate_for_write()
     return recording
