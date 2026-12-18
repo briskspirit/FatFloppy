@@ -271,7 +271,13 @@ def _populate_params_from_profile(profile: Any, widgets: dict[str, QWidget]) -> 
 class DriveSettingsDialog(QDialog):
     """Edit session overrides without connecting to a Greaseweazle."""
 
-    def __init__(self, settings: DriveSettings, parent: QWidget) -> None:
+    def __init__(
+        self,
+        settings: DriveSettings,
+        parent: QWidget,
+        *,
+        mits_format: Optional[str] = None,
+    ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Drive settings")
         self.setMinimumWidth(380)
@@ -295,6 +301,25 @@ class DriveSettingsDialog(QDialog):
         presets.addWidget(self.belt_button)
         presets.addWidget(self.sa400_button)
         form.addRow(presets)
+        if mits_format in MITS_RECORDINGS:
+            # 88-MDS TP-4 and drive specs, 8800b service manual pp. 70, 112.
+            # Pertec FD400 OEM table 1-1. Allow a cold spindle to start.
+            if mits_format == "mits.mini":
+                model = "Altair 88-MDS"
+                step, settle, motor = 45000, 5, 1000
+            else:
+                model = "Pertec FD400"
+                step, settle, motor = 10000, 20, 5000
+            self.mits_button = QPushButton(f"{model} preset")
+            self.mits_button.setAutoDefault(False)
+            self.mits_button.setToolTip(
+                f"50 ms select, {step // 1000} ms step, {settle} ms extra settling, "
+                f"{motor // 1000} s motor spin-up"
+            )
+            self.mits_button.clicked.connect(
+                lambda: self._timing_preset(step, settle, motor)
+            )
+            form.addRow(self.mits_button)
         layout.addWidget(timing)
 
         pin_form = QFormLayout()
@@ -351,13 +376,20 @@ class DriveSettingsDialog(QDialog):
             spin.setValue(-1 if delay is None else delay)
         self.pin2.setCurrentIndex(self.pin2.findData(settings.pin2))
 
+    def _timing_preset(self, step: int, settle: int, motor: int) -> None:
+        """Drive timing presets leave the separately wired pin 2 alone."""
+        self.select_us.setValue(50000)
+        self.step_us.setValue(step)
+        self.settle_ms.setValue(settle)
+        self.motor_ms.setValue(motor)
+
     def _belt_preset(self) -> None:
-        self._load(DriveSettings(50000, 25000, 15, 1000, self.pin2.currentData()))
+        self._timing_preset(25000, 15, 1000)
 
     def _sa400_preset(self) -> None:
         # SA400 OEM manual, figures 3 and 4. GW delays after every step
         # (including the last), then waits for the additional settle delay.
-        self._load(DriveSettings(50000, 40000, 15, 1000, self.pin2.currentData()))
+        self._timing_preset(40000, 15, 1000)
 
     def get_settings(self) -> DriveSettings:
         def delay(spin):
@@ -402,7 +434,9 @@ class DriveSelectionDialog(QDialog):
             self.set_drive_settings(DriveSettings())
 
     def _edit_drive_settings(self) -> None:
-        dialog = DriveSettingsDialog(self.drive_settings, self)
+        dialog = DriveSettingsDialog(
+            self.drive_settings, self, mits_format=self.mits_format
+        )
         if dialog.exec():
             self.set_drive_settings(dialog.get_settings())
         dialog.deleteLater()

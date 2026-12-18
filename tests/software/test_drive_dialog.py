@@ -398,3 +398,32 @@ def test_altair_save_as_keeps_complete_dsk_frames(drive_dialog, tmp_path, record
         dialog.file_name_input.setText("archive" + suffix)
         with pytest.raises(ValueError, match="dsk"):
             dialog.get_selection()
+
+
+@pytest.mark.parametrize(
+    "size,recording,model,step,settle,motor",
+    [
+        ("5.25", "mits.mini", "88-MDS", 45000, 5, 1000),
+        ("8", "mits.8", "FD400", 10000, 20, 5000),
+    ],
+)
+def test_altair_drive_presets_are_explicit_and_keep_pin2(
+    drive_dialog, monkeypatch, size, recording, model, step, settle, motor
+):
+    d = drive_dialog
+    d.size_combo.setCurrentIndex(d.size_combo.findData(size))
+    assert not hasattr(DriveSettingsDialog(DriveSettings(), d), "mits_button")
+    d.format_combo.setCurrentIndex(d.format_combo.findData(recording))
+    assert d.drive_settings == DriveSettings()
+    d.set_drive_settings(DriveSettings(pin2=False))
+
+    def choose(dialog):
+        assert model in dialog.mits_button.text()
+        dialog.mits_button.click()
+        return 1
+
+    monkeypatch.setattr(DriveSettingsDialog, "exec", choose)
+    d.settings_button.click()
+    assert d.drive_settings == DriveSettings(50000, step, settle, motor, False)
+    assert d.settings_hint.text() == d.drive_settings.summary
+    assert not d.allow_writes.isChecked()
