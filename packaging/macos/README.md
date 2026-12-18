@@ -8,7 +8,7 @@ This directory contains everything needed to build FatFloppy for macOS.
 - `build_macos.sh` - Build script that creates DMG
 - `entitlements.plist` - macOS entitlements for USB access
 - `qt.conf` - Qt plugin configuration
-- `hooks/` - Custom PyInstaller hooks for PyQt6
+- `hooks/rthook_pyqt6.py` - Runtime settings for Qt plugin discovery
 
 ## Building
 
@@ -34,8 +34,9 @@ The build is architecture-specific (arm64 or x86_64). For both:
 - Build on Intel Mac → x86_64
 - Use GitHub Actions → both automatically
 
-## Optimization
+## Qt dependencies
 
-The spec file excludes unused Qt frameworks to reduce size by 57%:
-- Removed: QtQml, QtQuick, Qt3D, QtMultimedia, QtWebEngine, etc.
-- Kept: QtCore, QtGui, QtWidgets (required for the app)
+PyInstaller's standard Qt hooks collect the plugins and frameworks required
+by QtCore, QtGui and QtWidgets. Some plugins use additional frameworks such
+as QtSvg. Filtering the collected files by name can leave plugins without
+their dependencies or break links inside signed frameworks.

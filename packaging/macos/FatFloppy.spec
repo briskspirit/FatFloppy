@@ -100,62 +100,6 @@ a = Analysis(
     optimize=1,
 )
 
-# Remove unnecessary Qt plugins to reduce size
-a.datas = [x for x in a.datas if not any([
-    'Qt6/plugins/qmlls' in x[0],
-    'Qt6/plugins/sceneparsers' in x[0],
-    'Qt6/plugins/assetimporters' in x[0],
-    'Qt6/plugins/sqldrivers' in x[0],
-    'Qt6/plugins/renderers' in x[0],
-    'Qt6/plugins/multimedia' in x[0],
-    'Qt6/plugins/tls' in x[0],
-    'Qt6/plugins/texttospeech' in x[0],
-    'Qt6/plugins/position' in x[0],
-    'Qt6/plugins/geometryloaders' in x[0],
-    'Qt6/plugins/webview' in x[0],
-    'Qt6/plugins/qmllint' in x[0],
-    'Qt6/plugins/scxmldatamodel' in x[0],
-    'Qt6/plugins/renderplugins' in x[0],
-    'Qt6/plugins/sensors' in x[0],
-    'Qt6/plugins/help' in x[0],
-    'Qt6/plugins/networkinformation' in x[0],
-    'Qt6/qml/' in x[0],  # Remove all QML files
-])]
-
-# PyInstaller splits each framework between binaries and data. Remove the
-# resources and symlinks too so the bundle passes strict signature checks.
-excluded_frameworks = (
-    'QtQuick',
-    'QtQml',
-    'QtPdf',
-    'QtDesigner',
-    'QtMultimedia',
-    'QtBluetooth',
-    'QtNfc',
-    'QtSensors',
-    'QtWebEngine',
-    'QtWebChannel',
-    'QtWebSockets',
-    'Qt3D',
-    'QtShader',
-    'QtSvg',
-    'QtSql',
-    'QtTest',
-    'QtRemoteObjects',
-    'QtNetworkAuth',
-    'QtHelp',
-    'QtOpenGL',
-    'QtPrintSupport',
-    'QtTextToSpeech',
-    'QtSerialPort',
-)
-
-def keep_framework(entry):
-    return not any(name in entry[0] for name in excluded_frameworks)
-
-a.binaries = list(filter(keep_framework, a.binaries))
-a.datas = list(filter(keep_framework, a.datas))
-
 pyz = PYZ(a.pure)
 
 exe = EXE(
