@@ -51,6 +51,9 @@ include-package-data = true  # keep if you rely on MANIFEST.in or package_data
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+fatfloppy = ["assets/icons/*.png", "assets/fonts/*.ttf"]
+
 [tool.setuptools.dynamic]
 version = {attr = "fatfloppy._version.__version__"}
 

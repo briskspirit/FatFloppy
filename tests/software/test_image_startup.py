@@ -33,6 +33,7 @@ if os.environ["TEST_FONT"] == "unavailable":
 
 def check(app):
     assert app.applicationVersion() == __version__
+    assert not app.windowIcon().isNull()
     window = next(w for w in app.topLevelWidgets() if isinstance(w, FileBrowserApp))
     if os.environ["TEST_FONT"] == "unavailable":
         assert window.app_font.family() == QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont).family()

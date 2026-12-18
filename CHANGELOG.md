@@ -56,6 +56,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Map CP/M and RT-11 allocations to their recorded sectors. Refresh
   highlights after edits and keep keyboard selection in sync with the
   preview and unsaved-changes prompts.
+- Package the icon and font in Python wheels. Fall back to the system
+  monospace font if the bundled font fails to load.
 - Derive the minimum macOS version from the binaries in each app bundle.
 - Recognize literal dots and slashes in flat catalogs, prevent invisible
   D81 partitions and open images passed by desktop file associations.

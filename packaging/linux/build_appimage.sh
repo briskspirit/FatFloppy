@@ -52,12 +52,12 @@ cp packaging/linux/fatfloppy.desktop AppDir/usr/share/applications/
 
 # Resize icon to 256x256 (linuxdeploy only accepts standard icon sizes)
 if command -v convert &> /dev/null; then
-    convert assets/icons/fatfloppy_icon.png -resize 256x256 AppDir/usr/share/icons/hicolor/256x256/apps/fatfloppy.png
+    convert src/fatfloppy/assets/icons/fatfloppy_icon.png -resize 256x256 AppDir/usr/share/icons/hicolor/256x256/apps/fatfloppy.png
 elif command -v magick &> /dev/null; then
-    magick assets/icons/fatfloppy_icon.png -resize 256x256 AppDir/usr/share/icons/hicolor/256x256/apps/fatfloppy.png
+    magick src/fatfloppy/assets/icons/fatfloppy_icon.png -resize 256x256 AppDir/usr/share/icons/hicolor/256x256/apps/fatfloppy.png
 else
     echo "Warning: ImageMagick not found, attempting to use original icon..."
-    cp assets/icons/fatfloppy_icon.png AppDir/usr/share/icons/hicolor/256x256/apps/fatfloppy.png
+    cp src/fatfloppy/assets/icons/fatfloppy_icon.png AppDir/usr/share/icons/hicolor/256x256/apps/fatfloppy.png
 fi
 
 echo "Copying Greaseweazle udev rule..."

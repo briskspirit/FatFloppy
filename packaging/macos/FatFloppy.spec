@@ -26,8 +26,8 @@ a = Analysis(
     binaries=[],
     datas=[
         (str(project_root / "assets" / "icons" / "fatfloppy_icon.icns"), "assets/icons"),
-        (str(project_root / "assets" / "icons" / "fatfloppy_icon.png"), "assets/icons"),
-        (str(project_root / "assets" / "fonts" / "JetBrainsMono-Regular.ttf"), "assets/fonts"),
+        (str(project_root / "src" / "fatfloppy" / "assets" / "icons" / "fatfloppy_icon.png"), "fatfloppy/assets/icons"),
+        (str(project_root / "src" / "fatfloppy" / "assets" / "fonts" / "JetBrainsMono-Regular.ttf"), "fatfloppy/assets/fonts"),
         (str(Path(SPECPATH) / "qt.conf"), "."),
     ],
     hiddenimports=[

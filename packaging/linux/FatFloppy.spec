@@ -18,15 +18,15 @@ with open(version_file) as f:
 VERSION = version_dict["__version__"]
 
 # Path to icon (PNG for Linux)
-icon_path = str(project_root / "assets" / "icons" / "fatfloppy_icon.png")
+icon_path = str(project_root / "src" / "fatfloppy" / "assets" / "icons" / "fatfloppy_icon.png")
 
 a = Analysis(
     [str(project_root / 'src' / 'fatfloppy' / 'main.py')],
     pathex=[str(project_root / "src")],
     binaries=[],
     datas=[
-        (str(project_root / "assets" / "icons" / "fatfloppy_icon.png"), "assets/icons"),
-        (str(project_root / "assets" / "fonts" / "JetBrainsMono-Regular.ttf"), "assets/fonts"),
+        (str(project_root / "src" / "fatfloppy" / "assets" / "icons" / "fatfloppy_icon.png"), "fatfloppy/assets/icons"),
+        (str(project_root / "src" / "fatfloppy" / "assets" / "fonts" / "JetBrainsMono-Regular.ttf"), "fatfloppy/assets/fonts"),
         (str(Path(SPECPATH) / "qt.conf"), "."),
         (str(Path(SPECPATH) / "49-greaseweazle.rules"), "doc"),
     ],

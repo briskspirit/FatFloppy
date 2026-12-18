@@ -25,6 +25,12 @@ def inventory() -> dict:
         raise RuntimeError("Greaseweazle codec or definitions are missing")
 
     return {
+        "assets": {
+            name: hashlib.sha256(
+                (Path(__file__).parent / "assets" / name).read_bytes()
+            ).hexdigest()
+            for name in ("icons/fatfloppy_icon.png", "fonts/JetBrainsMono-Regular.ttf")
+        },
         "drivers": sorted(DriverFactory.list_registered_types()),
         "detectors": sorted(DetectorRegistry.list_registered_drivers()),
         "filesystems": sorted(FilesystemRegistry.list_registered_types()),

@@ -61,7 +61,7 @@ if (-not (Test-Path $IcoPath)) {
     # Try to convert using Python Pillow
     $ConvertScript = @"
 from PIL import Image
-img = Image.open('assets/icons/fatfloppy_icon.png')
+img = Image.open('src/fatfloppy/assets/icons/fatfloppy_icon.png')
 img.save('assets/icons/fatfloppy_icon.ico', sizes=[(16,16), (32,32), (48,48), (64,64), (128,128), (256,256)])
 print('Icon converted successfully')
 "@

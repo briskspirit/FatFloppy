@@ -126,6 +126,9 @@ def _mark_damaged_row(item: QTreeWidgetItem, attributes: str) -> None:
     item.setToolTip(0, "\n".join(tips))
 
 
+ASSETS = Path(__file__).resolve().parents[1] / "assets"
+
+
 class FileBrowserApp(QMainWindow):
     """
     Main application window for the FatFloppy Disk Browser.
@@ -1507,12 +1510,7 @@ class FileBrowserApp(QMainWindow):
         """Configures and sets fonts for UI elements."""
         custom_font_loaded = False
 
-        current_dir = Path(__file__).resolve().parent
-        root_dir = current_dir
-        while not (root_dir / "assets").exists() and root_dir != root_dir.parent:
-            root_dir = root_dir.parent
-
-        font_path = root_dir / "assets" / "fonts" / "JetBrainsMono-Regular.ttf"
+        font_path = ASSETS / "fonts" / "JetBrainsMono-Regular.ttf"
 
         self.logger.debug(f"Looking for font at: {font_path}")
         self.logger.debug(f"Font file exists: {font_path.exists()}")
@@ -1596,19 +1594,7 @@ def run_gui() -> None:
         # Use just the name without .desktop extension
         app.setDesktopFileName("fatfloppy")
 
-    # Find icon path - works in both dev and PyInstaller frozen environments
-    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
-        # Running in PyInstaller bundle
-        base_path = Path(sys._MEIPASS)
-        icon_path = base_path / "assets" / "icons" / "fatfloppy_icon.png"
-    else:
-        # Running in development
-        current_dir = Path(__file__).resolve().parent
-        root_dir = current_dir
-        while not (root_dir / "assets").exists() and root_dir != root_dir.parent:
-            root_dir = root_dir.parent
-        icon_path = root_dir / "assets" / "icons" / "fatfloppy_icon.png"
-
+    icon_path = ASSETS / "icons" / "fatfloppy_icon.png"
     if icon_path.exists():
         app_icon = QIcon(str(icon_path))
         app.setWindowIcon(app_icon)

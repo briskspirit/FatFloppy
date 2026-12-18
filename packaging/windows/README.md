@@ -41,7 +41,7 @@ the build script will convert from PNG using Pillow.
 
 To manually convert using ImageMagick:
 ```cmd
-magick assets\icons\fatfloppy_icon.png -define icon:auto-resize=256,128,64,48,32,16 assets\icons\fatfloppy_icon.ico
+magick src\fatfloppy\assets\icons\fatfloppy_icon.png -define icon:auto-resize=256,128,64,48,32,16 assets\icons\fatfloppy_icon.ico
 ```
 
 ## Installer Features
