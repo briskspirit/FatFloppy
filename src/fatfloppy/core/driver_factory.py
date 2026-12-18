@@ -471,6 +471,8 @@ class DriverFactory:
                 drive_letter = kwargs.get("drive_letter", "A")
                 drive_size = kwargs.get("drive_size", "3.5")
                 options = {"double_step": True} if kwargs.get("double_step") else {}
+                if kwargs.get("northstar_format") is not None:
+                    options["northstar_format"] = kwargs["northstar_format"]
                 if kwargs.get("drive_settings") is not None:
                     options["drive_settings"] = kwargs["drive_settings"]
                 return driver_class(

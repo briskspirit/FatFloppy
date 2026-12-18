@@ -65,7 +65,9 @@ class DiskOperationWorker(QThread):
                     inspect.Parameter.VAR_KEYWORD,
                 ):
                     call.arguments.setdefault(name, callback)
-            with report_drive_activity(self.drive_activity.emit):
+            with report_drive_activity(
+                self.drive_activity.emit, self._cancelled.is_set
+            ):
                 self.result = self.operation(*call.args, **call.kwargs)
         except Exception as exc:
             self.error = exc

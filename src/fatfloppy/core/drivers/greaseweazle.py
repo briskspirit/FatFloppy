@@ -9,6 +9,8 @@ from ..drive_activity import drive_activity
 from ..drive_settings import DriveSettings, DriveSettingsError, temporary_drive_settings
 from ..drivers.base_driver import DiskIODriver
 from ..format_profile import FormatProfile
+from ..northstar import NORTHSTAR_FORMATS, is_northstar, northstar_geometry
+from ..northstar_drive import NorthStarDrive
 from ..physical_format import PhysicalFormat, TrackFormat
 from ..sectors import SectorMetadata
 from ..utils.logging_config import get_logger
@@ -303,6 +305,7 @@ class GreaseweazleDriver(DiskIODriver):
         *,
         double_step: bool = False,
         drive_settings: Optional[DriveSettings] = None,
+        northstar_format: Optional[str] = None,
     ):
         """
         Initializes the GreaseweazleDriver.
@@ -331,14 +334,24 @@ class GreaseweazleDriver(DiskIODriver):
         self.double_step = double_step
         self.drive_settings = drive_settings or DriveSettings()
         self.physical_format: Optional[PhysicalFormat] = None
-        self._read_only = False
+        self.northstar_format = northstar_format
+        if northstar_format is not None:
+            if (
+                drive_size != DRIVE_SIZE_5_25
+                or northstar_format not in NORTHSTAR_FORMATS
+            ):
+                raise ValueError(
+                    'Select a supported North Star format and a 5.25" drive'
+                )
+            self.image_data = b""
+        self._read_only = northstar_format is not None
         self._formatting = False
         self._motor_active = False
         self.write_block_reason: Optional[str] = None
         self.last_write_error: Optional[str] = None
         self._flush_progress: Optional[tuple[int, int]] = None
         self.verify_writes: bool = True
-        self.uses_physical_heads: bool = True
+        self.uses_physical_heads: bool = northstar_format is None
 
         self.initialized: bool = False
         self.dirty_sectors: dict[tuple[int, int], dict[int, bytes]] = {}
@@ -376,7 +389,7 @@ class GreaseweazleDriver(DiskIODriver):
         Returns:
             True as geometry override is allowed.
         """
-        return True
+        return self.northstar_format is None
 
     @property
     def dirty(self) -> bool:
@@ -420,7 +433,7 @@ class GreaseweazleDriver(DiskIODriver):
     @property
     def supports_in_place_formatting(self) -> bool:
         """Never offer a full-track rewrite when double stepping."""
-        return not self.double_step
+        return not self.double_step and self.northstar_format is None
 
     supports_new_image_creation: ClassVar[bool] = False
 
@@ -429,6 +442,8 @@ class GreaseweazleDriver(DiskIODriver):
         """Allow full-track replacement only during explicit media formatting."""
         if self.read_only:
             raise PermissionError("Physical drive opened read-only")
+        if self.northstar_format:
+            raise PermissionError("Use Write North Star Floppy to replace a recording")
         if self._formatting or self.dirty_tracks:
             raise OSError("Cannot start a format with pending physical changes")
         self._formatting = True
@@ -442,6 +457,12 @@ class GreaseweazleDriver(DiskIODriver):
         if self._motor_active:
             return operation()
         self.initialize()
+        if self.northstar_format:
+            # Browse, search and export a complete, immutable capture.
+            return operation()
+        return self._run_selected(operation)
+
+    def _run_selected(self, operation):
         result = []
 
         def selected():
@@ -679,6 +700,12 @@ class GreaseweazleDriver(DiskIODriver):
             "preferred_detection_method": "auto",
         }
 
+    def _connect(self):
+        self.drive_obj = util.Drive()(self.drive)
+        self.logger.debug(f"Opening USB device: {self.device_name or 'default'}")
+        drive_activity(f"Connecting to Greaseweazle · drive {self.drive}")
+        self.usb = open_board(self.device_name)
+
     def initialize(self) -> None:
         """
         Connects to the Greaseweazle USB device and measures the drive's RPM.
@@ -693,10 +720,24 @@ class GreaseweazleDriver(DiskIODriver):
             self.logger.debug("Driver already initialized")
             return
 
-        self.drive_obj = util.Drive()(self.drive)
-        self.logger.debug(f"Opening USB device: {self.device_name or 'default'}")
-        drive_activity(f"Connecting to Greaseweazle · drive {self.drive}")
-        self.usb = open_board(self.device_name)
+        self._connect()
+        if self.northstar_format:
+            self.write_block_reason = "Unverified North Star filesystem"
+            self.image_data = b""
+            try:
+                drive = NorthStarDrive(
+                    self.usb, self.northstar_format, self.double_step
+                )
+                self.image_data = self._run_selected(drive.capture)
+                self.measured_rpm = drive.rpm
+                self.drive_ticks_per_rev = drive.ticks
+                self.physical_format = drive.geometry
+                self.initialized = True
+            except Exception:
+                self.close()
+                raise
+            return
+
         drive_activity(f"Measuring drive {self.drive} speed")
 
         self.logger.debug("Attempting to measure drive RPM")
@@ -885,6 +926,13 @@ class GreaseweazleDriver(DiskIODriver):
         """
         self.logger.debug(f"Reading sector C:{cylinder} H:{head} LS:{sector}")
         self.initialize()
+        if self.northstar_format:
+            pf = self.physical_format
+            pf.validate_chs(cylinder, head, sector)
+            if len(self.image_data) != pf.total_bytes:
+                raise OSError("Reopen the North Star disk to refresh its contents")
+            start = (cylinder * 10 + sector) * pf.bytes_per_sector
+            return self.image_data[start : start + pf.bytes_per_sector]
         physical_id = self._physical_sector_id(cylinder, head, sector)
         track_id = (cylinder, head)
 
@@ -927,6 +975,17 @@ class GreaseweazleDriver(DiskIODriver):
         self.logger.debug("Setting physical format for Greaseweazle driver")
         if not isinstance(physical_format, PhysicalFormat):
             raise TypeError("physical_format must be a PhysicalFormat object")
+        if self.northstar_format:
+            if physical_format != northstar_geometry(
+                NORTHSTAR_FORMATS[self.northstar_format]
+            ):
+                raise ValueError("Cannot override the North Star recording format")
+            self.physical_format = copy.deepcopy(physical_format)
+            return
+        if is_northstar(physical_format):
+            raise ValueError(
+                "Select a North Star recording format when opening the drive"
+            )
         if self.double_step and not _double_step_geometry(physical_format):
             raise ValueError("Double stepping requires up to 40 cylinders at 300 RPM")
 
@@ -1018,6 +1077,8 @@ class GreaseweazleDriver(DiskIODriver):
         """
         if self.read_only:
             raise PermissionError("Physical drive opened read-only")
+        if self.northstar_format:
+            raise PermissionError("Raw North Star sector writes are disabled")
         if self.write_block_reason and not self._formatting:
             raise PermissionError(self.write_block_reason)
         if self.physical_format is None:
