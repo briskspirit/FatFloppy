@@ -38,6 +38,7 @@ see that module's docstring for the public sources):
 """
 
 import struct
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, ClassVar, Optional
@@ -59,9 +60,11 @@ from ..apollo_wbak import (
     HEADS,
     IMAGE_SIZE,
     SECTORS_PER_TRACK,
+    STORAGE_HEADER_SIZE,
     apollo_time_to_datetime,
 )
 from ..format_profile import FormatProfile
+from ..ownership import FileSpan
 from .fs_base import FileInfo, Filesystem
 
 _READ_ONLY_MSG = "AEGIS volumes are read-only"
@@ -435,6 +438,30 @@ class ApolloAegisFilesystem(Filesystem):
             return []
         lv_base = self._catalog.lv_base
         return sorted({d + lv_base for d in node.page_daddrs if d})
+
+    def iter_file_spans(self, path: str) -> Iterator[FileSpan]:
+        """Map the catalog's ordered LV pages to physical Apollo sectors."""
+        try:
+            node = self._lookup(path)
+        except FileNotFoundError:
+            return
+        if node.is_dir or node.missing:
+            return
+
+        hidden = STORAGE_HEADER_SIZE if node.header_stripped else 0
+        for page, daddr in enumerate(node.page_daddrs):
+            if not daddr:
+                # Sparse and damaged pages still occupy their logical offsets.
+                continue
+            lba = self._catalog.lv_base + daddr
+            start = hidden if page == 0 else 0
+            end = min(BLOCK, node.vtoce.length - page * BLOCK)
+            if start:
+                yield FileSpan(lba, 0, start, None, "header")
+            if end > start:
+                yield FileSpan(lba, start, end - start, page * BLOCK + start - hidden)
+            if end < BLOCK:
+                yield FileSpan(lba, end, BLOCK - end, None, "slack")
 
     def get_disk_map_layout(self) -> dict[str, Any]:
         self._initialize()
