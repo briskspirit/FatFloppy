@@ -51,6 +51,7 @@ from ..core.controller import DiskController
 from ..core.driver_factory import DriverFactory
 from ..core.drivers import GREASEWEAZLE_AVAILABLE
 from ..core.h17_recording import H17_FORMATS, h17_image_format
+from ..core.mits_recording import MITS_FORMATS, mits_image_format
 from ..core.northstar import NORTHSTAR_FORMATS
 from ..core.utils.logging_config import get_logger
 from .dialogs import recording_label
@@ -60,6 +61,7 @@ from .h17_write import write_h17_floppy
 from .hex_viewer import HexViewer
 from .managers import DiskManager, EditorManager, FileManager, SettingsManager
 from .managers.file_manager import _node_source_path
+from .mits_write import write_mits_floppy
 from .models import FileSystemNode
 from .northstar_write import image_recording as northstar_image_format
 from .northstar_write import write_northstar_floppy
@@ -85,7 +87,11 @@ def image_recording(controller) -> Optional[str]:
     """Resolve the hard-sector recording a mounted image can supply."""
     if controller is None:
         return None
-    return northstar_image_format(controller) or h17_image_format(controller)
+    return (
+        northstar_image_format(controller)
+        or h17_image_format(controller)
+        or mits_image_format(controller)
+    )
 
 
 def _get_platform_font_size() -> int:
@@ -1022,6 +1028,12 @@ class FileBrowserApp(QMainWindow):
         )
         self.write_h17_action.setEnabled(False)
         self.write_h17_action.triggered.connect(lambda: write_h17_floppy(self))
+        self.write_mits_action = file_menu.addAction("Write MITS Altair Floppy…")
+        self.write_mits_action.setStatusTip(
+            "Write and verify a complete 8-inch or Mini Disk DSK image on a hard-sectored floppy"
+        )
+        self.write_mits_action.setEnabled(False)
+        self.write_mits_action.triggered.connect(lambda: write_mits_floppy(self))
         self.close_disk_action = QAction("Close Disk", self)
         self.close_disk_action.setShortcut(QKeySequence.StandardKey.Close)
         self.close_disk_action.setStatusTip(
@@ -1209,6 +1221,7 @@ class FileBrowserApp(QMainWindow):
         recording = image_recording(c) if self.greaseweazle_available else None
         self.write_northstar_action.setEnabled(recording in NORTHSTAR_FORMATS)
         self.write_h17_action.setEnabled(recording in H17_FORMATS)
+        self.write_mits_action.setEnabled(recording in MITS_FORMATS)
         self.close_disk_action.setEnabled(bool(driver))
         self.choose_profile_action.setEnabled(
             bool(driver and driver.driver_category == "physical")
