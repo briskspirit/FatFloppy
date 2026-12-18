@@ -28,7 +28,7 @@ def test_offline_picker_defaults_and_drive_bus(drive_dialog):
     assert d.get_selection() == ("A", "3.5", {})
     assert d.ok_button.isEnabled() and not d.allow_writes.isChecked()
     assert d.double_step.isHidden()
-    for drive in ("A", "B", "0", "1", "2"):
+    for drive in ("A", "B", "0", "1", "2", "3"):
         d.drive_combo.setCurrentIndex(d.drive_combo.findData(drive))
         assert d.get_selection()[0] == drive
 

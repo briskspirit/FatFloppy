@@ -683,7 +683,7 @@ class DiskController:
             source: Path to disk image file or physical drive identifier.
             disk_type: Type of disk (IMG, IMD, H17, PHYSICAL, etc.); "auto"
                 (the default) content-detects the right driver.
-            drive_letter: PC drive A/B or Shugart select 0/1/2.
+            drive_letter: PC drive A/B or Shugart select 0/1/2/3.
             drive_size: Physical drive size hint (3.5 or 5.25).
             format_info: Optional format parameters to apply.
             allow_physical_writes: Explicit opt-in for this physical session only.

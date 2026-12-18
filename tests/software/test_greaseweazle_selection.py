@@ -19,6 +19,7 @@ from fatfloppy.core.drivers import greaseweazle as gw
         ("0", BusType.Shugart, 0),
         ("1", BusType.Shugart, 1),
         ("2", BusType.Shugart, 2),
+        ("3", BusType.Shugart, 3),
     ],
 )
 def test_drive_selects_correct_bus_on_requested_device(

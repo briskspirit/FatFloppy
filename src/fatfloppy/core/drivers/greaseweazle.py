@@ -49,7 +49,7 @@ MAX_DOUBLE_STEP_CYLINDERS = 40
 DRIVE_LETTER_A = "A"
 DRIVE_LETTER_B = "B"
 # Greaseweazle treats PC drive letters and Shugart select lines differently.
-VALID_DRIVE_LETTERS = [DRIVE_LETTER_A, DRIVE_LETTER_B, "0", "1", "2"]
+VALID_DRIVE_LETTERS = [DRIVE_LETTER_A, DRIVE_LETTER_B, "0", "1", "2", "3"]
 
 DRIVE_SIZE_3_5 = "3.5"
 DRIVE_SIZE_5_25 = "5.25"
@@ -308,7 +308,7 @@ class GreaseweazleDriver(DiskIODriver):
         Args:
             device_name: The serial number or path of the Greaseweazle device.
                          If None, the default device is used.
-            drive: PC cable letter ("A", "B") or Shugart select ("0", "1", "2").
+            drive: PC cable letter ("A", "B") or Shugart select ("0", "1", "2", "3").
             drive_size: The physical size of the drive ("3.5", "5.25", etc.).
             double_step: Read 40-track media in an 80-track 5.25" drive.
 
@@ -964,7 +964,7 @@ class GreaseweazleDriver(DiskIODriver):
         if drive_letter not in VALID_DRIVE_LETTERS:
             return (
                 False,
-                f"Invalid drive: {drive_letter}. Choose PC A or B, or Shugart 0, 1 or 2.",
+                f"Invalid drive: {drive_letter}. Choose PC A or B, or Shugart 0, 1, 2 or 3.",
             )
 
         if drive_size not in VALID_DRIVE_SIZES:

@@ -300,7 +300,7 @@ class DriveSelectionDialog(QDialog):
         self.device.setToolTip("Optional serial port, e.g. COM4 or /dev/ttyACM0")
         form.addRow("Device port", self.device)
         self.drive_combo = QComboBox()
-        for letter in ("A", "B", "0", "1", "2"):
+        for letter in ("A", "B", "0", "1", "2", "3"):
             name = (
                 f"PC drive {letter}" if letter.isalpha() else f"Shugart select {letter}"
             )
