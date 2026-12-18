@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Select a Greaseweazle port, PC drive A/B or Shugart select 0–3. Read
+  40-track floppies in an 80-track 5.25" drive with double stepping.
+- Adjust drive select, step, settle and motor delays, apply a belt-drive
+  preset, or set pin 2 high or low. Overrides are temporary.
+- See live cylinder, head, elapsed time and verification progress. Cancel a
+  floppy-to-image copy before publication. Close a disk before swapping it
+  or reopen the drive with a known profile.
+- Exercise the physical drive path offline with a simulated Greaseweazle
+  board, including USB errors, real codecs and a per-layout test suite.
+
+### Changed
+
+- Pin the Greaseweazle client to [623f6d3](https://github.com/keirf/greaseweazle/commit/623f6d369904c60b3ba61ca9a90934d77723bfa4).
+- Keep the motor running during consecutive track reads and verified
+  write batches. Run USB and filesystem work outside the Qt event loop.
+
+### Fixed
+
+- Respect the software sector order on 8-inch CP/M disks, keep the H47
+  recording geometry during HDOS detection, and check H37 labels and FAT
+  parameters before enabling edits. Filter image-only physical profiles.
+- Report serial timeouts, missing index pulses, firmware errors and write
+  protection. Stop batches after an unresolved physical write and ask
+  before retrying on close.
+
 ## [0.3.0] - 2026-12-18
 
 ### Added

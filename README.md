@@ -9,7 +9,7 @@ read physical disks with a Greaseweazle.
 
 [Downloads](https://github.com/briskspirit/FatFloppy/releases) ·
 [Changelog](CHANGELOG.md) · [Supported formats](#whats-supported) ·
-[Installation](#installation) · [Using the disk map](#inspecting-a-disk) ·
+[Installation](#installation) · [Greaseweazle](#using-a-greaseweazle) · [Using the disk map](#inspecting-a-disk) ·
 [Building from source](#building-from-source)
 
 **New in 0.3.0** · Search a disk by
@@ -78,15 +78,18 @@ read-only or an IMD archive with repeated sector or track identities also
 opens for inspection. Keep the original capture when converting an archive.
 A sector image may omit timing, comments and other capture metadata.
 
-**Physical drives open read-only by default.** Greaseweazle supports
-soft-sectored FM/MFM media. The physical drive dialog offers experimental
-writes for the current session. Keep the same disk inserted throughout.
+**Physical drives open read-only by default.** FatFloppy supports selected
+IBM-style soft-sectored FM/MFM layouts for FAT12, 8-inch
+CP/M (including IMSAI), and Heathkit HDOS H37/H47. You can enable
+experimental writes for the current session. Keep the same disk inserted throughout.
 Comparing previously read sectors can miss a swap between similar disks.
 Use expendable media only. A failed write can leave some tracks changed
 even when verification reports an error. Keep the original disk write-protected and work on an image.
 
 Use image files for hard-sectored Heath H17, MITS Altair and North Star
-disks, Commodore 5.25" GCR media, Apollo floppies and RT-11 volumes.
+disks, Commodore media, DEC Rainbow, Apollo floppies and RT-11 volumes.
+The drive picker lists only compatible recording profiles. A file that opens
+as an image may need a different recording codec on the physical drive.
 
 ## Installation
 
@@ -175,6 +178,58 @@ After a successful export FatFloppy opens the new image.
 - If another program or window changed the open image, save pending text
   using **File > Save Edited File to Computer…** before reopening. This
   writes a single file to the host and keeps the editor changes pending.
+
+### Using a Greaseweazle
+
+1. Insert a write-protected disk. Choose **File > Open Physical Floppy**.
+   Leave the port blank for discovery or enter the serial device, such as
+   `COM4` or `/dev/ttyACM0`. Choose PC **A/B** or Shugart **0–3** to match
+   the cable and drive-select jumper. The numbers identify the hardware
+   select lines. Check the jumpers to identify each drive in a cabinet.
+2. Choose **3.5"**, **5.25"** or **8"** and start with **Auto-detect**.
+   For 40-track media in an 80-track 5.25" mechanism, enable **double step**.
+   This reads every other cylinder and accounts for a 360 RPM spindle when
+   reading a 300 RPM layout. Writes are disabled in this mode.
+3. Open **Drive settings…** if the mechanism needs different timing or a
+   specific level on pin 2. Check the summary next to the button before
+   opening. An empty setting leaves the board's current value alone.
+4. Browse, preview, extract, inspect sectors or search. The progress window
+   shows the current cylinder, head and elapsed time. A moving bar means the
+   total is still unknown. File batches and disk copies show measured progress.
+   **Save As…** copies decoded sectors to an image and verifies the result.
+   Cancel during copying to stop after the current track and keep the drive open.
+5. Use **File > Close Disk** before changing media. **Reopen with profile…**
+   keeps the drive connection settings and resets the write opt-in. Choose a
+   profile only if you know the disk layout. Changing the device port or
+   drive selection clears timing and pin overrides.
+
+#### Older drives and density selection
+
+Each timing can be adjusted separately. **Belt drive preset** fills in the
+following starting values for a slow mechanism. Check the drive manual before
+using them. This preset leaves the pin 2 choice alone.
+
+| Drive select | Step interval | Head settle | Motor spin-up |
+| ---: | ---: | ---: | ---: |
+| 50,000 µs | 25,000 µs | 15 ms | 1,000 ms |
+
+Leave **Pin 2** at **Unchanged** unless the drive or adapter documentation
+specifies **High** or **Low**. The level for double density depends on the
+mechanism and jumpers. Some 8-inch adapters use the line for a different
+signal. An explicit override requires a board that can read and set pin 2.
+See the [Greaseweazle pin options](https://github.com/keirf/greaseweazle/blob/623f6d369904c60b3ba61ca9a90934d77723bfa4/src/greaseweazle/tools/read.py#L247-L251).
+
+FatFloppy applies overrides before starting the motor, including the initial
+speed measurement, and restores the previous settings after each batch.
+A USB disconnect can prevent restoration. Check the board before using
+another drive if a restore fails. These options affect the drive interface
+even when the disk is open read-only.
+
+If a write fails, keep the original disk inserted. **Close Disk** offers
+**Retry**, **Discard** and **Cancel** when tracks are pending. Discard
+releases the drive without further writes. It cannot undo tracks already
+written. The browser edits files on supported formatted disks. It does
+not format blank physical media or write a whole image to a floppy.
 
 ### Inspecting a disk
 
@@ -478,9 +533,14 @@ entry and SHA-256 checksums.
 
 ### Verification and diagnostics
 
-Run `python -m pytest tests/software` for the software suite. The opt-in
-corpus test reads images from `FATFLOPPY_TEST_IMAGES`. After a PyInstaller
-build, run `python packaging/check_bundle.py <path-to-frozen-executable>`
+Run `python -m pytest tests/software` for the software suite. Run
+`python -m pytest -o addopts= -v tests/simulation` to check every eligible
+drive layout against the simulated board. Both suites run without USB
+hardware. The simulator decodes and re-encodes flux using the pinned client.
+It cannot prove bootability or model real electronics, alignment or wear.
+
+The opt-in corpus test reads images from `FATFLOPPY_TEST_IMAGES`.
+After a PyInstaller build, run `python packaging/check_bundle.py <path-to-frozen-executable>`
 to check the version, plugin registries and file hashes from reference images.
 Set `FATFLOPPY_LOG_LEVEL=DEBUG` before starting FatFloppy to log individual
 sector operations. The default level is `INFO`.
