@@ -2,6 +2,7 @@
 
 import struct
 
+from .h17_recording import H17_FORMATS, H17Recording
 from .physical_format import PhysicalFormat
 
 # Both stock Heath CP/M 2.2 disks in tests/resources/cpm_h17 contain
@@ -10,6 +11,13 @@ from .physical_format import PhysicalFormat
 _DPB = bytes.fromhex("14 00 03 07 00 5b 00 3f 00 c0 00 10 00 03 00")
 _XLAT = bytes([1, 2, 9, 10, 17, 18, 5, 6, 13, 14, 3, 4, 11, 12, 19, 20, 7, 8, 15, 16])
 _SYSTEM_BYTES = 3 * 10 * 256
+
+
+def is_h17_drive(driver) -> bool:
+    return (
+        getattr(driver, "driver_category", None) == "physical"
+        and getattr(driver, "h17_format", None) in H17_FORMATS
+    )
 
 
 def _h17_shape(geometry: PhysicalFormat) -> bool:
@@ -85,3 +93,67 @@ def bios_cpm_config(disk):
         ):
             return dpb
     return None
+
+
+def detect_h17_capture(disk, driver):
+    """Keep the drive's linear sector layout for both operating systems."""
+    from .filesystems.cpm_fs import CPMFilesystem
+    from .filesystems.hdos_fs import HDOSFilesystem
+
+    recording = H17Recording.from_driver(driver)
+    geometry = driver.physical_format
+    disk.set_geometry(geometry)
+    driver.h17_raw_export = False
+    hdos = HDOSFilesystem(disk)
+    if hdos.get_validity_score() >= hdos.validity_threshold:
+        # The raw driver has no independent profile for 80 tracks on one
+        # side. Its length also matches 40 tracks on two sides.
+        driver.h17_raw_export = recording.format != "h17.80.ss" and confirmed_hdos(
+            recording.data, geometry
+        )
+        return None, hdos.get_specific_config(), geometry
+    config = bios_cpm_config(disk)
+    if config:
+        driver.h17_raw_export = True
+    else:
+        # Retain the same recovery view as an H17 image, including ambiguity.
+        # A good directory score alone cannot authorize a physical write.
+        cpm = CPMFilesystem(disk)
+        if cpm.get_validity_score() >= cpm.validity_threshold:
+            config = cpm.get_specific_config()
+    return None, config, geometry
+
+
+def can_write_h17(driver, filesystem) -> bool:
+    """Require a matching recording, layout and complete, consistent catalog."""
+    from .filesystems.cpm_fs import CPMFilesystem
+    from .filesystems.hdos_fs import HDOSFilesystem
+
+    if (
+        not is_h17_drive(driver)
+        or not isinstance(filesystem, (HDOSFilesystem, CPMFilesystem))
+        or filesystem.disk.driver is not driver
+        or filesystem.disk.physical_format != driver.physical_format
+    ):
+        return False
+    try:
+        recording = H17Recording.from_driver(driver)
+        if isinstance(filesystem, CPMFilesystem):
+            config = bios_cpm_config(filesystem.disk)
+            return (
+                config is not None
+                and not filesystem.inferred_layouts
+                and filesystem.dpb == config
+                and not any(recording.volumes)
+            )
+        if not confirmed_hdos(recording.data, driver.physical_format):
+            return False
+        filesystem._prepare_mutation()
+        # H17 cylinder zero uses volume zero. A distribution disk may use
+        # zero everywhere, including the HDOS label itself.
+        first = driver.physical_format.heads * 10
+        return recording.volumes == bytes(first) + bytes(
+            [filesystem.label.volume_number]
+        ) * (len(recording.volumes) - first)
+    except (OSError, ValueError):
+        return False

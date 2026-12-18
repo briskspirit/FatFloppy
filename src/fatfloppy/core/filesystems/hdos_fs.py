@@ -956,11 +956,17 @@ class HDOSFilesystem(Filesystem):
 
         # A physical geometry controls the decoder. Imposing the canonical
         # H17 image layout would try to decode H47 MFM tracks as 10-sector FM.
-        physical = self.disk.driver.driver_category == "physical"
-        if physical and original_pf is None:
+        # H17 containers also carry the actual cylinder and head count.
+        # Replacing a two-sided layout with 40 single-sided tracks before
+        # reading the directory addresses the wrong sectors.
+        fixed_geometry = (
+            self.disk.driver.driver_category == "physical"
+            or self.disk.driver.driver_type == "H17"
+        )
+        if fixed_geometry and original_pf is None:
             return 0
         try:
-            if not physical:
+            if not fixed_geometry:
                 self.disk.set_geometry(self._canonical_image_geometry())
 
             self._initialize()
@@ -969,7 +975,7 @@ class HDOSFilesystem(Filesystem):
             self.logger.debug(f"HDOS validation failed: {e}")
             self._cached_validity_score = 0
         finally:
-            if original_pf and not physical:
+            if original_pf and not fixed_geometry:
                 self.disk.set_geometry(original_pf)
             if self._cached_validity_score == 0:
                 self._init_completed = False
