@@ -29,7 +29,6 @@ MITS_SYSTEM_TRACK_DATA_END = 131
 MITS_SYSTEM_TRACK_STOP_BYTE_POS = 131
 MITS_SYSTEM_TRACK_CHECKSUM_START = 131
 MITS_SYSTEM_TRACK_CHECKSUM_END = 137
-MITS_SYSTEM_TRACK_CHECKSUM_COUNT = 6
 
 MITS_DATA_TRACK_DATA_START = 7
 MITS_DATA_TRACK_DATA_END = 135
@@ -915,10 +914,8 @@ class MITSDSKDriver(DiskIODriver):
             partial = (partial - sector_bytes[2]) & 0xFF
             partial = (partial - sector_bytes[2]) & 0xFF
             checksum = partial & 0xFF
-            # [131] = stop byte 0xFF, [132-136] = checksum copies
-            return bytes(
-                [MITS_STOP_BYTE] + [checksum] * (MITS_SYSTEM_TRACK_CHECKSUM_COUNT - 1)
-            )
+            # The four bytes after the checksum belong to the original recording.
+            return bytes([MITS_STOP_BYTE, checksum]) + sector_bytes[133:137]
         else:
             # Data tracks: byte [4] is the additive checksum byte. The validator
             # accepts the sector iff (over payload = bytes[0:136], where byte

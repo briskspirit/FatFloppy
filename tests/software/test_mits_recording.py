@@ -146,3 +146,17 @@ def test_formatted_cpm_image_can_be_written_with_bios_sector_ids(
             assert frame[135:] == b"\xff\0"
     assert c.read_stored_file("/NEW.BIN") == bytes(range(256)) * 8
     c.close_disk()
+
+
+def test_lifeboat_directory_update_preserves_unused_system_frame_bytes(tmp_path):
+    source = RESOURCES / "lifeboat_cpm22_8inch.dsk"
+    path = tmp_path / "copy.dsk"
+    original = source.read_bytes()
+    path.write_bytes(original)
+    c = DiskController()
+    assert c.open_disk(str(path))
+    assert c.import_file("/", "UNIT.BIN", b"*" * 1024)
+    result = mits_image_recording(c)
+    for pos in range(0, 6 * 32 * 137, 137):
+        assert result.data[pos + 133 : pos + 137] == original[pos + 133 : pos + 137]
+    c.close_disk()
