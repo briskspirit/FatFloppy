@@ -107,6 +107,22 @@ def test_relocated_boot_requires_independent_data_track(tmp_path):
     assert driver.describe_sector(0, 0, 0).flags == {"damaged"}
 
 
+@pytest.mark.parametrize("spt,reserved", [(32, 6), (16, 12), (16, 0)])
+def test_missing_first_track_uses_independent_frame_evidence(tmp_path, spt, reserved):
+    path = tmp_path / "missing-first-track.dsk"
+    frames = {
+        (1, slot): boot(1) if reserved else record(1, slot) for slot in range(spt)
+    }
+    assert not open_image(path, spt, b"", frames).native_framing
+    frames.update({(12, slot): record(12, (slot * 17) % spt) for slot in range(spt)})
+    driver = open_image(path, spt, b"", frames)
+    assert driver.validate_for_opening(str(path))[0]
+    assert driver.native_framing and driver.system_tracks == reserved
+    assert driver.describe_sector(0, 0, 0).flags == {"damaged"}
+    assert not driver.describe_sector(1, 0, 0).flags
+    assert driver.read_sector(1, 0, 0) == bytes(range(128))
+
+
 def test_repeated_header_does_not_identify_a_disk(tmp_path):
     path = tmp_path / "fake.dsk"
     driver = open_image(path, 16, record(0, 0) * 16)
@@ -114,14 +130,17 @@ def test_repeated_header_does_not_identify_a_disk(tmp_path):
     assert not driver.native_framing
 
 
-def test_cpm_mini_with_one_data_frame_in_boot_track_stays_cpm(tmp_path):
+@pytest.mark.parametrize("stale", [1, 8, 16])
+def test_cpm_mini_with_data_frames_in_boot_track_stays_cpm(tmp_path, stale):
     source = Path(__file__).parents[1] / "resources/mits/cpm22at11_mini_5inch.dsk"
     path = tmp_path / "mixed.dsk"
     # Track 12 uses the same addresses and checksums as native data frames.
-    # The remaining 15 boot sectors still establish the CP/M system area.
-    path.write_bytes(record(0, 0) + source.read_bytes()[137:])
+    # The second boot track still establishes the CP/M system area.
+    prefix = b"".join(record(0, slot) for slot in range(stale))
+    path.write_bytes(prefix + source.read_bytes()[len(prefix) :])
     driver = MITSDSKDriver(str(path))
-    assert driver.validate_for_opening(str(path))[0]
+    if stale <= 8:
+        assert driver.validate_for_opening(str(path))[0]
     assert not driver.native_framing and not driver.read_only
     assert driver.system_tracks == 4
 

@@ -96,37 +96,44 @@ def _native_system_tracks(data: bytes, spt: int) -> Optional[int]:
     """Identify native framing separately from the writable CP/M variants."""
     mini = spt == MITS_MINI_SECTORS_PER_TRACK
     reserved = MITS_MINI_NATIVE_SYSTEM_TRACKS if mini else MITS_SYSTEM_TRACK_COUNT
-    boot = addressed_boot = first_data = cpm_boot = 0
-    for slot in range(spt):
-        start = slot * MITS_PHYSICAL_SECTOR_SIZE
-        frame = data[start : start + MITS_PHYSICAL_SECTOR_SIZE]
-        cpm_boot += _valid_cpm_boot_frame(frame, 0)
-        # CP/M boot frames with byte 2 == 1 also pass the native checksum.
-        if (
-            _native_boot_checksum(frame)
-            and frame[2] != 1
-            and frame[0] & MITS_TRACK_FLAG_MASK
-        ):
-            boot += 1
-            addressed_boot += frame[0] == MITS_TRACK_FLAG_MASK
-        # The multiplier also works for the unskewed mini (17 mod 16 == 1).
-        if valid_native_data_frame(frame, 0, (slot * 17) % spt):
-            first_data += 1
+    boot_candidate = data_candidate = first_data = False
+    # A missing first track need not hide an intact directory and files.
+    # Evidence from track 1 alone must be corroborated outside the boot area.
+    for track in (0, 1):
+        boot = addressed_boot = records = cpm_boot = 0
+        for slot in range(spt):
+            start = (track * spt + slot) * MITS_PHYSICAL_SECTOR_SIZE
+            frame = data[start : start + MITS_PHYSICAL_SECTOR_SIZE]
+            cpm_boot += _valid_cpm_boot_frame(frame, track)
+            # CP/M boot frames with byte 2 == 1 also pass the native checksum.
+            if (
+                _native_boot_checksum(frame)
+                and frame[2] != 1
+                and frame[0] & MITS_TRACK_FLAG_MASK
+            ):
+                boot += 1
+                addressed_boot += frame[0] == track | MITS_TRACK_FLAG_MASK
+            # The multiplier also works for the unskewed mini (17 mod 16 == 1).
+            records += valid_native_data_frame(frame, track, (slot * 17) % spt)
 
-    if addressed_boot >= MITS_VALIDATION_MIN_COUNT:
-        return reserved
-    if first_data >= MITS_VALIDATION_MIN_COUNT:
+        # CP/M also has correctly addressed data frames on track 12. Check
+        # both system tracks before trusting leftover data on its first one.
+        if cpm_boot >= MITS_VALIDATION_MIN_COUNT:
+            return None
+        if track == 0:
+            if addressed_boot >= MITS_VALIDATION_MIN_COUNT:
+                return reserved
+            first_data = records >= MITS_VALIDATION_MIN_COUNT
+        boot_candidate |= boot >= MITS_VALIDATION_MIN_COUNT
+        data_candidate |= records >= (1 if track == 0 else MITS_VALIDATION_MIN_COUNT)
+
+    if first_data:
         return 0 if mini else reserved
-
-    # CP/M also has correctly addressed data frames on track 12. One
-    # leftover data sector in its boot track cannot identify a native disk.
-    if cpm_boot >= MITS_VALIDATION_MIN_COUNT:
-        return None
 
     # Some distributed boot images retain track IDs from a different
     # location. Require corroborating checksums and sector IDs outside
     # the system area before accepting these or a sparse data-only disk.
-    if boot < MITS_VALIDATION_MIN_COUNT and not first_data:
+    if not (boot_candidate or data_candidate):
         return None
     start = MITS_MINI_NATIVE_SYSTEM_TRACKS * spt * MITS_PHYSICAL_SECTOR_SIZE
     matches = 0
@@ -138,7 +145,7 @@ def _native_system_tracks(data: bytes, spt: int) -> Optional[int]:
             matches += 1
         start += MITS_PHYSICAL_SECTOR_SIZE
     if matches >= MITS_VALIDATION_MIN_COUNT:
-        return 0 if mini and boot < MITS_VALIDATION_MIN_COUNT else reserved
+        return 0 if mini and not boot_candidate else reserved
     return None
 
 
