@@ -18,7 +18,7 @@ from .filesystem_factory import create_filesystem, get_filesystem_class_by_type
 from .filesystems.fs_base import Filesystem
 from .format_profile import FormatProfile
 from .image_verification import conversion_payload, verify_conversion
-from .northstar_mount import capture_bytes, is_northstar_drive
+from .northstar_mount import can_write_northstar, capture_bytes, is_northstar_drive
 from .physical_format import PhysicalFormat, TrackFormat
 from .utils.logging_config import get_logger
 
@@ -1056,6 +1056,8 @@ class DiskController:
         nested_target = self._write_target.get()
         if nested_target is not None:
             return operation(nested_target) is not False
+        if is_northstar_drive(self.driver):
+            return self._mutate_northstar(operation)
         if self.driver.driver_category == "physical":
             return operation(self.filesystem) is not False
         original_driver = self.driver
@@ -1119,6 +1121,51 @@ class DiskController:
             if not published:
                 raise
             self.logger.warning(f"Image saved, but staging cleanup failed: {exc}")
+        return True
+
+    def _mutate_northstar(
+        self, operation: Callable[[Filesystem], Optional[bool]]
+    ) -> bool:
+        """Validate a complete NSI edit before asking the drive to write any track."""
+        driver = self.driver
+        filesystem = self.filesystem
+        original = capture_bytes(driver)
+        with tempfile.TemporaryDirectory(prefix=".fatfloppy-nsi-") as staging_dir:
+            staged = Path(staging_dir) / "capture.nsi"
+            candidate = self._open_northstar_copy(staged, original)
+            try:
+                # The regular NSI transaction also reopens the *edited* image
+                # and verifies its complete bytes, filesystem and allocation map.
+                if not candidate._mutate(operation):
+                    return False
+                replacement = candidate.driver.image_bytes()
+            finally:
+                candidate.close_disk()
+
+        if (
+            self.driver is not driver
+            or self.filesystem is not filesystem
+            or capture_bytes(driver) != original
+        ):
+            raise OSError("The active disk changed during the operation")
+        self._require_writable()
+        try:
+            driver.apply_northstar_image(replacement)
+            refreshed = self._create_filesystem_with_config()
+            if capture_bytes(driver) != replacement or not can_write_northstar(
+                driver, refreshed
+            ):
+                raise OSError("Could not verify the updated North Star disk")
+            self.filesystem = refreshed
+        except Exception:
+            # A partial physical write cannot be rolled back or retried safely.
+            # Never show the old catalog as the contents of the changed disk.
+            driver.read_only = True
+            driver.image_data = b""
+            self.filesystem = None
+            self.active_filesystem_config = None
+            self._cached_format_name = None
+            raise
         return True
 
     def _apply_user_format(self, format_info: dict[str, Any]) -> None:

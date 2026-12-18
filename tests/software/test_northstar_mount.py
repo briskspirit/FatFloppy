@@ -168,3 +168,95 @@ def test_export_abort_preserves_previous_target_and_drive(mount, monkeypatch, tm
     assert target.read_bytes() == b"previous copy"
     assert c.driver is source and source.initialized
     assert list(tmp_path.iterdir()) == [target]
+
+
+@pytest.fixture
+def writes(monkeypatch):
+    replacements = []
+
+    def apply(driver, replacement):
+        assert not driver.read_only and not driver.write_block_reason
+        replacements.append(replacement)
+        driver.image_data = replacement
+
+    monkeypatch.setattr(GreaseweazleDriver, "apply_northstar_image", apply)
+    return replacements
+
+
+@pytest.mark.parametrize("marker", [0x10, 0x90, 0xB0, 0xF0])
+def test_cpm_edit_reloads_catalog_and_preserves_system(mount, writes, marker):
+    raw, data = _image(marker)
+    c = mount(raw, writable=True)
+    assert c.filesystem.filesystem_type == "CPM"
+    assert c.read_stored_file("/U3:SAMPLE.BIN") == data
+    assert c.import_file("/", "NEW.BIN", b"x" * 128)
+    assert c.read_file("/NEW.BIN") == b"x" * 128
+    assert c.write_file("/NEW.BIN", b"y" * 256)
+    assert c.read_file("/NEW.BIN") == b"y" * 256
+    assert c.delete_item("/NEW.BIN")
+    assert not any(f.name == "NEW.BIN" for f in c.filesystem.list_directory("/"))
+    assert c.read_stored_file("/U3:SAMPLE.BIN") == data
+    system = 30 * 256 if marker == 0x10 else 20 * 512
+    assert len(writes) == 3
+    assert all(replacement[:system] == raw[:system] for replacement in writes)
+    assert not c.pending_physical_writes
+
+
+def test_nsdos_stages_one_edit_and_rejects_failed_reopen(mount, writes, monkeypatch):
+    raw = image(sides=2)
+    c = mount(raw, writable=True)
+    with pytest.raises(ValueError, match="BASIC"):
+        c.write_file("/CHESS/SD", b"too short")
+    replacement = b"Y" * 1024
+
+    def fail_verification(staged, filesystem):
+        assert filesystem.disk.driver.driver_type == "IMG"
+        assert staged.read_bytes()[349 * 512 : 351 * 512] == replacement
+        raise OSError("failed independent reopen")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            DiskController, "_verify_archive_edit", staticmethod(fail_verification)
+        )
+        with pytest.raises(OSError, match="independent reopen"):
+            c.write_file("/CHESS/SD", replacement)
+    assert not writes and c.driver.image_data == raw
+    assert c.write_file("/CHESS/SD", replacement)
+    assert c.read_stored_file("/CHESS/SD") == replacement
+    raw[349 * 512 : 351 * 512] = replacement
+    assert writes == [raw]
+    assert c.import_file("/", "NATIVE", b"first")
+    assert c.read_file("/NATIVE").startswith(b"first")
+    assert c.delete_item_recursive("/NATIVE")
+    assert [f.name for f in c.filesystem.list_directory("/")] == ["GO", "CHESS/SD"]
+
+
+def test_physical_failure_invalidates_catalog_without_retry(
+    mount, writes, monkeypatch, tmp_path
+):
+    c = mount(image(), writable=True)
+
+    def failed_apply(replacement):
+        writes.append(replacement)
+        raise OSError("failed physical verification")
+
+    monkeypatch.setattr(c.driver, "apply_northstar_image", failed_apply)
+    with pytest.raises(OSError, match="physical verification"):
+        c.import_file("/", "NEW", b"data")
+    assert not c.filesystem and c.write_block_reason and not c.pending_physical_writes
+    assert c.disk.inspect_sector(0).data is None
+    assert not c.write_file("/NEW", b"retry")
+    with pytest.raises(OSError, match="Reopen"):
+        c.export_disk(str(tmp_path / "stale.nsi"), "IMG")
+    assert not (tmp_path / "stale.nsi").exists()
+    c.close_disk()
+    assert len(writes) == 1
+
+
+def test_wrong_postwrite_snapshot_cannot_reuse_old_catalog(mount, monkeypatch):
+    c = mount(image(), writable=True)
+    monkeypatch.setattr(c.driver, "apply_northstar_image", lambda _replacement: None)
+    with pytest.raises(OSError, match="verify the updated"):
+        c.import_file("/", "NEW", b"data")
+    assert not c.driver.image_data and c.driver.read_only
+    assert not c.filesystem and not c.pending_physical_writes
