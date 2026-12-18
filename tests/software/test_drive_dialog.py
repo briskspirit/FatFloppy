@@ -51,3 +51,19 @@ def test_double_stepping_locks_writes_and_filters_geometry(drive_dialog):
     assert d.double_step.isHidden() and not d.double_step.isChecked()
     assert d.get_selection()[2]["cylinders"] == 77
     assert d.allow_writes.isEnabled() and not d.allow_writes.isChecked()
+
+
+def test_image_only_recordings_never_appear_as_physical_profiles(drive_dialog):
+    from fatfloppy.core.controller import DiskController
+    from fatfloppy.core.drivers.greaseweazle import GreaseweazleDriver
+
+    d = drive_dialog
+    d.size_combo.setCurrentIndex(d.size_combo.findData("5.25"))
+    assert d.format_combo.findData("hdos_5.25_100k") == -1
+    assert d.format_combo.findData("cpm_5.25_100k") == -1
+    c = DiskController()
+    c._drive_size_hint = "5.25"
+    c.driver = GreaseweazleDriver(drive_size="5.25")
+    for name in ("hdos_5.25_100k", "cpm_5.25_100k", "ibm_3.5_1.44m"):
+        with pytest.raises(ValueError, match="incompatible"):
+            c._apply_user_format({"format_name": name})

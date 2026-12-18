@@ -407,20 +407,13 @@ class DriveSelectionDialog(QDialog):
         self.format_widgets["rpm_combo"].setEnabled(not stepping)
 
         try:
+            from ..core.drivers.greaseweazle import supports_physical_profile
             from ..core.filesystem_registry import FilesystemRegistry
 
             all_formats = FilesystemRegistry.get_all_formats()
             for name, profile in all_formats.items():
-                if (
-                    drive_size in profile.media_sizes
-                    and not profile.physical_format.read_only_image
-                    and (
-                        not stepping
-                        or (
-                            profile.physical_format.cylinders <= 40
-                            and profile.physical_format.rpm == 300
-                        )
-                    )
+                if drive_size in profile.media_sizes and supports_physical_profile(
+                    profile, double_step=stepping
                 ):
                     self.format_combo.addItem(f"{profile.description} ({name})", name)
         except Exception as e:

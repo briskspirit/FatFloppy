@@ -1079,6 +1079,19 @@ class DiskController:
         elif "format_name" in format_info:
             profile = self.get_format_by_name(format_info["format_name"])
             if profile:
+                if self.driver.driver_category == "physical":
+                    from .drivers.greaseweazle import supports_physical_profile
+
+                    if (
+                        self._drive_size_hint not in profile.media_sizes
+                        or not supports_physical_profile(
+                            profile, double_step=self.driver.double_step
+                        )
+                    ):
+                        raise ValueError(
+                            f"{profile.name} is incompatible with this drive or "
+                            "requires an unsupported recording format."
+                        )
                 self._cached_format_name = profile.name
                 physical_format = profile.physical_format
                 filesystem_config = profile.filesystem_config
