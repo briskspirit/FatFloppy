@@ -26,8 +26,8 @@ class SimulatedBoard:
     sample_freq = 24_000_000
 
     def __init__(self, monkeypatch, pf, data, *, drive="A", step=1, rpm=None):
-        """Load sector-ID ordered bytes, generating flux lazily on first read."""
-        assert len(data) == pf.total_bytes
+        """Load sector-ID ordered bytes or None for spinning, unrecorded media."""
+        assert data is None or len(data) == pf.total_bytes
         self.pf = pf
         self.data = data
         self.drive = util.Drive()(drive)
@@ -143,7 +143,12 @@ class SimulatedBoard:
 
     def _source_track(self, cylinder, head):
         logical, half_track = divmod(cylinder, self.step)
-        if half_track or logical >= self.pf.cylinders or head >= self.pf.heads:
+        if (
+            self.data is None
+            or half_track
+            or logical >= self.pf.cylinders
+            or head >= self.pf.heads
+        ):
             # No recorded sector headers, but the spindle still turns.
             return self._revolution([200] * (self.ticks // 200))
         tf = self.pf.get_track_format(logical, head)
