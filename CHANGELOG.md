@@ -9,10 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Read North Star 10-sector SSSD, SSDD and DSDD disks through Greaseweazle.
+  Inspect the captured sectors, save verified NSI images and edit files on
+  supported North Star DOS and CP/M disks.
+- Write a complete North Star image to hard-sectored media, including blank
+  disks, with Greaseweazle firmware 1.6 or newer. Verify the recorded bytes,
+  sync timing and the complete disk before reporting success.
+- Try a virtual North Star Horizon disk with `python -m tests.simulation.demo --northstar`.
+  The simulator models sector holes, spindle speed and FM/MFM transitions.
 - Select a Greaseweazle port, PC drive A/B or Shugart select 0–3. Read
   40-track floppies in an 80-track 5.25" drive with double stepping.
 - Adjust drive select, step, settle and motor delays, apply a belt-drive
-  preset, or set pin 2 high or low. Overrides are temporary.
+  preset or the slower Shugart SA400 timing, or set pin 2 high or low.
+  Overrides are temporary.
 - See live cylinder, head, elapsed time and verification progress. Cancel a
   floppy-to-image copy before publication. Close a disk before swapping it
   or reopen the drive with a known profile.
@@ -27,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Stop waiting for missing index pulses even if the board keeps sending
+  flux data after the first pulse.
 - Respect the software sector order on 8-inch CP/M disks, keep the H47
   recording geometry during HDOS detection, and check H37 labels and FAT
   parameters before enabling edits. Filter image-only physical profiles.

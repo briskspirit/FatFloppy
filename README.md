@@ -3,7 +3,7 @@
 FatFloppy opens vintage floppy disk images and shows how the files fit on
 the disk. Follow a file down to its sectors, search the stored bytes, and
 extract what you find. You can also create and edit supported images or
-read physical disks with a Greaseweazle.
+read and write supported physical disks with a Greaseweazle.
 
 [![License: Unlicense](https://img.shields.io/badge/License-Unlicense-yellow.svg)](https://unlicense.org)
 
@@ -69,7 +69,7 @@ add them. Drag files out or use **Extract** to copy them to the host.
 
 **Check the write status before editing.** Hover over **Read-only** above
 the browser to see why an image is protected. Altair and North Star file
-operations require an existing image with a verified layout. Both Apollo
+edits require a verified filesystem layout. Both Apollo
 formats remain read-only.
 
 **The container can limit writes.** Teledisk TD0 archives, including those
@@ -80,14 +80,16 @@ A sector image may omit timing, comments and other capture metadata.
 
 **Physical drives open read-only by default.** FatFloppy supports selected
 IBM-style soft-sectored FM/MFM layouts for FAT12, 8-inch
-CP/M (including IMSAI), and Heathkit HDOS H37/H47. You can enable
-experimental writes for the current session. Keep the same disk inserted throughout.
+CP/M (including IMSAI), and Heathkit HDOS H37/H47. The development
+build also supports [North Star hard-sectored disks](#north-star-hard-sectored-disks).
+You can enable experimental writes for the current session. Keep the
+same disk inserted throughout.
 Comparing previously read sectors can miss a swap between similar disks.
 Use expendable media only. A failed write can leave some tracks changed
 even when verification reports an error. Keep the original disk write-protected and work on an image.
 
-Use image files for hard-sectored Heath H17, MITS Altair and North Star
-disks, Commodore media, DEC Rainbow, Apollo floppies and RT-11 volumes.
+Use image files for hard-sectored Heath H17 and MITS Altair disks,
+Commodore media, DEC Rainbow, Apollo floppies and RT-11 volumes.
 The drive picker lists only compatible recording profiles. A file that opens
 as an image may need a different recording codec on the physical drive.
 
@@ -183,8 +185,12 @@ After a successful export FatFloppy opens the new image.
 
 **Try it without hardware.** From a source checkout with FatFloppy and
 pytest installed, run `python -m tests.simulation.demo`. The normal browser
-opens a simulated 360 KiB floppy on Shugart select 2. Try **Drive settings…**
-and **Save As…** to see the timing controls and copy progress. Floppy edits
+opens a simulated 360 KiB floppy on Shugart select 2. Run
+`python -m tests.simulation.demo --northstar` for a single-density North Star
+Horizon disk on the same select line. Choose **Open** to read the
+simulated floppy. In the North Star demo, make an NSI copy with
+**Save As…**, then try
+**Write North Star Floppy…** to write it back to the virtual drive. Floppy edits
 last until you quit the demo. Host files, including exported images, are real.
 
 1. Insert a write-protected disk. Choose **File > Open Physical Floppy**.
@@ -192,7 +198,8 @@ last until you quit the demo. Host files, including exported images, are real.
    `COM4` or `/dev/ttyACM0`. Choose PC **A/B** or Shugart **0–3** to match
    the cable and drive-select jumper. The numbers identify the hardware
    select lines. Check the jumpers to identify each drive in a cabinet.
-2. Choose **3.5"**, **5.25"** or **8"** and start with **Auto-detect**.
+2. Choose **3.5"**, **5.25"** or **8"** and start with **Auto-detect** for soft sectors.
+   For North Star, select the recording explicitly.
    For 40-track media in an 80-track 5.25" mechanism, enable **double step**.
    This reads every other cylinder and accounts for a 360 RPM spindle when
    reading a 300 RPM layout. Writes are disabled in this mode.
@@ -211,13 +218,22 @@ last until you quit the demo. Host files, including exported images, are real.
 
 #### Older drives and density selection
 
-Each timing can be adjusted separately. **Belt drive preset** fills in the
-following starting values for a slow mechanism. Check the drive manual before
-using them. This preset leaves the pin 2 choice alone.
+Check the manual for the drive connected to the Greaseweazle. Each timing
+can be adjusted separately. Both presets leave the pin 2 choice alone.
 
-| Drive select | Step interval | Head settle | Motor spin-up |
-| ---: | ---: | ---: | ---: |
-| 50,000 µs | 25,000 µs | 15 ms | 1,000 ms |
+| Preset | Drive select | Step interval | Head settle | Motor spin-up |
+| --- | ---: | ---: | ---: | ---: |
+| Belt drive | 50,000 µs | 25,000 µs | 15 ms | 1,000 ms |
+| Shugart SA400 | 50,000 µs | 40,000 µs | 15 ms | 1,000 ms |
+
+The [SA400 timing diagrams](https://retrocmp.de/fdd/shugart/400/SA400_OEM_Manual_Sep78_OCR.pdf#page=13)
+require at least 40 ms between steps and 50 ms from the last step to valid
+read data. [Greaseweazle firmware](https://github.com/keirf/greaseweazle-firmware/blob/v1.6/src/floppy.c#L360-L459)
+waits the step interval after each step, then adds the settle time. The
+SA400 preset allows 55 ms after the final step. The one-second motor delay
+after selection also allows the head to load. This preset is for that
+mechanism. Other drives used with North Star disks can have different
+requirements.
 
 Leave **Pin 2** at **Unchanged** unless the drive or adapter documentation
 specifies **High** or **Low**. The level for double density depends on the
@@ -231,11 +247,53 @@ A USB disconnect can prevent restoration. Check the board before using
 another drive if a restore fails. These options affect the drive interface
 even when the disk is open read-only.
 
-If a write fails, keep the original disk inserted. **Close Disk** offers
-**Retry**, **Discard** and **Cancel** when tracks are pending. Discard
+For soft-sector writes, keep the original disk inserted after a failure.
+**Close Disk** offers **Retry**, **Discard** and **Cancel** when tracks
+are pending. Discard
 releases the drive without further writes. It cannot undo tracks already
-written. The browser edits files on supported formatted disks. It does
-not format blank physical media or write a whole image to a floppy.
+written. Whole-image writing is currently available only for North Star.
+
+#### North Star hard-sectored disks
+
+**Experimental, in the development build.** Use a 5.25" drive that reports
+all ten sector holes and the extra index hole. A regular soft-sector disk
+cannot substitute for this media. FatFloppy checks the pulse pattern and
+spindle speed before writing.
+
+**To read a disk**, choose **File > Open Physical Floppy**, select **5.25"**
+and choose **North Star SSSD**, **SSDD** or **DSDD**. The
+[image sizes and layouts](#north-star-horizon) below use the same order.
+Check the side count yourself. A single-sided recording can look identical
+to the front of a double-sided disk. Double stepping in an 80-track
+mechanism is read-only at 300 or 360 RPM.
+
+FatFloppy reads all 35 or 70 tracks before opening the browser. Cancel
+between tracks to discard a partial read. An unreadable sector stops the
+capture. Browse, search, inspect and export from that snapshot without
+running the motor again. **Save As** makes a verified copy in controller
+order. Choose `.nsi` to preserve the layout even if the filesystem is
+unknown. Close the disk before changing floppies.
+
+**To make a floppy from an image**, use an expendable hard-sectored disk,
+a 300 RPM, 48 TPI mechanism with the required number of heads and
+[Greaseweazle firmware 1.6 or newer](https://github.com/keirf/greaseweazle-firmware/blob/master/RELEASE_NOTES#L6-L10).
+The pinned host library is separate from the firmware on the board.
+
+1. Open a complete North Star image. For a boot disk, start with a bootable
+   dump for the machine, controller and memory configuration you have.
+2. Choose **File > Write North Star Floppy…**. Check the port, drive select,
+   timing and density pin. The image determines the recording.
+3. Enable overwriting and review the target. The disk may be blank. Only
+   the selected sides and 35 cylinders are replaced. Keep the disk inserted
+   through the final verification pass. The source image stays open.
+
+**To edit files on a floppy**, enable writes when opening a verified North
+Star DOS or CP/M disk. FatFloppy checks each edit on a temporary NSI,
+rereads the whole original to check for changes, then writes only the
+changed tracks, leaving the directory track until last. For both kinds of write it checks the bytes
+and sync timing on newly recorded tracks and rereads the entire selected
+layout. If an update fails, some tracks may have changed. Reopen the disk
+to inspect it. Closing a failed North Star session never retries a write.
 
 ### Inspecting a disk
 
@@ -409,8 +467,9 @@ and the [Mini-Disk addendum](https://deramp.com/downloads/mfe_archive/010-S100%2
 ### North Star Horizon
 
 Use **Open Image** for a controller-order `.nsi`, `.img` or `.dsk` dump.
-**Save As** copies the original bytes in controller order. The
-physical drive and blank-image dialogs omit the hard-sector layouts.
+**Save As** copies the original bytes in controller order. See
+[North Star hard-sectored disks](#north-star-hard-sectored-disks) to read
+a physical disk or write an existing image to blank punched media.
 
 | Layout | Image bytes | Logical tracks | Bytes per sector |
 |---|---:|---:|---:|
@@ -542,8 +601,22 @@ entry and SHA-256 checksums.
 Run `python -m pytest tests/software` for the software suite. Run
 `python -m pytest -o addopts= -v tests/simulation` to check every eligible
 drive layout against the simulated board. Both suites run without USB
-hardware. The simulator decodes and re-encodes flux using the pinned client.
-It cannot prove bootability or model real electronics, alignment or wear.
+hardware. The simulator exercises the pinned client at the USB protocol
+boundary. For North Star, it independently generates and checks FM and MFM
+flux. Its 300 RPM reference model uses nine 20 ms intervals and two 10 ms
+intervals per turn, as shown in the
+[Shugart SA400 manual, figure 12](https://retrocmp.de/fdd/shugart/400/SA400_OEM_Manual_Sep78_OCR.pdf#page=21).
+The preamble, sync and check character follow the
+[North Star MDS-A-D manual, pages 29 and 33](https://www.hartetechnologies.com/manuals/Northstar/North%20Star%20MDS-A-D%20Double%20Density%20Manual.pdf#page=29).
+
+Tests vary the initial sector, spindle speed and hole spacing. FatFloppy
+uses a ±3% nominal speed check and a conservative 0.8–1.4 ms window for
+the first sync byte of a newly written sector, normalized to 300 RPM.
+These are software checks. The SA400 demo also checks spin-up, head
+loading, step spacing and settling against a virtual clock. It starts with
+appropriate delays on the simulated board. The model assumes clean media
+and a healthy drive. It cannot qualify the electrical interface, head
+alignment, media condition or bootability on an original controller.
 
 The opt-in corpus test reads images from `FATFLOPPY_TEST_IMAGES`.
 After a PyInstaller build, run `python packaging/check_bundle.py <path-to-frozen-executable>`
