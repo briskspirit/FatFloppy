@@ -287,7 +287,7 @@ def test_extraction_preflights_whole_batch(
     elif alias == "symlink":
         target.symlink_to(source)
     elif alias == "hardlink":
-        target.hardlink_to(source)
+        os.link(source, target)
     else:
         target.write_bytes(b"original")
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_: str(tmp_path))
