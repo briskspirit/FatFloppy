@@ -470,8 +470,12 @@ class DriverFactory:
             if driver_category == "physical":
                 drive_letter = kwargs.get("drive_letter", "A")
                 drive_size = kwargs.get("drive_size", "3.5")
+                options = {"double_step": True} if kwargs.get("double_step") else {}
                 return driver_class(
-                    device_name=source, drive=drive_letter, drive_size=drive_size
+                    device_name=source,
+                    drive=drive_letter,
+                    drive_size=drive_size,
+                    **options,
                 )
             else:
                 return driver_class(file_path=source)

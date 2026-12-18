@@ -38,6 +38,7 @@ DEFAULT_INTERLEAVE = 1
 MAX_CYLINDERS_3_5 = 84
 MAX_CYLINDERS_5_25 = 84
 MAX_CYLINDERS_8 = 80
+MAX_DOUBLE_STEP_CYLINDERS = 40
 
 DRIVE_LETTER_A = "A"
 DRIVE_LETTER_B = "B"
@@ -62,6 +63,10 @@ RPM_MEASUREMENT_CYLINDER = 2
 
 
 logger = get_logger("GreaseweazleDriver")
+
+
+def _double_step_geometry(pf: PhysicalFormat) -> bool:
+    return pf.cylinders <= MAX_DOUBLE_STEP_CYLINDERS and pf.rpm == DEFAULT_RPM
 
 
 @dataclass(frozen=True)
@@ -267,6 +272,8 @@ class GreaseweazleDriver(DiskIODriver):
         device_name: Optional[str] = None,
         drive: str = DRIVE_LETTER_A,
         drive_size: str = DRIVE_SIZE_3_5,
+        *,
+        double_step: bool = False,
     ):
         """
         Initializes the GreaseweazleDriver.
@@ -276,6 +283,7 @@ class GreaseweazleDriver(DiskIODriver):
                          If None, the default device is used.
             drive: PC cable letter ("A", "B") or Shugart select ("0", "1", "2").
             drive_size: The physical size of the drive ("3.5", "5.25", etc.).
+            double_step: Read 40-track media in an 80-track 5.25" drive.
 
         Raises:
             ImportError: If the `greaseweazle` library is not installed.
@@ -289,8 +297,11 @@ class GreaseweazleDriver(DiskIODriver):
         self.device_name: Optional[str] = device_name
         self.drive: str = drive
         self.drive_size: str = drive_size
+        if double_step and drive_size != DRIVE_SIZE_5_25:
+            raise ValueError('Double stepping requires a 5.25" drive')
+        self.double_step = double_step
         self.physical_format: Optional[PhysicalFormat] = None
-        self.read_only = False
+        self._read_only = False
         self._formatting = False
         self.write_block_reason: Optional[str] = None
         self.verify_writes: bool = True
@@ -365,14 +376,18 @@ class GreaseweazleDriver(DiskIODriver):
         return True
 
     @property
-    def supports_in_place_formatting(self) -> bool:
-        """
-        Physical disks can be formatted.
+    def read_only(self) -> bool:
+        """A narrow 80-track head cannot reliably replace a 40-track recording."""
+        return self.double_step or self._read_only
 
-        Returns:
-            True as formatting is supported.
-        """
-        return True
+    @read_only.setter
+    def read_only(self, value: bool) -> None:
+        self._read_only = value
+
+    @property
+    def supports_in_place_formatting(self) -> bool:
+        """Never offer a full-track rewrite when double stepping."""
+        return not self.double_step
 
     supports_new_image_creation: ClassVar[bool] = False
 
@@ -685,6 +700,8 @@ class GreaseweazleDriver(DiskIODriver):
         else:
             return False, "No recognizable format information provided"
 
+        if self.double_step and not _double_step_geometry(pf):
+            return False, "Double stepping requires up to 40 cylinders at 300 RPM"
         if self.drive_size == DRIVE_SIZE_3_5 and pf.cylinders > MAX_CYLINDERS_3_5:
             return (
                 False,
@@ -799,6 +816,8 @@ class GreaseweazleDriver(DiskIODriver):
         self.logger.debug("Setting physical format for Greaseweazle driver")
         if not isinstance(physical_format, PhysicalFormat):
             raise TypeError("physical_format must be a PhysicalFormat object")
+        if self.double_step and not _double_step_geometry(physical_format):
+            raise ValueError("Double stepping requires up to 40 cylinders at 300 RPM")
 
         self.physical_format = copy.deepcopy(physical_format)
 
@@ -1048,18 +1067,29 @@ class GreaseweazleDriver(DiskIODriver):
             cache[key] = result
         return bool(result)
 
-    def _decode_track(self, cylinder: int, head: int, format_name: str, fmt_cls):
+    def _decode_track(self, cylinder: int, head: int, format_name: str, fmt_cls=None):
+        if self.double_step and not 0 <= cylinder < MAX_DOUBLE_STEP_CYLINDERS:
+            raise ValueError("Double-step cylinder out of range")
         self.initialize()
+        # Let Greaseweazle seek the physical cylinder, but match the original
+        # cylinder IDs. Normalise a 360 RPM drive to 300 RPM for all PLL passes.
+        tracks = util.TrackSet(f"c={cylinder}:h={head}")
+        if self.double_step:
+            tracks.step = 2
+        if format_name == FORMAT_IBM_SCAN:
+            fmt_cls = _ScanDecoder(
+                DEFAULT_RPM if self.double_step else self.measured_rpm
+            )
         args = types.SimpleNamespace(
             format=format_name,
             revs=DEFAULT_REVS,
             raw=False,
             fmt_cls=fmt_cls,
-            tracks=util.TrackSet(f"c={cylinder}:h={head}"),
+            tracks=tracks,
             retries=DEFAULT_RETRIES,
             seek_retries=DEFAULT_SEEK_RETRIES,
             reverse=False,
-            adjust_speed=None,
+            adjust_speed=60 / DEFAULT_RPM if self.double_step else None,
             fake_index=None,
             hard_sectors=False,
             gen_tg43=False,
@@ -1080,10 +1110,7 @@ class GreaseweazleDriver(DiskIODriver):
 
     def scan_track(self, cylinder: int, head: int):
         """Read fresh sector addresses, marks and payloads without adopting geometry."""
-        self.initialize()
-        decoded = self._decode_track(
-            cylinder, head, FORMAT_IBM_SCAN, _ScanDecoder(self.measured_rpm)
-        )
+        decoded = self._decode_track(cylinder, head, FORMAT_IBM_SCAN)
         if decoded is None:
             raise OSError("No track scan returned")
         return decoded.track
@@ -1095,9 +1122,7 @@ class GreaseweazleDriver(DiskIODriver):
         format_name, _ = format_tuple
         try:
             if format_name == FORMAT_IBM_SCAN:
-                decoded = self._decode_track(
-                    cylinder, head, format_name, _ScanDecoder(self.measured_rpm)
-                )
+                decoded = self._decode_track(cylinder, head, format_name)
                 track = decoded.track
                 ScannedLayout.from_track(track, cylinder, head)
                 if not all(_recovered(s) for s in track.sectors):
@@ -1130,4 +1155,5 @@ class GreaseweazleDriver(DiskIODriver):
         ):
             return
         layout = ScannedLayout.from_track(dat.track, dat.track.cyl, dat.track.head)
-        self.physical_format = layout.geometry(DEFAULT_CYLINDERS, DEFAULT_HEADS)
+        cyls = MAX_DOUBLE_STEP_CYLINDERS if self.double_step else DEFAULT_CYLINDERS
+        self.physical_format = layout.geometry(cyls, DEFAULT_HEADS)
