@@ -197,7 +197,10 @@ def test_northstar_picker_requires_explicit_525_recording_and_locks_double_step(
     assert d.northstar_format == recording
     assert short_name in d.format_combo.currentText()
     assert d.get_selection() == ("A", "5.25", {})
-    assert d.recording_hint.isVisible() and "10-hole" in d.recording_hint.text()
+    assert (
+        d.recording_hint.isVisible()
+        and "10 sector holes plus an index hole" in d.recording_hint.text()
+    )
     assert description in d.recording_hint.text()
     assert d.params_area.isHidden() and "35-track" in d.double_step.text()
     assert d.allow_writes.isEnabled() and not d.allow_writes.isChecked()

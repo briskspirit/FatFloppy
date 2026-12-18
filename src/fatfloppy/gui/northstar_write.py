@@ -40,7 +40,8 @@ class NorthStarWriteDialog(DriveSelectionDialog):
         self.double_step.setText("Double stepping is read-only")
         name, layout = NORTHSTAR_RECORDINGS[recording]
         self.recording_hint.setText(
-            f"{name} · {layout}. Use a 10-hole hard-sectored floppy in a 300 RPM drive."
+            f"{name} · {layout}. Use a disk with 10 sector holes plus an index hole "
+            "in a 300 RPM, 48 TPI drive."
         )
         self.allow_writes.setText("Allow overwriting the destination floppy")
         self.ok_button.setText("Review write…")
@@ -55,7 +56,7 @@ class NorthStarWriteDialog(DriveSelectionDialog):
 
     def _update_access_hint(self):
         self.access_hint.setText(
-            "Use an expendable disk. A failed write can permanently damage data."
+            "Use an expendable disk. Writing requires Greaseweazle firmware 1.6 or newer."
         )
 
 

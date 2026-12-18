@@ -994,7 +994,7 @@ class FileBrowserApp(QMainWindow):
         file_menu.addAction(open_floppy_action)
         self.write_northstar_action = file_menu.addAction("Write North Star Floppy…")
         self.write_northstar_action.setStatusTip(
-            "Write the current North Star image to a 10-hole floppy and verify it"
+            "Write and verify a North Star image on a 10-sector hard-sectored floppy"
         )
         self.write_northstar_action.setEnabled(False)
         self.write_northstar_action.triggered.connect(

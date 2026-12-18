@@ -507,8 +507,8 @@ class DriveSelectionDialog(QDialog):
         if recording:
             _, layout = NORTHSTAR_RECORDINGS[recording]
             self.recording_hint.setText(
-                f"{layout}. Use a 10-hole hard-sectored disk. "
-                "FatFloppy detects North Star DOS or CP/M."
+                f"{layout}. Use a disk with 10 sector holes plus an index hole. "
+                "FatFloppy checks for North Star DOS and CP/M."
             )
         self.recording_hint.setVisible(recording is not None)
         tracks = 35 if recording else 40
