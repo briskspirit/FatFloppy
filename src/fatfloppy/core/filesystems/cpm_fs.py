@@ -1,12 +1,13 @@
 import datetime
 import struct
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from typing import Any, ClassVar, Optional
 
 from ..disk import Disk
 from ..format_profile import FormatProfile
+from ..ownership import FileSpan
 from ..physical_format import PhysicalFormat
 from ..utils.logging_config import get_logger
 from .fs_base import FileInfo, Filesystem
@@ -1366,8 +1367,8 @@ class CPMFilesystem(Filesystem):
         """
         return self.read_file_with_status(path)[0]
 
-    def read_file_with_status(self, path: str) -> tuple[bytes, bool]:
-        """Return the available bytes and whether the file is partial or damaged."""
+    def _file_extents(self, path: str) -> list[CPMDirectoryEntry]:
+        """Resolve the stored user and filename using the same rules for reads and spans."""
         if self.get_validity_score() < self.validity_threshold:
             raise OSError("Filesystem is not valid or not recognized as CP/M.")
 
@@ -1401,7 +1402,57 @@ class CPMFilesystem(Filesystem):
             )
             matching_groups.sort(key=lambda g: g[0].user)
 
-        group = matching_groups[0]
+        return matching_groups[0]
+
+    def _complete_file_layout(self, group: list[CPMDirectoryEntry]) -> bool:
+        # A directory prefix can hide later extents even when every visible
+        # extent is individually valid.
+        return (
+            len(self._cached_directory) == self.dpb.drm + 1
+            and self._complete_extent_sequence(group)
+            and all(self._extent_pointers_match(entry) for entry in group)
+        )
+
+    def _block_sector_slices(self, block: int) -> Iterator[tuple[int, int, int]]:
+        """Map a CP/M block to (LBA, offset, length) slices in record order."""
+        if not self.dpb.directory_blocks <= block <= self.dpb.dsm:
+            raise OSError(f"Invalid CP/M data block {block}")
+        geometry = self.disk.physical_format
+        track, record = self._block_to_track_sector(block)
+        remaining = self.dpb.block_size
+        while remaining:
+            c, h, index, start = self._map_logical_to_sector_location(track, record)
+            length = min(remaining, geometry.get_bytes_per_sector(c, h) - start)
+            if length <= 0 or length % CPM_SECTOR_SIZE:
+                raise OSError("Invalid CP/M sector size for a whole-record span")
+            yield geometry.sector_lba(c, h, index), start, length
+            remaining -= length
+            record += length // CPM_SECTOR_SIZE
+            if record >= self._get_logical_spt(track):
+                track += 1
+                record = 0
+
+    def iter_file_spans(self, path: str) -> Iterator[FileSpan]:
+        """Map used 128-byte records, including EOF padding, with separate block slack."""
+        group = self._file_extents(path)
+        if not self._complete_file_layout(group):
+            raise OSError(f"Incomplete CP/M extent layout for {path}")
+        offset = 0
+        for entry in group:
+            remaining = self._extent_record_count(entry) * CPM_SECTOR_SIZE
+            for block in entry.blks[: self._required_blocks(entry)]:
+                for lba, start, length in self._block_sector_slices(block):
+                    used = min(remaining, length)
+                    if used:
+                        yield FileSpan(lba, start, used, offset)
+                        offset += used
+                        remaining -= used
+                    if used < length:
+                        yield FileSpan(lba, start + used, length - used, None, "slack")
+
+    def read_file_with_status(self, path: str) -> tuple[bytes, bool]:
+        """Return the available bytes and whether the file is partial or damaged."""
+        group = self._file_extents(path)
         data = bytearray()
 
         for entry in group:
@@ -1415,14 +1466,8 @@ class CPMFilesystem(Filesystem):
             ]
             data.extend(used_data)
 
-        # A partial recovery scan could hide a later extent, even if the
-        # data blocks for every visible extent were read in full.
-        partial = (
-            len(self._cached_directory) != self.dpb.drm + 1
-            or not self._complete_extent_sequence(group)
-            or not all(self._extent_pointers_match(entry) for entry in group)
-            or len(data)
-            < sum(self._extent_record_count(entry) for entry in group) * CPM_SECTOR_SIZE
+        partial = not self._complete_file_layout(group) or len(data) < (
+            sum(self._extent_record_count(entry) for entry in group) * CPM_SECTOR_SIZE
         )
         return bytes(data), partial
 
