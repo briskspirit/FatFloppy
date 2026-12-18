@@ -12,6 +12,11 @@ read physical disks with a Greaseweazle.
 [Installation](#installation) · [Using the disk map](#inspecting-a-disk) ·
 [Building from source](#building-from-source)
 
+**New in 0.3.0** · Search a disk by
+filename, text or hex, then follow a match to its sector on the interactive
+map. You can also [edit verified Altair and North Star images](#editing-altair-and-north-star-images)
+and replace programs while keeping their original file types.
+
 ![A North Star DOS disk in dark mode. PUZZLE is selected, its sectors are bright green and the inspector highlights a search match in sector 350.](assets/screenshots/north-star-search.png)
 
 *An 11-byte search match in `PUZZLE` on a North Star Horizon disk. The
@@ -28,6 +33,10 @@ and the original side and cylinder.*
 3. Press **F3** to read the greeting. Return to **Disk Map** and double-click
    the highlighted sector to inspect its bytes. **Extract** saves the file
    to your computer.
+4. To try an edit, choose **Save As** and give the disk copy a new name.
+   Open `HELLO` in that copy, change the greeting and choose **Save File
+   Changes**. Reopen the copy to check your edit. The original sample
+   still contains the first greeting.
 
 The [MITS Mini-Disk sample](tests/resources/mits/synthetic_altair_mini.dsk?raw=true)
 also contains a file named `HELLO`. Both samples are synthetic. For details
@@ -58,11 +67,10 @@ add them. Drag files out or use **Extract** to copy them to the host.
 | **Apollo DOMAIN wbak** backups | ✓ | — | Apollo IMG | split backup sets reassembled across volumes ("insert next floppy") |
 | **Apollo AEGIS** native (SR9) | ✓ | — | Apollo IMG | boot/utility floppies; SR10 recognized but not claimed |
 
-**Altair and North Star writes work on verified images.** Start with
-**Save As** to make a working copy. Hover over **Read-only** above the
-browser for the reason a particular image is protected. See
-[Editing Altair and North Star images](#editing-altair-and-north-star-images)
-for file types, naming rules and layout checks.
+**Check the write status before editing.** Hover over **Read-only** above
+the browser to see why an image is protected. Altair and North Star file
+operations require an existing image with a verified layout. Both Apollo
+formats remain read-only.
 
 **The container can limit writes.** Teledisk TD0 archives, including those
 with advanced compression, open read-only. An H17 image marked
@@ -83,8 +91,8 @@ disks, Commodore 5.25" GCR media, Apollo floppies and RT-11 volumes.
 ## Installation
 
 Get the package for your system from [Releases](https://github.com/briskspirit/FatFloppy/releases).
-The filenames below use 0.3.0 as an example. For a release with a
-`SHA256SUMS` file, compare the checksum for your download before opening it.
+The filenames below are for 0.3.0. Compare the SHA-256 checksum for your
+download with its entry in `SHA256SUMS` before opening it.
 
 ### Windows
 
@@ -374,13 +382,14 @@ Shared extents, ambiguous names and compatibility directories with unknown
 allocations keep the disk read-only.
 
 For **North Star CP/M**, FatFloppy checks the format marker or a known
-single-density BIOS parameter block against the file allocations. This distinguishes the
-two 175 KiB layouts. For 175 KiB data disks with two erased system
+single-density BIOS parameter block against the file allocations. This
+distinguishes the two 175 KiB layouts. For 175 KiB data disks with two erased system
 tracks, the Lifeboat default must be the only consistent match across
 the two block sizes and nine sector steps. These unmarked data disks stay
 read-only. Writes require matching system information and a consistent
 directory and allocation map. A manual profile cannot bypass those checks.
-Ambiguous images stay in sector view. Keep the `.nsi` extension on unidentified or manually selected images
+Ambiguous images stay in sector view. Keep the `.nsi` extension on
+unidentified or manually selected images
 so a fresh open retains the read-only layout. **Save As** restricts the
 suffix when the layout depends on it. Use **Reopen with profile** to
 select a layout you can confirm from the original system.
