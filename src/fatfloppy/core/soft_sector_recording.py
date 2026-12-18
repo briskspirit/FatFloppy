@@ -17,6 +17,7 @@ from .physical_format import PhysicalFormat, TrackFormat
 
 DAM = 0xFB
 DDAM = 0xF8
+_EARLY_DOS = {"ibm_5.25_160k", "ibm_5.25_320k"}
 
 
 def _profile(name: str) -> FormatProfile:
@@ -51,6 +52,18 @@ def _check_boot_sector(data: bytes, profile: FormatProfile) -> None:
         or bpb.bytes_per_sector != geometry.get_bytes_per_sector(0, 0)
     ):
         raise ValueError("FAT boot parameters do not confirm the recording layout")
+
+
+def _check_early_dos(boot, fat1, fat2, profile):
+    # DOS 1.x has no BPB. Verify its single-sector FAT layout without
+    # inserting generated parameters into the original boot program.
+    if (
+        profile.name not in _EARLY_DOS
+        or FATVolumeInfo.from_bytes(boot).is_valid()
+        or fat1 != fat2
+        or fat1[:3] != bytes([profile.filesystem_config.media_descriptor, 0xFF, 0xFF])
+    ):
+        raise ValueError("The early DOS FAT copies do not confirm the selected layout")
 
 
 def _check_hdos_label(data: bytes, profile: FormatProfile) -> None:
@@ -132,6 +145,7 @@ class SoftSectorRecording:
 
     profile_name: str
     tracks: tuple[SoftSectorTrack, ...]
+    early_dos: bool = False
     _geometry: PhysicalFormat = field(init=False, repr=False)
     drive_size: str = field(init=False)
 
@@ -160,7 +174,10 @@ class SoftSectorRecording:
                 raise ValueError("Missing soft-sector track")
             c, h = divmod(index, geometry.heads)
             track._validate(c, h, geometry.get_track_format(c, h))
-        _check_boot_sector(self.tracks[0].data[0], profile)
+        if self.early_dos:
+            _check_early_dos(*self.tracks[0].data[:3], profile)
+        else:
+            _check_boot_sector(self.tracks[0].data[0], profile)
         if profile.get_filesystem_type() == "HDOS":
             _check_hdos_label(self.tracks[0].data[9], profile)
 
@@ -281,16 +298,33 @@ def _image_layout(controller):
     marks = None
     if not isinstance(driver, IMGImageDriver):
         marks = _archive_marks(driver, geometry)
-    _check_boot_sector(bytes(driver.read_sector(0, 0, 0)), profile)
+    boot = bytes(driver.read_sector(0, 0, 0))
+    early_dos = (
+        isinstance(driver, IMGImageDriver)
+        and profile.name in _EARLY_DOS
+        and not FATVolumeInfo.from_bytes(boot).is_valid()
+    )
+    if early_dos:
+        if controller.selected_profile_name != profile.name:
+            raise ValueError(
+                "Reopen with the matching DOS 1.x drive profile before writing"
+            )
+        _check_early_dos(
+            boot, driver.read_sector(0, 0, 1), driver.read_sector(0, 0, 2), profile
+        )
+        if not fs._verify_nobpb_structure(profile.filesystem_config):
+            raise ValueError("The directory does not confirm the early DOS layout")
+    else:
+        _check_boot_sector(boot, profile)
     if fs.filesystem_type == "HDOS":
         _check_hdos_label(bytes(driver.read_sector(0, 0, 9)), profile)
-    return profile, marks
+    return profile, marks, early_dos
 
 
 def soft_sector_image_format(controller) -> Optional[str]:
     """Check eligibility without reading the drive or changing the mounted image."""
     try:
-        profile, _ = _image_layout(controller)
+        profile, _, _ = _image_layout(controller)
         return profile.name
     except (OSError, ValueError):
         return None
@@ -298,7 +332,7 @@ def soft_sector_image_format(controller) -> Optional[str]:
 
 def soft_sector_image_recording(controller) -> SoftSectorRecording:
     """Include every sector, including reserved tracks and unused space."""
-    profile, archive_marks = _image_layout(controller)
+    profile, archive_marks, early_dos = _image_layout(controller)
     driver = controller.driver
     driver.check_image_version()
     geometry = profile.physical_format
@@ -313,6 +347,6 @@ def soft_sector_image_recording(controller) -> SoftSectorRecording:
             )
             marks = archive_marks[c, h] if archive_marks else (DAM,) * len(ids)
             tracks.append(SoftSectorTrack(c, h, ids, data, marks))
-    recording = SoftSectorRecording(profile.name, tuple(tracks))
+    recording = SoftSectorRecording(profile.name, tuple(tracks), early_dos=early_dos)
     recording.validate_for_write()
     return recording

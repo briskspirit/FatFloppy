@@ -175,3 +175,26 @@ def test_archive_is_reviewed_as_a_recording(sector_window, image):
     text = SoftSectorWriteDialog.review_details(controller, snapshot)
     assert "standard track gaps" in text and "deleted data marks" in text
     assert snapshot.profile_name in text
+
+
+def test_selecting_compaq_layout_arms_review_but_does_not_start_writing(
+    sector_window, monkeypatch
+):
+    from PyQt6.QtWidgets import QInputDialog
+
+    window = sector_window
+    path = Path(__file__).parents[1] / "resources/nobpb_fat12/msdos125_compaq_320k.img"
+    window.disk_manager.open_disk_image_by_path(str(path))
+    assert not window.write_soft_sector_action.isEnabled()
+
+    def choose(_parent, _title, _text, labels, *_args):
+        return next(label for label in labels if "ibm_5.25_320k" in label), True
+
+    monkeypatch.setattr(QInputDialog, "getItem", choose)
+    window.choose_profile_action.trigger()
+    assert window.write_soft_sector_action.isEnabled()
+    snapshot = SoftSectorWriteDialog.snapshot(window.controller)
+    assert snapshot.early_dos and snapshot.drive_size == "5.25"
+    assert "original boot sector" in SoftSectorWriteDialog.review_details(
+        window.controller, snapshot
+    )

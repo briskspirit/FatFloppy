@@ -76,6 +76,10 @@ class SoftSectorWriteDialog(FloppyWriteDialog):
         notes = [
             f"{recording.profile_name} · {layout}. {cls.media_hint(recording.profile_name)}"
         ]
+        if recording.early_dos:
+            notes.append(
+                "Early DOS image without a BIOS parameter block. The original boot sector will be copied unchanged using your selected profile."
+            )
         if controller.driver.driver_type in {"IMD", "TD0"}:
             deleted = sum(t.marks.count(DDAM) for t in recording.tracks)
             notes.append(

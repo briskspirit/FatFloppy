@@ -222,3 +222,33 @@ def test_restore_archive_deleted_marks(monkeypatch, tmp_path, name, extension):
         marks = deleted if c == pf.cylinders - 1 else ()
         actual = verify_written_track(board, c, 0, deleted_ids=marks)
         assert actual == image[c * length : (c + 1) * length]
+
+
+@pytest.mark.slow
+def test_early_compaq_dos_boot_sector_and_command_interpreter(monkeypatch):
+    from hashlib import sha256
+    from pathlib import Path
+
+    path = Path(__file__).parents[1] / "resources/nobpb_fat12/msdos125_compaq_320k.img"
+    c = DiskController()
+    selection = {"format_name": "ibm_5.25_320k"}
+    assert c.open_disk(str(path), format_info=selection)
+    recording = soft_sector_image_recording(c)
+    c.close_disk()
+    board = SimulatedBoard(
+        monkeypatch, recording.physical_format, None, drive="A", rpm=299.25
+    )
+    target = GreaseweazleDriver("simulated", drive_size="5.25")
+    target.read_only = False
+    target.write_soft_sector_disk(recording, confirm_overwrite=True)
+    assert (
+        b"".join(verify_written_track(board, c, h) for c in range(40) for h in range(2))
+        == path.read_bytes()
+    )
+    fresh = DiskController()
+    assert fresh.open_disk(None, "physical", "A", "5.25", format_info=selection)
+    assert (
+        sha256(fresh.read_file("/COMMAND.COM")).hexdigest()
+        == "0af288bee46707849a05441d3dd98872498d324c63d58801d58dfebc4d12ea37"
+    )
+    fresh.close_disk()

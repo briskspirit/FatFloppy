@@ -411,3 +411,34 @@ def test_td0_recovery_tolerances_never_authorize_a_write(tmp_path, td0, fault):
         path.write_bytes(td0)
         assert c.open_disk(str(path))
         assert soft_sector_image_format(c) == "ibm_5.25_160k"
+
+
+@pytest.mark.parametrize(
+    "image,profile",
+    [
+        ("msdos125_compaq_320k.img", "ibm_5.25_320k"),
+        ("pcdos100_160k.img", "ibm_5.25_160k"),
+    ],
+)
+def test_early_dos_needs_explicit_geometry_and_both_fats(tmp_path, image, profile):
+    path = tmp_path / "unnamed.img"
+    original = (
+        Path(__file__).parents[1] / "resources/nobpb_fat12" / image
+    ).read_bytes()
+    path.write_bytes(original)
+    c = DiskController()
+    assert c.open_disk(str(path))
+    assert soft_sector_image_format(c) is None
+    c.close_disk()
+    assert c.open_disk(str(path), format_info={"format_name": profile})
+    rec = soft_sector_image_recording(c)
+    assert rec.early_dos and rec.profile_name == profile
+    assert b"".join(data for t in rec.tracks for data in t.data) == original
+    c.driver.image_data[1024] ^= 0x01
+    assert soft_sector_image_format(c) is None
+    c.driver.image_data[512] ^= 0x01
+    assert soft_sector_image_format(c) is None
+    c.close_disk()
+    assert c.open_disk(str(path))
+    assert soft_sector_image_format(c) is None
+    c.close_disk()

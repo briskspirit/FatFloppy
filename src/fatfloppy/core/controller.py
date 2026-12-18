@@ -55,6 +55,8 @@ class DiskController:
         self.active_filesystem_config: Optional[Any] = None
         self._detection_cached: bool = False
         self._cached_format_name: Optional[str] = None
+        # A detected name alone is insufficient for a geometry-sensitive restore.
+        self.selected_profile_name: Optional[str] = None
         self._drive_size_hint: str = "3.5"
         self.last_open_error: Optional[str] = None
         # Keep write_file hooks working inside a save without swapping any
@@ -143,6 +145,7 @@ class DiskController:
         self.active_filesystem_config = None
         self._detection_cached = False
         self._cached_format_name = None
+        self.selected_profile_name = None
 
         self.logger.debug("Disk closed and controller state reset.")
 
@@ -2175,12 +2178,15 @@ class DiskController:
             True if format handling succeeded, False otherwise.
         """
         self._drive_size_hint = drive_size
+        self.selected_profile_name = None
 
         # User provided explicit format - apply it
         if format_info:
             self.logger.info("Applying user-provided format")
             try:
                 self._apply_user_format(format_info)
+                if format_info.get("format_name") == self._cached_format_name:
+                    self.selected_profile_name = self._cached_format_name
                 self._detection_cached = True
                 return True
             except Exception as e:
