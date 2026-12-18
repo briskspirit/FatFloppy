@@ -24,8 +24,12 @@ packaging/macos/build_macos.sh
 
 ## Output
 
-- `dist/FatFloppy.app` - Application bundle (~101MB with symlinks)
-- `dist/FatFloppy-{version}-macOS-{arch}.dmg` - Installer (~181MB)
+- `dist/FatFloppy.app` - Application bundle
+- `dist/FatFloppy-{version}-macOS-{arch}.dmg` - Installer
+
+The build preserves framework symlinks and verifies the staged app's
+signature before creating the disk image. A local ad-hoc signature allows
+integrity checks. Distribution signing and notarization are separate steps.
 
 ## Architecture
 
