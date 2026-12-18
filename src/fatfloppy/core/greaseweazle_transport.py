@@ -25,6 +25,26 @@ class DrivePort(Serial):
         return data
 
 
+class DriveUnit(usb.Unit):
+    """Bound index-counted reads even when the USB stream never goes quiet."""
+
+    def read_track(self, revs: int, ticks: int = 0, nr_retries: int = 5):
+        if ticks or not revs:
+            # Explicitly timed captures have their own completion rules.
+            return super().read_track(revs, ticks, nr_retries)
+        # Firmware's no-index check only covers the first pulse. Losing the
+        # signal later can leave even a healthy USB connection streaming gaps.
+        # Allow 250 ms/turn plus time for the first index and the firmware's
+        # normal 2 s no-index error. This also bounds the client's PLL retries.
+        deadline = self.sample_freq * max(10, revs + 2) // 4
+        flux = super().read_track(revs, deadline, nr_retries)
+        if len(flux.index_list) < revs + 1:
+            raise TimeoutError(
+                "Lost floppy index pulses during capture. Check the disk and drive."
+            )
+        return flux
+
+
 def open_board(device: Optional[str]) -> usb.Unit:
     """Perform the normal firmware handshake without switching firmware modes."""
     port = DrivePort(
@@ -33,7 +53,7 @@ def open_board(device: Optional[str]) -> usb.Unit:
         write_timeout=IO_TIMEOUT_SECONDS,
     )
     try:
-        unit = usb.Unit(port)
+        unit = DriveUnit(port)
         if unit.update_mode:
             raise OSError(
                 "Greaseweazle is in firmware update mode. Restart it in normal mode."

@@ -253,3 +253,20 @@ def test_failed_read_deselects_drive_and_retry_recovers(monkeypatch, tmp_path):
     assert c.disk.inspect_sector(lba).data == image[-512:]
     assert not board.writes
     c.close_disk()
+
+
+def test_loss_of_index_after_first_pulse_stops_initialization(monkeypatch, tmp_path):
+    pf, data = _seed(tmp_path, "ibm_5.25_360k", b"index")
+    board = SimulatedBoard(monkeypatch, pf, data)
+
+    def truncated(track, ticks, indices):
+        index, _ring = track
+        assert indices == 3 and board.sample_freq * 2 < ticks < board.sample_freq * 3
+        # Flux continues, but the firmware stops the stream at the deadline.
+        return b"\x01" + index + b"\x60" * 100 + b"\x00"
+
+    board._read_stream = truncated
+    c = DiskController()
+    assert not c.open_disk(None, "physical", "A", "5.25")
+    assert "Lost floppy index pulses" in c.last_open_error
+    assert board.closed and not board.selected and not board.motor and not board.writes

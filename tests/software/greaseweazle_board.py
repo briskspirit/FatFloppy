@@ -181,7 +181,7 @@ class SimulatedBoard:
         return size
 
     def _read_stream(self, track, ticks, indices):
-        assert ticks == 0 and indices >= 2
+        assert indices >= 2 and self.ticks * indices <= ticks <= self.sample_freq * 3
         index, ring = track
         # Unit.read_track() returns uncued flux. Include a partial turn
         # and then the requested number of full revolutions.

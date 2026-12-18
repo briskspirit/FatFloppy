@@ -27,7 +27,7 @@ def test_firmware_error_releases_the_port(monkeypatch, mode, reason):
     connect = Mock(return_value=port)
     monkeypatch.setattr(transport, "DrivePort", connect)
     unit = Mock(update_mode=mode, update_needed=True, major=0, minor=1)
-    monkeypatch.setattr(transport.usb, "Unit", lambda _: unit)
+    monkeypatch.setattr(transport, "DriveUnit", lambda _: unit)
     with pytest.raises(OSError, match=reason):
         transport.open_board("test-port")
     connect.assert_called_once_with("test-port", timeout=10, write_timeout=10)
