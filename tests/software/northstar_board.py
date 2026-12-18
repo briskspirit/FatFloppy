@@ -10,6 +10,7 @@ nor decoded sectors are passed to the application's Greaseweazle codec.
 """
 
 import struct
+from array import array
 from bisect import bisect_right
 from itertools import accumulate, count
 
@@ -131,7 +132,11 @@ class NorthStarBoard(SimulatedBoard):
         bps = self.pf.bytes_per_sector
         start = logical * 10 * bps
         cells = _recording(self.data[start : start + 10 * bps], bps)
-        return tuple(round((i + 1) * self.ticks / len(cells)) for i in cells.search(1))
+        # A 70-track capture contains millions of timestamps. A tick offset
+        # within one turn fits in an unsigned 32-bit integer.
+        return array(
+            "I", (round((i + 1) * self.ticks / len(cells)) for i in cells.search(1))
+        )
 
     def _read_stream(self, track, ticks, indices):
         assert ticks or indices
@@ -207,7 +212,7 @@ class NorthStarBoard(SimulatedBoard):
         # Discard only the portion beyond the next genuine sector-zero cue.
         turn = transitions[: bisect_right(transitions, self.ticks)]
         _check_recording(turn, self.ticks, self.pf.bytes_per_sector)
-        return turn
+        return array("I", turn)
 
     def recorded_track(self, cylinder, head):
         """Read persisted flux at physical CH using the independent checker."""
