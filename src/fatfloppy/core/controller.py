@@ -50,6 +50,7 @@ class DiskController:
         self._detection_cached: bool = False
         self._cached_format_name: Optional[str] = None
         self._drive_size_hint: str = "3.5"
+        self.last_open_error: Optional[str] = None
         # Keep write_file hooks working inside a save without swapping any
         # public mount state or redirecting readers on another thread.
         self._write_target: ContextVar[Optional[Filesystem]] = ContextVar(
@@ -659,6 +660,7 @@ class DiskController:
         Returns:
             True if disk opened successfully, False otherwise.
         """
+        self.last_open_error = None
         if self.disk:
             self.close_disk()
 
@@ -686,25 +688,16 @@ class DiskController:
             )
 
             if not is_valid:
-                self.logger.error(f"Driver validation failed: {error}")
-                self.driver = None
-                return False
+                raise ValueError(error or "Driver validation failed")
 
             is_valid, error = self.driver.validate_state_for_opening()
             if not is_valid:
-                self.logger.error(f"Driver state validation failed: {error}")
-                self.driver = None
-                return False
+                raise ValueError(error or "Driver is not ready")
 
             if self.driver.requires_initialization and hasattr(
                 self.driver, "initialize"
             ):
-                try:
-                    self.driver.initialize()
-                except Exception as e:
-                    self.logger.error(f"Driver initialization failed: {e}")
-                    self.driver = None
-                    return False
+                self.driver.initialize()
 
             if getattr(self.driver, "file_path", None):
                 self.driver.remember_image()
@@ -712,20 +705,16 @@ class DiskController:
                     opening_version is None
                     or self.driver._mounted_version != opening_version
                 ):
-                    self.logger.error("Disk image changed while opening: %s", source)
-                    self.driver = None
-                    return False
+                    raise OSError(f"Disk image changed while opening: {source}")
             self.disk = Disk(self.driver)
             success = self._handle_format(format_info, drive_size)
 
             if not success or not self.disk or not self.disk.physical_format:
                 requirements = self.driver.get_format_requirements()
                 if format_info or requirements["needs_format_for_io"]:
-                    self.logger.error(
-                        f"Failed to establish valid format/geometry for {source}"
+                    raise ValueError(
+                        self.last_open_error or "Could not determine the disk geometry"
                     )
-                    self.close_disk()
-                    return False
                 else:
                     self.logger.warning(
                         f"No format set for {source}, but driver allows deferred format"
@@ -752,7 +741,8 @@ class DiskController:
             )
             return True
 
-        except (FileNotFoundError, ValueError, TypeError, Exception) as e:
+        except Exception as e:
+            self.last_open_error = str(e) or type(e).__name__
             self.logger.exception(
                 f"Error opening disk '{source}' (Type: {disk_type}): {e}"
             )
@@ -1775,6 +1765,7 @@ class DiskController:
                 self._detection_cached = True
                 return True
             except Exception as e:
+                self.last_open_error = str(e)
                 self.logger.error(f"Failed to apply user format: {e}")
                 return False
 

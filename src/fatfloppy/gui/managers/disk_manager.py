@@ -366,7 +366,9 @@ class DiskManager(QObject):
                 )
 
                 if not success:
-                    raise Exception("Failed to open physical floppy")
+                    raise OSError(
+                        controller.last_open_error or "Drive initialization failed"
+                    )
 
                 if progress_callback:
                     progress_callback(100, 100, "Complete")
@@ -390,7 +392,7 @@ class DiskManager(QObject):
                 self.error_occurred.emit(
                     "Error", f"Failed to open physical floppy: {str(exception)}"
                 )
-                self.logger.exception("Error opening physical floppy.")
+                self.logger.error("Error opening physical floppy: %s", exception)
 
             self.parent._run_threaded_operation(
                 open_operation,
@@ -742,7 +744,10 @@ class DiskManager(QObject):
         if is_image:
             self.status_message.emit(f"Loaded: {Path(source_identifier).name}")
         else:
-            format_name, _, _ = self.parent.controller.detect_format()
+            controller = self.parent.controller
+            format_name, _, _ = run_physical_io(
+                self.parent, "Checking detected format", controller.detect_format
+            )
             format_text = f" using {format_name}" if format_name else ""
             if format_info and not format_info.get("format_name"):
                 format_text += (
