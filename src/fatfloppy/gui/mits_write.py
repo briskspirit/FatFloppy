@@ -4,10 +4,10 @@ from pathlib import Path
 
 from ..core.mits_recording import mits_image_format, mits_image_recording
 from .dialogs import MITS_RECORDINGS, mits_media_hint
-from .hard_sector_write import HardSectorWriteDialog, write_hard_sector_floppy
+from .floppy_write import FloppyWriteDialog, write_floppy
 
 
-class MITSWriteDialog(HardSectorWriteDialog):
+class MITSWriteDialog(FloppyWriteDialog):
     family = "MITS Altair"
     driver_option = "mits_format"
     recordings = MITS_RECORDINGS
@@ -45,4 +45,4 @@ class MITSWriteDialog(HardSectorWriteDialog):
 
 
 def write_mits_floppy(window) -> None:
-    write_hard_sector_floppy(window, MITSWriteDialog)
+    write_floppy(window, MITSWriteDialog)

@@ -25,7 +25,14 @@ from fatfloppy.core.filesystem_registry import FilesystemRegistry
 from fatfloppy.core.h17_recording import h17_geometry
 from fatfloppy.core.mits_recording import mits_geometry
 from fatfloppy.core.northstar import northstar_geometry
-from fatfloppy.gui import dialogs, h17_write, main_window, mits_write, northstar_write
+from fatfloppy.gui import (
+    dialogs,
+    h17_write,
+    main_window,
+    mits_write,
+    northstar_write,
+    soft_sector_write,
+)
 from fatfloppy.gui.main_window import FileBrowserApp
 from fatfloppy.gui.managers import settings_manager
 from tests.software.greaseweazle_board import SimulatedBoard
@@ -75,6 +82,12 @@ class AltairPicker(DemoPicker):
 
 class MiniDiskPicker(DemoPicker):
     recording = "mits.mini"
+
+
+class SoftSectorTarget(soft_sector_write.SoftSectorWriteDialog):
+    def __init__(self, recording, parent):
+        super().__init__(recording, parent)
+        _select_virtual_drive(self)
 
 
 class DemoTarget(northstar_write.NorthStarWriteDialog):
@@ -159,7 +172,18 @@ def create_demo(
         recording = image_recording(controller)
         return recording if recording == picker.recording else None
 
+    def matching_soft_sector(controller):
+        if (
+            picker is DemoPicker
+            and soft_sector_write.soft_sector_image_format(controller)
+            == "ibm_5.25_360k"
+        ):
+            return "ibm_5.25_360k"
+        return None
+
     patch.setattr(main_window, "image_recording", matching_recording)
+    patch.setattr(main_window, "soft_sector_image_format", matching_soft_sector)
+    patch.setattr(soft_sector_write, "SoftSectorWriteDialog", SoftSectorTarget)
     window = FileBrowserApp()
     window.statusBar().addPermanentWidget(
         QLabel("Simulated floppy · Host files are real")

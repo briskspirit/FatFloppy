@@ -4,7 +4,7 @@ from typing import Optional
 
 from ..core.northstar import NORTHSTAR_FORMATS, is_northstar, northstar_geometry
 from .dialogs import NORTHSTAR_RECORDINGS
-from .hard_sector_write import HardSectorWriteDialog, write_hard_sector_floppy
+from .floppy_write import FloppyWriteDialog, write_floppy
 
 
 def image_recording(controller) -> Optional[str]:
@@ -23,7 +23,7 @@ def image_recording(controller) -> Optional[str]:
     return None
 
 
-class NorthStarWriteDialog(HardSectorWriteDialog):
+class NorthStarWriteDialog(FloppyWriteDialog):
     family = "North Star"
     driver_option = "northstar_format"
     recordings = NORTHSTAR_RECORDINGS
@@ -43,4 +43,4 @@ class NorthStarWriteDialog(HardSectorWriteDialog):
 
 
 def write_northstar_floppy(window) -> None:
-    write_hard_sector_floppy(window, NorthStarWriteDialog)
+    write_floppy(window, NorthStarWriteDialog)

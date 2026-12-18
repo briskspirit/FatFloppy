@@ -1,4 +1,4 @@
-"""Common target review and version checks for complete hard-sector writes."""
+"""Common target review and version checks for complete disk writes."""
 
 from pathlib import Path
 
@@ -8,12 +8,16 @@ from ..core.driver_factory import DriverFactory
 from .dialogs import DriveSelectionDialog
 
 
-class HardSectorWriteDialog(DriveSelectionDialog):
+class FloppyWriteDialog(DriveSelectionDialog):
     """Choose a target, keeping the recording and track pitch fixed."""
 
     family: str
-    driver_option: str
+    driver_option = None
     recordings: dict[str, tuple[str, str]]
+
+    @classmethod
+    def label_and_layout(cls, recording):
+        return cls.recordings[recording]
 
     @staticmethod
     def drive_size(_recording) -> str:
@@ -45,8 +49,9 @@ class HardSectorWriteDialog(DriveSelectionDialog):
         self.format_combo.setEnabled(False)
         self.double_step.setEnabled(False)
         self.double_step.setText("Double stepping is read-only")
-        name, layout = self.recordings[recording]
+        name, layout = self.label_and_layout(recording)
         self.recording_hint.setText(f"{name} · {layout}. {self.media_hint(recording)}")
+        self.recording_hint.show()
         self.allow_writes.setText("Allow overwriting the destination floppy")
         self.ok_button.setText("Review write…")
         self.ok_button.setEnabled(False)
@@ -59,7 +64,7 @@ class HardSectorWriteDialog(DriveSelectionDialog):
         )
 
 
-def write_hard_sector_floppy(window, target) -> None:
+def write_floppy(window, target) -> None:
     """Snapshot the source after resolving edits and leave it mounted throughout."""
     if not window.editor_manager.confirm_pending_changes():
         return
@@ -100,7 +105,7 @@ def write_hard_sector_floppy(window, target) -> None:
     finally:
         dialog.deleteLater()
 
-    label, _ = target.recordings[recording]
+    label, _ = target.label_and_layout(recording)
     filename = Path(source.file_path).name
     notes = [settings.summary]
     if details:
@@ -131,13 +136,14 @@ def write_hard_sector_floppy(window, target) -> None:
         source.check_image_version()
         if target.snapshot(controller) != data:
             raise OSError("The image changed. Review it before writing.")
+        options = {target.driver_option: recording} if target.driver_option else {}
         driver = DriverFactory.create(
             "physical",
             source=device,
             drive_letter=drive,
             drive_size=drive_size,
             drive_settings=settings,
-            **{target.driver_option: recording},
+            **options,
         )
         driver.read_only = False
         target.write_disk(driver, data)

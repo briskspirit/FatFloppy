@@ -3,7 +3,7 @@ import copy
 import logging
 import types
 from dataclasses import dataclass, replace
-from typing import Any, ClassVar, Optional
+from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
 from ..drive_activity import drive_activity
 from ..drive_settings import DriveSettings, DriveSettingsError, temporary_drive_settings
@@ -26,6 +26,9 @@ from ..northstar_mount import can_write_northstar, capture_bytes
 from ..physical_format import PhysicalFormat, TrackFormat
 from ..sectors import SectorMetadata
 from ..utils.logging_config import get_logger
+
+if TYPE_CHECKING:
+    from ..soft_sector_recording import SoftSectorRecording
 
 try:
     from greaseweazle import usb
@@ -627,6 +630,10 @@ class GreaseweazleDriver(DiskIODriver):
     def _inspect_track(self, cylinder: int, head: int):
         """Inspect all addresses and marks, including sectors a fixed codec drops."""
         track = self.scan_track(cylinder, head)
+        return self._checked_track(track, cylinder, head)
+
+    def _checked_track(self, track, cylinder: int, head: int):
+        """Validate a raw decode without filtering unexpected addresses."""
         layout = ScannedLayout.from_track(track, cylinder, head)
         if not layout.matches(self.physical_format, cylinder, head):
             raise OSError("Observed sector layout or timing differs from the profile")
@@ -984,6 +991,46 @@ class GreaseweazleDriver(DiskIODriver):
             self.write_block_reason = f"{error} {self._family} update incomplete. Reopen the disk to check its contents."
             raise OSError(self.write_block_reason) from error
         self.image_data = replacement
+
+    def write_soft_sector_disk(
+        self, recording: "SoftSectorRecording", *, confirm_overwrite: bool = False
+    ) -> None:
+        """Write a complete IBM recording to a separate, explicitly chosen drive."""
+        from ..soft_sector_drive import SoftSectorWriter
+
+        if (
+            self.initialized
+            or self.usb is not None
+            or self.dirty
+            or self._hard_sectored
+        ):
+            raise ValueError("Use a separate, unopened soft-sector target drive")
+        if (
+            self.double_step
+            or self.read_only
+            or self.write_block_reason
+            or confirm_overwrite is not True
+        ):
+            raise PermissionError(
+                "Confirm the soft-sector disk overwrite on a writable drive"
+            )
+        if not self.verify_writes:
+            raise PermissionError("Whole-disk writing requires verification")
+        writer = SoftSectorWriter(self, recording)
+        try:
+            self._connect()
+            self._run_selected(writer.write_disk)
+        except Exception as error:
+            outcome = (
+                "The target may be partially written."
+                if writer.write_started
+                else "No tracks written."
+            )
+            raise OSError(
+                f"Soft-sector write did not complete. {outcome} {error}"
+            ) from error
+        finally:
+            self.close()
 
     def write_northstar_disk(
         self, data: bytes, *, confirm_overwrite: bool = False
@@ -1434,14 +1481,36 @@ class GreaseweazleDriver(DiskIODriver):
         if not hasattr(self.fmt_cls, "track_map"):
             raise TypeError(f"Invalid DiskDef object: {type(self.fmt_cls)}")
 
+        track_id = (cylinder, head)
+        master_track = self._master_track(
+            cylinder,
+            head,
+            self.dirty_sectors[track_id],
+            self._pending_marks.get(track_id, {}),
+        )
+        self.drive_ticks_per_rev = self.drive_ticks_per_rev or (
+            (60.0 / self.physical_format.rpm) * self.usb.sample_freq
+            if self.physical_format and self.physical_format.rpm
+            else FALLBACK_TICKS_MULTIPLIER * self.usb.sample_freq
+        )
+        master_track.time_per_rev = self.drive_ticks_per_rev / self.usb.sample_freq
+        wflux = master_track.flux_for_writeout(cue_at_index=True)
+
+        return drive_intervals(wflux, self.drive_ticks_per_rev)
+
+    def _master_track(
+        self,
+        cylinder: int,
+        head: int,
+        intended: dict[int, bytes],
+        marks: dict[int, int],
+    ):
+        """Encode every address, mark and payload using the selected profile."""
         track_def = self.fmt_cls.track_map.get((cylinder, head))
         if not track_def:
             raise ValueError(f"No track definition for C:{cylinder} H:{head}")
 
         track = track_def.mk_track(cylinder, head)
-        track_id = (cylinder, head)
-        intended = self.dirty_sectors[track_id]
-        marks = self._pending_marks.get(track_id, {})
         if {s.idam.r for s in track.sectors} != intended.keys():
             raise ValueError("Sector IDs do not match the write codec")
         for s in track.sectors:
@@ -1452,16 +1521,7 @@ class GreaseweazleDriver(DiskIODriver):
             s.dam.mark = marks.get(s.idam.r, ibm.Mark.DAM)
             s.crc = s.idam.crc = s.dam.crc = 0
 
-        master_track = track.master_track()
-        self.drive_ticks_per_rev = self.drive_ticks_per_rev or (
-            (60.0 / self.physical_format.rpm) * self.usb.sample_freq
-            if self.physical_format and self.physical_format.rpm
-            else FALLBACK_TICKS_MULTIPLIER * self.usb.sample_freq
-        )
-        master_track.time_per_rev = self.drive_ticks_per_rev / self.usb.sample_freq
-        wflux = master_track.flux_for_writeout(cue_at_index=True)
-
-        return drive_intervals(wflux, self.drive_ticks_per_rev)
+        return track.master_track()
 
     def _create_and_set_custom_diskdef(self) -> None:
         """

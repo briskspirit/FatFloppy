@@ -72,6 +72,7 @@ from .physical_io import (
 )
 from .search_dialog import SearchDialog
 from .sector_browser import SectorBrowser
+from .soft_sector_write import soft_sector_image_format, write_soft_sector_floppy
 from .themes import get_dark_theme, get_light_theme
 
 MAX_RECENT_FILES = 10
@@ -1014,6 +1015,14 @@ class FileBrowserApp(QMainWindow):
                 "Greaseweazle not available, 'Open Physical Floppy' disabled."
             )
         file_menu.addAction(open_floppy_action)
+        self.write_soft_sector_action = file_menu.addAction("Write Soft-Sector Floppy…")
+        self.write_soft_sector_action.setStatusTip(
+            "Write and verify the complete image, including boot and unused sectors"
+        )
+        self.write_soft_sector_action.setEnabled(False)
+        self.write_soft_sector_action.triggered.connect(
+            lambda: write_soft_sector_floppy(self)
+        )
         self.write_northstar_action = file_menu.addAction("Write North Star Floppy…")
         self.write_northstar_action.setStatusTip(
             "Write and verify a North Star image on a 10-sector hard-sectored floppy"
@@ -1219,6 +1228,9 @@ class FileBrowserApp(QMainWindow):
             bool(driver) and c.pending_physical_writes is not True and not lost_capture
         )
         recording = image_recording(c) if self.greaseweazle_available else None
+        self.write_soft_sector_action.setEnabled(
+            bool(driver and self.greaseweazle_available and soft_sector_image_format(c))
+        )
         self.write_northstar_action.setEnabled(recording in NORTHSTAR_FORMATS)
         self.write_h17_action.setEnabled(recording in H17_FORMATS)
         self.write_mits_action.setEnabled(recording in MITS_FORMATS)

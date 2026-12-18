@@ -38,6 +38,7 @@ class SimulatedBoard:
         self.ticks = round(60 * self.sample_freq / (rpm or pf.rpm))
         self.before_read = self.before_write = None
         self.write_protected = False
+        self.pin28_supported = True
         self.no_index = False
         # Select, step, seek settle, motor, watchdog, pre/post-write and
         # index mask. Truncate this tuple to emulate an older firmware.
@@ -143,6 +144,8 @@ class SimulatedBoard:
         elif command == usb.Cmd.GetPin and data[2] == 26:
             # Track zero is active low.
             reply = bytes([int(self.cylinder != 0)])
+        elif command == usb.Cmd.GetPin and data[2] == 28 and self.pin28_supported:
+            reply = bytes([not self.write_protected])
         elif command in (usb.Cmd.GetPin, usb.Cmd.SetPin):
             if data[2] != 2 or not self.pin2_supported:
                 ack = usb.Ack.BadPin

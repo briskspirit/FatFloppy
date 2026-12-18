@@ -2,10 +2,10 @@
 
 from ..core import h17_recording
 from .dialogs import H17_RECORDINGS
-from .hard_sector_write import HardSectorWriteDialog, write_hard_sector_floppy
+from .floppy_write import FloppyWriteDialog, write_floppy
 
 
-class H17WriteDialog(HardSectorWriteDialog):
+class H17WriteDialog(FloppyWriteDialog):
     family = "Heathkit H17"
     driver_option = "h17_format"
     recordings = H17_RECORDINGS
@@ -49,4 +49,4 @@ class H17WriteDialog(HardSectorWriteDialog):
 
 
 def write_h17_floppy(window) -> None:
-    write_hard_sector_floppy(window, H17WriteDialog)
+    write_floppy(window, H17WriteDialog)
