@@ -483,6 +483,8 @@ class CBMFilesystem(Filesystem):
             sectors = int(suffix)
         else:
             base, sectors = name, 120
+        if base in (".", ".."):
+            raise ValueError("Partition names cannot be '.' or '..'")
         if sectors < 120 or sectors % 40:
             raise ValueError(
                 "Partition size must be >= 120 sectors and a multiple of 40, "

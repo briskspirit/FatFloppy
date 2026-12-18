@@ -11,6 +11,16 @@ from .test_44_cbm_write import fresh_formatted
 
 
 class TestPartitionCreate:
+    @pytest.mark.parametrize("path", ["/.", "/..", "/.,120", "/..,240"])
+    def test_dot_partition_cannot_consume_invisible_tracks(self, path):
+        fs = fresh_formatted("cbm_1581_d81")
+        free_before = fs.get_free_space()
+        with pytest.raises(ValueError, match="Partition name"):
+            fs.create_directory(path)
+        assert fs.list_directory("/") == []
+        assert fs.get_free_space() == free_before
+        assert fs.check()
+
     def test_create_default_size(self):
         fs = fresh_formatted("cbm_1581_d81", label="PARTS")
         fs.create_directory("/SUB")
