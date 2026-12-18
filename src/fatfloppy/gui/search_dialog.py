@@ -313,5 +313,4 @@ class SearchDialog(QDialog):
         self.hide()
         self.browser.activateWindow()
         if part:
-            sectors.inspect(part.lba)
-            sectors.inspector.highlight(part.offset, part.length)
+            sectors.locations.reveal_range(part.lba, part.offset, part.length, entry)

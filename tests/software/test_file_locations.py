@@ -2,13 +2,16 @@
 
 from unittest.mock import Mock
 
-from PyQt6.QtWidgets import QMessageBox
+from PyQt6.QtWidgets import QMenu, QMessageBox
 
 from fatfloppy.core.ownership import Entry
 from fatfloppy.gui.file_locations import browser_entries
 from fatfloppy.gui.models import FileSystemNode
+from fatfloppy.gui.search_dialog import CONTENTS
 
 from .sector_fixtures import make_sector_window  # noqa: F401
+from .test_find_window import find
+from .test_wbak_spans import RESOURCES
 
 
 def test_opaque_paths_are_distinct_from_labels_and_parent_directories():
@@ -92,3 +95,36 @@ def test_unknown_layout_inspection_needs_no_filesystem(sector_window, monkeypatc
     w.sectors.inspect(3)
     assert len(w.sectors.inspector.sector.data) == 512
     assert not w.sectors.inspector.owner.isVisible()
+
+
+def test_apollo_sector_with_two_ranges_keeps_one_action_and_focuses_hit(sector_window):
+    w = sector_window
+    w.disk_manager.open_disk_image_by_path(str(RESOURCES / "disk2.img"))
+    w.sectors.inspect(18)
+    inspector = w.sectors.inspector
+    first = "file 0x377C–0x3A1F · sector 0x6–0x2A9"
+    second = "file 0x3A20–0x3B23 · sector 0x2F6–0x3F9"
+    for label in (first, second):
+        assert label in inspector.location.text()
+        assert label in inspector.location.toolTip()
+    menu = QMenu(w)
+    w.sectors.locations.add_actions(menu, 18)
+    assert [action.text() for action in menu.actions()] == [
+        "Show /sys5/etc/cron in Files"
+    ]
+
+    dialog = find(w, CONTENTS, "02 00 01 08 01 0E 01 1C 01 10 01 20 02 18 01 0A", "Hex")
+    assert dialog.results.topLevelItemCount() == 1
+    dialog.navigate()
+    assert w._selected_map_path() == "/sys5/etc/cron"
+    assert second in inspector.location.text()
+    assert first not in inspector.location.text()
+    assert first in inspector.location.toolTip()
+    assert second in inspector.location.toolTip()
+
+    # A raw disk hit in the gap between frames is not part of the file.
+    w.sectors.locations.reveal_range(18, 0x2AA, 1, None)
+    assert "No file mapped" in inspector.location.text()
+    w.sectors.locations.reveal_range(18, 0x2A9, 1, None)
+    assert first in inspector.location.text()
+    assert second not in inspector.location.text()

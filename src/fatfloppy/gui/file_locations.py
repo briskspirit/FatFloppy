@@ -5,7 +5,7 @@ from typing import Optional
 from PyQt6.QtCore import QItemSelectionModel
 from PyQt6.QtWidgets import QMenu
 
-from fatfloppy.core.ownership import Entry, OwnershipIndex
+from fatfloppy.core.ownership import Entry, FileSpan, OwnershipIndex
 
 from .managers.file_manager import _node_source_path
 
@@ -28,6 +28,39 @@ def browser_entries(root):
             yield entry
             if node.is_dir:
                 stack.append((entry.display_path, node))
+
+
+def _range_label(span: FileSpan) -> str:
+    position = span.role
+    if span.file_offset is not None:
+        position = (
+            f"file 0x{span.file_offset:X}–0x{span.file_offset + span.length - 1:X}"
+        )
+    return f"{position} · sector 0x{span.sector_offset:X}–0x{span.sector_offset + span.length - 1:X}"
+
+
+def _owner_caption(owners, entry, offset):
+    if offset is not None:
+        # A disk search can land on a header, slack or unmapped framing bytes.
+        matches = {}
+        for owner, spans in owners.items():
+            if entry is not None and owner != entry:
+                continue
+            for span in spans:
+                if span.sector_offset <= offset < span.sector_offset + span.length:
+                    matches.setdefault(owner, []).append(span)
+        if not matches:
+            return f"No file mapped at sector offset 0x{offset:X}"
+        owners = matches
+    if len(owners) > 1:
+        return f"{len(owners)} entries share this sector"
+    owner, spans = next(iter(owners.items()))
+    ranges = [span for span in spans if span.role == "data"] or spans
+    # Keep the dock usable even for a sector with many small fragments.
+    text = "\n".join(_range_label(span) for span in ranges[:2])
+    if len(ranges) > 2:
+        text += f" (+{len(ranges) - 2} more)"
+    return f"{owner.display_path} · {text}"
 
 
 class FileLocations:
@@ -99,20 +132,22 @@ class FileLocations:
         target = next((s for s in spans if s.role == "data"), spans[0])
         self.window.sectors.inspect(target.lba)
 
+    def reveal_range(self, lba, offset, length, entry):
+        """Refresh the caption even for successive hits in a cached sector."""
+        sectors = self.window.sectors
+        sectors.inspect(lba)
+        inspector = sectors.inspector
+        if inspector.sector is not None and inspector.sector.info.lba == lba:
+            self.describe(inspector, lba, offset=offset, entry=entry)
+            inspector.highlight(offset, length)
+
     def owners(self, lba):
-        index = self.lookup()
-        if not index:
-            return {}
-        # One entry can contribute a link, data and slack to the same sector.
-        # Prefer the payload when labelling that entry's navigation action.
+        # Keep one navigation action per entry but retain all its byte ranges.
         owners = {}
-        for entry, span in index.owners(lba):
-            if (
-                entry not in owners
-                or owners[entry].role == "link"
-                or (span.role == "data" and owners[entry].role != "data")
-            ):
-                owners[entry] = span
+        index = self.lookup()
+        if index:
+            for entry, span in index.owners(lba):
+                owners.setdefault(entry, []).append(span)
         return owners
 
     def add_actions(self, menu, lba):
@@ -139,7 +174,7 @@ class FileLocations:
             menu.exec(inspector.mapToGlobal(inspector.rect().center()))
             menu.deleteLater()
 
-    def describe(self, inspector, lba):
+    def describe(self, inspector, lba, *, offset=None, entry=None):
         description = self.window.disk_map.view.sector_description(lba)
         if description:
             inspector.location.setText(description)
@@ -153,18 +188,12 @@ class FileLocations:
         owners = self.owners(lba)
         if not owners:
             return
-        labels = []
-        for entry, span in owners.items():
-            position = span.role
-            if span.file_offset is not None:
-                position = f"file bytes 0x{span.file_offset:X}–0x{span.file_offset + span.length - 1:X}"
-            labels.append(f"{entry.display_path} · {position}")
+        details = []
+        for owner, spans in owners.items():
+            details.append(owner.display_path)
+            details.extend(f"  {_range_label(span)}" for span in spans)
         inspector.owner.setText("Show File" if len(owners) == 1 else "Show Files…")
         inspector.owner.setVisible(True)
-        inspector.location.setText(
-            labels[0]
-            if len(labels) == 1
-            else f"{len(labels)} entries share this sector"
-        )
-        inspector.location.setToolTip("\n".join(labels))
+        inspector.location.setText(_owner_caption(owners, entry, offset))
+        inspector.location.setToolTip("\n".join(details))
         inspector.location.show()
