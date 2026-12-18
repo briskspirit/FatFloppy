@@ -6,6 +6,8 @@ from hashlib import shake_256
 import pytest
 
 from fatfloppy.core.controller import DiskController
+from fatfloppy.core.drive_diagnostics import run_drive_diagnostics
+from fatfloppy.core.drive_presets import timing_presets
 from fatfloppy.core.drivers.greaseweazle import GreaseweazleDriver
 from fatfloppy.core.filesystem_registry import FilesystemRegistry
 from fatfloppy.core.soft_sector_drive import SoftSectorWriter
@@ -14,6 +16,7 @@ from tests.simulation.test_greaseweazle_matrix import _profiles, _with_h37_geome
 from tests.software.greaseweazle_board import SimulatedBoard
 from tests.software.imd_fixtures import _td0_crc
 from tests.software.soft_sector_verifier import verify_written_track
+from tests.software.timed_soft_board import MODELS, TimedSoftBoard
 
 
 @pytest.mark.slow
@@ -152,6 +155,55 @@ def test_restore_profile(monkeypatch, tmp_path, profile):
         assert fresh.read_file("/HELLO.TXT") == b"floppies" * 64
         fresh.close_disk()
         assert board.closed and not board.motor and not board.selected
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("model", MODELS, ids=lambda m: f"{m.preset}-{m.rpm}")
+def test_restore_then_diagnose_mechanism(monkeypatch, tmp_path, model):
+    """Exercise the full seek sequence under the mechanism's timing limits."""
+    profile = FilesystemRegistry.get_all_formats()[model.recording]
+    recording, _ = _source_image(profile, tmp_path)
+    size = recording.drive_size
+    pf = recording.physical_format
+    double = model.cylinders == 80 and pf.cylinders == 40
+    settings = timing_presets(size)[model.preset]
+    board = TimedSoftBoard(monkeypatch, pf, None, model, step=2 if double else 1)
+    initial = board.delays
+    driver = GreaseweazleDriver(
+        "simulated",
+        drive="2",
+        drive_size=size,
+        drive_settings=settings,
+        double_step=double,
+    )
+    driver.read_only = False
+    if double:
+        # The 300 RPM JU-475-2 can read this disk with double stepping,
+        # but must never be used to create it.
+        with pytest.raises(PermissionError):
+            driver.write_soft_sector_disk(recording, confirm_overwrite=True)
+        assert not board.motor_starts and not board.writes
+        return
+    driver.write_soft_sector_disk(recording, confirm_overwrite=True)
+    assert board.closed and not board.motor and not board.selected
+    assert board.motor_starts == 1 and board.delays == initial
+    assert len(board.writes) == pf.cylinders * pf.heads
+    # Seek to the last cylinder, write back to zero, then verify outwards.
+    assert board.steps >= 3 * (pf.cylinders - 1) and board.reversals >= 2
+    if pf.heads == 2:
+        assert board.side_changes >= 4 * pf.cylinders - 2
+
+    written = board.writes.copy()
+    board.write_protected = True
+    report = run_drive_diagnostics(
+        "simulated", "2", size, drive_settings=settings, check_head_1=pf.heads == 2
+    )
+    assert not report.warnings, report
+    assert f"{model.rpm:.1f} RPM" in report.summary
+    assert "C0/H0 on return" in report.details
+    assert board.writes == written and board.delays == initial
+    assert board.closed and not board.motor and not board.selected
+    assert (board.cylinder, board.head) == (0, 0)
 
 
 def _archive(image, pf, extension, deleted):
