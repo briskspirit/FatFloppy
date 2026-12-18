@@ -253,6 +253,48 @@ def test_replace_preserves_user_and_attributes(controller, tmp_path, protected):
     assert controller.read_stored_file("/SAMPLE.BIN") == b"a" * 128
 
 
+@pytest.mark.parametrize(
+    "field,literal,ordinary",
+    [(b"ABC.Z80 BAK", "ABC.Z80.BAK", "ABC.Z80"), (b"NOTES.     ", "NOTES.", "NOTES")],
+)
+def test_legacy_dot_in_stem_cannot_target_a_neighbor(
+    controller, tmp_path, field, literal, ordinary
+):
+    image, data = _image(0x90)
+    slot = 27 * 512 - 32
+    image[slot + 1 : slot + 12] = field
+    path = tmp_path / "names.nsi"
+    path.write_bytes(image)
+    assert controller.open_disk(str(path))
+    if literal.endswith("."):
+        with pytest.raises(FileExistsError):
+            controller.import_file("/", "U3:" + literal, b"collision")
+    assert controller.import_file("/", "U3:" + ordinary, b"x" * 128)
+    target = "/U3:" + literal
+    neighbor = "/U3:" + ordinary
+    assert controller.read_stored_file(target) == data
+    assert controller.get_file_allocation_units(target) == [2]
+    if literal.endswith("."):
+        assert controller.save_file_to_image(target, b"y" * 128)
+        assert controller.read_stored_file(target) == b"y" * 128
+    else:
+        with pytest.raises(ValueError, match="8.3"):
+            controller.save_file_to_image(target, b"y" * 128)
+    assert controller.read_stored_file(neighbor) == b"x" * 128
+    assert controller.delete_item(target)
+    controller.close_disk()
+    assert controller.open_disk(str(path))
+    assert [f.path for f in controller.filesystem.list_directory("/")] == [neighbor]
+    assert controller.read_stored_file(neighbor) == b"x" * 128
+    if literal.endswith("."):
+        # With the literal gone, the dotted alias for NOTES is available.
+        assert controller.delete_item(target)
+        assert controller.list_directory_strict() == []
+    else:
+        with pytest.raises(FileNotFoundError):
+            controller.delete_item(target)
+
+
 def test_conflicting_manual_profile_cannot_write(controller, tmp_path):
     image, _ = _image(0x90)
     path = tmp_path / "disk.nsi"

@@ -404,25 +404,18 @@ class TestCpmNames:
         assert "GOOD.TXT" not in {fi.name for fi in fs.list_directory("/")}
 
     def test_cpm_lenient_lookup_reads_weird_existing_names(self, tmp_path):
-        # Leniency is pinned at the parser level: delete (and the allocation
-        # lookup) go through _parse_cpm_path, which must keep resolving names
-        # legacy tools wrote (spaces, over-long bases), while read_file matches
-        # the on-disk name verbatim with no validation at all. Poking raw
-        # directory sectors would mean reimplementing the skew/track math in
-        # the test, so instead we assert the parser accepts what strict write
-        # validation rejects, plus a functional probe that an over-long path
-        # still resolves on delete.
+        # Lookups accept legacy names that strict write validation rejects.
         fs = self._fs(tmp_path)
         user, parsed = fs._parse_cpm_path("/GO OD.TXT")
         assert (user, parsed) == (0, "GO OD.TXT")
         with pytest.raises(ValueError):
             fs._validate_write_filename("/GO OD.TXT")
-        # Over-long base truncates to the existing on-disk name on lookup.
+        # Truncating an overlong lookup used to delete a different file.
         names = {fi.name for fi in fs.list_directory("/")}
         assert "2FBIOS24.ASM" in names
-        fs.delete("/2FBIOS24EXTRA.ASM")
-        names = {fi.name for fi in fs.list_directory("/")}
-        assert "2FBIOS24.ASM" not in names
+        with pytest.raises(FileNotFoundError):
+            fs.delete("/2FBIOS24EXTRA.ASM")
+        assert {fi.name for fi in fs.list_directory("/")} == names
 
 
 class TestHdosNames:

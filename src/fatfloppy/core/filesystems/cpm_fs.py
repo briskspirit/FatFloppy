@@ -454,11 +454,10 @@ class CPMFilesystem(Filesystem):
         if self.get_validity_score() < self.validity_threshold:
             raise OSError("Filesystem not valid")
 
-        user, parsed_filename = self._parse_cpm_path(path)
-
         # A cached listing may contain only a recoverable directory prefix.
         # Mutations always require a fresh, complete directory scan.
         self._cached_directory, self._cached_allocation_map = self._mutation_snapshot()
+        user, parsed_filename = self._parse_cpm_path(path, self._cached_directory)
 
         indices_to_delete = []
         for i, entry in enumerate(self._cached_directory):
@@ -763,11 +762,10 @@ class CPMFilesystem(Filesystem):
         if self.get_validity_score() < self.validity_threshold:
             raise OSError("Filesystem is not valid or not recognized as CP/M.")
 
-        user, parsed_filename = self._parse_cpm_path(path)
-
         if self._cached_directory is None:
             self._cached_directory = self._read_directory_entries()
 
+        user, parsed_filename = self._parse_cpm_path(path, self._cached_directory)
         file_extents = []
         for entry in self._cached_directory:
             if (
@@ -1326,13 +1324,13 @@ class CPMFilesystem(Filesystem):
         if parent != "/" or "/" in name:
             raise ValueError("Use a CP/M filename with an optional user number")
         self._validate_write_filename(name)
-        user, filename = self._parse_cpm_path(name)
-        path = f"/U{user}:{filename}"
         # The browser may have recovered only the first directory sectors.
         # Missing names in that cache must never authorize a replacement.
         if self.get_validity_score() < self.validity_threshold:
             raise OSError("Filesystem not valid")
         entries = self._read_directory_entries(require_complete=True)
+        user, filename = self._parse_cpm_path(name, entries)
+        path = f"/U{user}:{filename}"
         if any(
             entry.user == user and entry.get_filename().upper() == filename
             for entry in entries
@@ -1373,19 +1371,13 @@ class CPMFilesystem(Filesystem):
         if self.get_validity_score() < self.validity_threshold:
             raise OSError("Filesystem is not valid or not recognized as CP/M.")
 
-        specified_user, filename = self._split_user_prefix(path)
-        # Rendered names never end with '.'; "/NOEXT." is the dotted spelling
-        # of the extension-less file "NOEXT", so normalize it for matching.
-        # Otherwise the on-disk name is matched verbatim (no validation), so
-        # names written by legacy tools stay reachable.
-        if filename.endswith("."):
-            filename = filename[:-1]
-        if not filename:
-            raise ValueError(f"Invalid filename format: {path}")
-
         if self._cached_directory is None:
             self._cached_directory = self._read_directory_entries()
 
+        specified_user, filename = self._split_user_prefix(path)
+        filename = self._catalog_filename(
+            filename, specified_user, self._cached_directory
+        )
         all_file_groups = self._group_extents(self._cached_directory)
         matching_groups = []
         search_filename_key = filename.upper()
@@ -1534,9 +1526,6 @@ class CPMFilesystem(Filesystem):
         if self.get_validity_score() < self.validity_threshold:
             raise OSError("Filesystem not valid")
 
-        user, parsed_filename = self._parse_cpm_path(path)
-        base_name, ext_name = (parsed_filename.split(".", 1) + [""])[:2]
-
         if not self.dpb:
             raise ValueError("DPB not set.")
         block_size = self.dpb.block_size
@@ -1566,6 +1555,7 @@ class CPMFilesystem(Filesystem):
         # guarantees a failed overwrite never destroys the original
         # (audit cpm_fs.py:1108).
         self._cached_directory, self._cached_allocation_map = self._mutation_snapshot()
+        user, parsed_filename = self._parse_cpm_path(path, self._cached_directory)
 
         old_entries = [
             e
@@ -1577,6 +1567,12 @@ class CPMFilesystem(Filesystem):
         if any(entry.read_only for entry in old_entries):
             raise PermissionError(f"CP/M file '{path}' is read-only.")
         old_entries.sort(key=lambda entry: entry.extent_number)
+        if old_entries:
+            # A legacy stem can contain a literal dot. Preserve the original
+            # field boundary when replacing it through the editor.
+            base_name, ext_name = old_entries[0].name, old_entries[0].ext
+        else:
+            base_name, _, ext_name = parsed_filename.partition(".")
         old_block_count = sum(sum(1 for b in e.blks if b != 0) for e in old_entries)
         old_entry_count = len(old_entries)
 
@@ -2181,45 +2177,38 @@ class CPMFilesystem(Filesystem):
                 return int(prefix[1:]), rest
         return None, path_to_parse
 
-    def _parse_cpm_path(self, path: str) -> tuple[int, str]:
-        """
-        Parses a CP/M path into a user number and an 8.3 filename.
+    @staticmethod
+    def _catalog_filename(
+        filename: str, user: Optional[int], entries: Iterable[CPMDirectoryEntry]
+    ) -> str:
+        """Match the entire rendered name, including dots inside a legacy stem."""
+        # NOEXT. is a conventional alias for NOEXT only if the directory
+        # has no literal NOEXT. entry in the requested user area.
+        if (
+            filename.endswith(".")
+            and filename.count(".") == 1
+            and not any(
+                not entry.is_deleted()
+                and (user is None or entry.user == user)
+                and entry.get_filename().upper() == filename
+                for entry in entries
+            )
+        ):
+            filename = filename[:-1]
+        if not filename:
+            raise ValueError("Empty CP/M filename")
+        return filename
 
-        Args:
-            path: The CP/M path to parse (e.g., "U0:FILENAME.EXT").
-
-        Returns:
-            A tuple of (user_number, filename).
-
-        Raises:
-            ValueError: If the filename is empty.
-        """
-        user, filename_part = self._split_user_prefix(path)
+    def _parse_cpm_path(
+        self, path: str, entries: Iterable[CPMDirectoryEntry] = ()
+    ) -> tuple[int, str]:
+        """Resolve an operation path without truncating it to a different file."""
+        if not path.isascii():
+            raise ValueError(f"CP/M filename must be ASCII: {path!r}")
+        user, filename = self._split_user_prefix(path)
         if user is None:
             user = 0
-
-        name_parts = filename_part.split(".", 1)
-        base = name_parts[0][:8]
-        ext = name_parts[1][:3] if len(name_parts) > 1 else ""
-        parsed_filename = f"{base}.{ext}" if ext else base
-
-        if not base.strip():
-            raise ValueError(
-                f"Empty base filename derived from path '{path}' "
-                f"(CP/M requires a non-empty filename before the extension)"
-            )
-        if not parsed_filename.isascii():
-            # CP/M directory names are ASCII; reject up front so write_file does
-            # not crash with UnicodeEncodeError mid-operation (audit cpm_fs.py:1289).
-            raise ValueError(
-                f"CP/M filename must be ASCII: '{parsed_filename}' (from '{path}')"
-            )
-        if len(parsed_filename) > 12:
-            self.logger.warning(
-                f"Parsed filename '{parsed_filename}' from '{path}' is longer than typical 8.3."
-            )
-
-        return user, parsed_filename.strip()
+        return user, self._catalog_filename(filename, user, entries)
 
     @staticmethod
     def _validate_write_filename(path: str) -> None:
@@ -2250,6 +2239,8 @@ class CPMFilesystem(Filesystem):
             raise ValueError(f"CP/M user numbers are 0-15, got U{user}: in '{path}'")
 
         base, _, ext = filename_part.partition(".")
+        if not base.strip():
+            raise ValueError(f"Empty base filename derived from path '{path}'")
         if len(base) > 8 or len(ext) > 3 or "." in ext:
             raise ValueError(
                 f"CP/M filenames must be 8.3 format (base <= 8 chars, "
