@@ -1,4 +1,4 @@
-"""A soft-sector IBM floppy at the serial boundary of the pinned GW library.
+"""A simulated USB board, by default with an IBM soft-sector floppy.
 
 Only the board and medium are virtual. The application's real driver uses
 Greaseweazle's USB commands, drive selection, retry logic, PLL and codecs.
@@ -158,19 +158,15 @@ class SimulatedBoard:
         elif command == usb.Cmd.ReadFlux:
             assert self.motor and self.selected
             ticks, indices = struct.unpack("<IH", data[2:])
-            assert ticks == 0 and indices >= 2
             self.reads[pos] += 1
             if self.before_read:
                 self.before_read(*pos)
             if pos not in self.tracks:
                 self.tracks[pos] = self._source_track(*pos)
-            index, ring = self.tracks[pos]
-            # Unit.read_track() returns uncued flux. Include a partial turn
-            # and then the requested number of full revolutions.
-            reply = b"\x01" + index + ring * (indices - 1) + b"\x00"
+            reply = self._read_stream(self.tracks[pos], ticks, indices)
         elif command == usb.Cmd.WriteFlux:
             assert self.motor and self.selected
-            assert data[2:] == b"\x01\x01"  # start and stop at index
+            self._check_write_request(data)
             if self.before_write:
                 self.before_write(*pos)
             if self.write_protected:
@@ -182,6 +178,16 @@ class SimulatedBoard:
         self._reply.extend((command, ack))
         self._reply.extend(reply)
         return size
+
+    def _read_stream(self, track, ticks, indices):
+        assert ticks == 0 and indices >= 2
+        index, ring = track
+        # Unit.read_track() returns uncued flux. Include a partial turn
+        # and then the requested number of full revolutions.
+        return b"\x01" + index + ring * (indices - 1) + b"\x00"
+
+    def _check_write_request(self, data):
+        assert data[2:] == b"\x01\x01"  # start and stop at index
 
     def _source_track(self, cylinder, head):
         logical, half_track = divmod(cylinder, self.step)
