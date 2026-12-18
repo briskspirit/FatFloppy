@@ -3,6 +3,17 @@
 from hashlib import sha256
 
 
+def conversion_payload(disk, lba: int) -> bytes:
+    """Use the inspector's complete-payload rule on both sides of a conversion."""
+    sector = disk.inspect_sector(lba)
+    if sector.data is None:
+        # Some recovery readers return a full sector of zeros for a hole.
+        # Length and digest checks alone would bless those invented bytes.
+        reason = sector.info.detail or sector.info.status
+        raise OSError(f"Cannot convert LBA {lba} ({reason})")
+    return sector.data
+
+
 def inventory(filesystem):
     """Fingerprint every file by operation address, including empty folders."""
     result = {}
@@ -36,10 +47,8 @@ def verify_conversion(source, staged, target_type, format_info, expected_digest)
             raise OSError("Cannot reread the serialized sectors")
         geometry = format_info["physical_format"]
         digest = sha256()
-        for c in range(geometry.cylinders):
-            for h in range(geometry.heads):
-                for s in range(geometry.get_sectors_per_track(c, h)):
-                    digest.update(check.disk.read_sector(c, h, s, strict=True))
+        for lba in range(geometry.total_sectors):
+            digest.update(conversion_payload(check.disk, lba))
         if digest.digest() != expected_digest:
             raise OSError("Serialized sectors differ from the source")
         if not source.filesystem:

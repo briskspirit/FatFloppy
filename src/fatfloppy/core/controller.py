@@ -17,7 +17,7 @@ from .drivers.base_driver import image_publication
 from .filesystem_factory import create_filesystem, get_filesystem_class_by_type
 from .filesystems.fs_base import Filesystem
 from .format_profile import FormatProfile
-from .image_verification import verify_conversion
+from .image_verification import conversion_payload, verify_conversion
 from .physical_format import PhysicalFormat, TrackFormat
 from .utils.logging_config import get_logger
 
@@ -1145,13 +1145,7 @@ class DiskController:
                 # Iterate through logical sector indices (0-based, sequential)
                 for logical_sector_index in range(sectors_per_track):
                     try:
-                        # Read using logical sector index
-                        sector_data = self.disk.read_sector(
-                            cylinder, head, logical_sector_index, strict=True
-                        )
-
-                        if not sector_data:
-                            raise OSError("No data returned for source sector")
+                        sector_data = conversion_payload(self.disk, total_sectors)
 
                         # Write using logical sector index
                         target_disk.write_sector(
@@ -1167,7 +1161,7 @@ class DiskController:
                         )
                         raise OSError(
                             f"Sector copy failed at C:{cylinder} H:{head} "
-                            f"LS:{logical_sector_index}"
+                            f"LS:{logical_sector_index}: {e}"
                         ) from e
 
                 if (cylinder + 1) % 10 == 0 or cylinder == cylinders - 1:
