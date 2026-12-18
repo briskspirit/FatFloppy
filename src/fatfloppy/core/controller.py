@@ -1133,6 +1133,8 @@ class DiskController:
         try:
             self.set_geometry(physical_format)
 
+            if self.driver.driver_category == "physical" and filesystem_config:
+                filesystem_config = self._check_physical_filesystem(filesystem_config)
             if filesystem_config:
                 self.active_filesystem_config = filesystem_config
                 self.logger.debug(
@@ -1143,6 +1145,53 @@ class DiskController:
         except Exception as e:
             self.logger.error(f"Error applying user format: {e}")
             raise ValueError(f"Failed to apply format: {e}") from e
+
+    def _check_physical_filesystem(self, selected):
+        """Keep a manual recording profile from overriding on-disk FAT offsets."""
+        from .filesystems.fat12_fs import FATFilesystem, FATVolumeInfo
+
+        try:
+            boot = self.disk.read_sector(0, 0, 0, strict=True)
+            observed = FATVolumeInfo.from_bytes(boot)
+        except (OSError, ValueError):
+            self.driver.write_block_reason = "Could not verify the boot sector"
+            return selected
+
+        if not observed.is_valid():
+            if not isinstance(selected, FATVolumeInfo):
+                return selected
+            # DOS 1.x disks have no BPB. Require the same independent checks
+            # of both FATs and the root directory as automatic detection.
+            probe = FATFilesystem(self.disk)
+            score = probe.get_validity_score()
+            observed = probe.get_specific_config()
+            if (
+                score < probe.validity_threshold
+                or not observed
+                or not observed.is_valid()
+            ):
+                self.driver.write_block_reason = "Could not confirm the FAT layout"
+                return selected
+
+        geometry = self.disk.physical_format
+        if (
+            not isinstance(selected, FATVolumeInfo)
+            or observed.total_sectors != geometry.total_sectors
+            or observed.num_heads != geometry.heads
+            or observed.sectors_per_track != geometry.get_sectors_per_track(0, 0)
+            or observed.bytes_per_sector != geometry.bytes_per_sector
+        ):
+            self.driver.write_block_reason = (
+                "FAT boot sector conflicts with the selected physical profile"
+            )
+            return None
+        if not FATFilesystem.configs_match(selected, observed):
+            # The same sector geometry can have different FAT sizes, cluster
+            # sizes or root directory lengths. Show the disk's real contents.
+            self.driver.write_block_reason = (
+                "FAT layout differs from the selected physical profile"
+            )
+        return observed
 
     @staticmethod
     def _validate_raw_mapping(geometry: PhysicalFormat) -> None:
