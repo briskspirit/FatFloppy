@@ -1,13 +1,22 @@
 """MITS hard-sector sessions over Qt and the simulated Greaseweazle."""
 
 from pathlib import Path
+from threading import Event, get_ident
 from unittest.mock import Mock
 
 import pytest
 from PyQt6.QtWidgets import QMessageBox
 
+from fatfloppy.core.mits_recording import mits_geometry
+from fatfloppy.gui.dialogs import (
+    DriveSelectionDialog,
+    DriveSettingsDialog,
+    SaveAsDialog,
+)
 from fatfloppy.gui.mits_write import MITSWriteDialog
+from fatfloppy.gui.progress_dialog import ProgressDialog
 
+from .mits_board import FD400Board, MiniDiskBoard, MITSBoard
 from .sector_fixtures import make_sector_window  # noqa: F401
 
 RESOURCES = Path(__file__).parents[1] / "resources/mits"
@@ -179,13 +188,6 @@ def _use_preset(dialog):
 def test_gui_writes_all_frames_with_selected_mechanical_delays(
     browser, monkeypatch, tmp_path, source, fmt
 ):
-    from threading import get_ident
-
-    from fatfloppy.core.mits_recording import mits_geometry
-    from fatfloppy.gui.dialogs import DriveSettingsDialog
-
-    from .mits_board import FD400Board, MiniDiskBoard
-
     w, errors = browser
     path = _open(w, tmp_path, source)
     original = path.read_bytes()
@@ -210,6 +212,15 @@ def test_gui_writes_all_frames_with_selected_mechanical_delays(
         reviews.append(message)
         return QMessageBox.StandardButton.Yes
 
+    progress = []
+    update = ProgressDialog.update_drive_activity
+
+    def observe(dialog, message, done, total):
+        update(dialog, message, done, total)
+        if total:
+            progress.append((done, total, dialog.cancel_button))
+
+    monkeypatch.setattr(ProgressDialog, "update_drive_activity", observe)
     monkeypatch.setattr(DriveSettingsDialog, "exec", _use_preset)
     monkeypatch.setattr(MITSWriteDialog, "exec", allow)
     monkeypatch.setattr(QMessageBox, "warning", confirm)
@@ -220,9 +231,121 @@ def test_gui_writes_all_frames_with_selected_mechanical_delays(
     assert b.closed and not b.motor and not b.selected
     assert b.pin2 and b.delays == original_delays and threads and main not in threads
     assert len(b.writes) == pf.cylinders
+    # Write, verify immediately, then revisit every track.
+    total = 3 * pf.cylinders
+    assert progress == [(done, total, None) for done in range(total + 1)]
     if fmt == "mits.8":
         assert b.pin2_at_write == [(i, i < 43) for i in reversed(range(77))]
     copy = b"".join(b.recorded_track(i, 0) for i in range(pf.cylinders))
     assert copy == original[: pf.total_sectors * 137]
     assert w.controller is c and path.read_bytes() == original
     assert "verified" in w.statusBar().currentMessage()
+
+
+def _mount(monkeypatch, fmt, *, writable=False, step=1):
+    picks = []
+
+    def choose(dialog):
+        if not picks:
+            size = "8" if fmt == "mits.8" else "5.25"
+            dialog.size_combo.setCurrentIndex(dialog.size_combo.findData(size))
+            dialog.format_combo.setCurrentIndex(dialog.format_combo.findData(fmt))
+            _configure(dialog, fmt)
+            if step == 2:
+                dialog.double_step.click()
+            if writable:
+                dialog.allow_writes.click()
+        picks.append(
+            (
+                dialog.mits_format,
+                dialog.drive_settings,
+                dialog.double_step.isChecked(),
+                dialog.allow_writes.isChecked(),
+            )
+        )
+        return 1
+
+    monkeypatch.setattr(DriveSelectionDialog, "exec", choose)
+    monkeypatch.setattr(DriveSettingsDialog, "exec", _use_preset)
+    return picks
+
+
+@pytest.mark.parametrize(
+    "source,fmt,step", [(CPM_MINI, "mits.mini", 2), (LIFEBOAT, "mits.8", 1)]
+)
+def test_mits_capture_reopen_save_as_and_read_file(
+    browser, monkeypatch, tmp_path, source, fmt, step
+):
+    w, errors = browser
+    raw = (RESOURCES / source).read_bytes()
+    pf = mits_geometry(fmt)
+    if step == 2:
+        b = MITSBoard(monkeypatch, pf, raw, drive="2", step=2, rpm=360)
+        member = "/U0:AFORMAT.COM"
+    else:
+        b = FD400Board(monkeypatch, pf, raw, drive="2", cold=True)
+        member = "/U0:MOVCPM.COM"
+    picks = _mount(monkeypatch, fmt, step=step)
+    w.open_physical_floppy()
+    assert not errors and w.controller.driver.read_only
+    assert w.controller.filesystem.filesystem_type == "CPM"
+    assert not w.write_mits_action.isEnabled() and not w.file_list.acceptDrops()
+    assert (
+        "MITS Altair" in w.media_label.text()
+        and "360.0 RPM" in w.detected_format_info.text()
+    )
+    assert set(b.reads) == {(c * step, 0) for c in range(pf.cylinders)}
+    reads = b.reads.copy()
+    expected = w.controller.read_stored_file(member)
+    assert expected and b.reads == reads
+    w.choose_profile_action.trigger()
+    assert not errors and len(picks) == 2 and picks[0] == picks[1]
+    assert picks[1][1].tg43 == (fmt == "mits.8")
+    assert picks[1][2] == (step == 2)
+
+    def export(dialog):
+        dialog.directory_input.setText(str(tmp_path))
+        return 1
+
+    monkeypatch.setattr(SaveAsDialog, "exec", export)
+    w.save_as_disk_image()
+    assert not errors and b.closed and not b.writes
+    assert w.controller.driver.driver_type == "MITS_DSK"
+    assert w.write_mits_action.isEnabled()
+    assert (tmp_path / "disk.dsk").read_bytes() == raw[: pf.total_sectors * 137]
+    assert w.controller.read_stored_file(member) == expected
+
+
+def test_cancel_mini_capture_drops_partial_floppy_and_preserves_image(
+    browser, monkeypatch, tmp_path
+):
+    w, errors = browser
+    path = _open(w, tmp_path, LIFEBOAT)
+    old = w.controller
+    b = MiniDiskBoard(
+        monkeypatch,
+        mits_geometry("mits.mini"),
+        (RESOURCES / MINI).read_bytes(),
+        drive="2",
+    )
+    _mount(monkeypatch, "mits.mini")
+    clicked = Event()
+    update = ProgressDialog.update_drive_activity
+
+    def pause(cylinder, _head):
+        if cylinder == 2 and not clicked.wait(5):
+            raise TimeoutError("The drive worker never received cancellation")
+
+    def cancel(dialog, message, done, total):
+        update(dialog, message, done, total)
+        if total == 35 and done >= 2 and not clicked.is_set():
+            dialog.cancel_button.click()
+            clicked.set()
+
+    b.before_read = pause
+    monkeypatch.setattr(ProgressDialog, "update_drive_activity", cancel)
+    w.open_physical_floppy()
+    assert clicked.is_set() and not errors and w.controller is old
+    assert w.write_mits_action.isEnabled() and old.driver.file_path == str(path)
+    assert b.closed and not b.motor and not b.selected and b.pin2
+    assert len(b.reads) < 35 and not b.writes

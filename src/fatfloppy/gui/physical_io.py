@@ -5,6 +5,7 @@ from typing import Callable, Optional, TypeVar
 from PyQt6.QtCore import QCoreApplication, QThread
 
 from ..core.h17_mount import is_h17_drive
+from ..core.mits_mount import is_mits_drive
 from ..core.northstar_mount import is_northstar_drive
 
 T = TypeVar("T")
@@ -13,6 +14,8 @@ T = TypeVar("T")
 def hard_sector_recording(driver) -> Optional[str]:
     if is_h17_drive(driver):
         return driver.h17_format
+    if is_mits_drive(driver):
+        return driver.mits_format
     if is_northstar_drive(driver):
         return driver.northstar_format
     return None
