@@ -1,6 +1,6 @@
 """Exercise the real drive picker and threaded open without USB hardware."""
 
-from threading import get_ident
+from threading import Event, get_ident
 
 import pytest
 from PyQt6.QtWidgets import QMessageBox
@@ -142,6 +142,15 @@ def test_save_as_reports_tracks_and_cancels_before_publication(
     )
     monkeypatch.setattr(SaveAsDialog, "exec", lambda _: 1)
     monkeypatch.setattr(SaveAsDialog, "get_selection", lambda _: (str(target), "IMG"))
+    clicked = Event()
+
+    def wait_for_cancel(cylinder, head):
+        # Ideal synthetic flux can finish before Qt paints a dialog.
+        # Hold a single read until the real Cancel button has been clicked.
+        if cancel and (cylinder, head) == (3, 0) and not clicked.wait(5):
+            raise TimeoutError("Drive progress never reached the GUI")
+
+    board.before_read = wait_for_cancel
     progress = []
     original = ProgressDialog.update_progress
     errors = []
@@ -155,6 +164,7 @@ def test_save_as_reports_tracks_and_cancels_before_publication(
             if cancel and done == 6:
                 assert QApplication.activeModalWidget() is dialog
                 dialog.cancel_button.click()
+                clicked.set()
 
     monkeypatch.setattr(ProgressDialog, "update_progress", record)
     w.save_as_disk_image()
