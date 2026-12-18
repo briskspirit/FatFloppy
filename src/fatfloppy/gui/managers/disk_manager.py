@@ -557,8 +557,14 @@ class DiskManager(QObject):
             return
 
         geometry = self.parent.controller.physical_format
-        total_sectors = geometry.total_sectors
-        capacity_kib = f"{geometry.total_bytes / 1024:,.3f}".rstrip("0").rstrip(".")
+        try:
+            capacity = f"{geometry.total_bytes / 1024:,.3f}".rstrip("0").rstrip(".")
+            totals = (
+                f"Total Sectors: {geometry.total_sectors}\nTotal Size: {capacity} KiB"
+            )
+        except ValueError:
+            # A capture can describe sectors on either side of an absent track.
+            totals = f"Mapped Sectors: {geometry.sector_count}\nIncomplete track layout"
 
         imd_comment = ""
         if (
@@ -583,8 +589,7 @@ class DiskManager(QObject):
             f"Sectors per Track: {values('sectors_per_track')}\n"
             f"Number of Heads: {geometry.heads}\n"
             f"Number of Cylinders: {geometry.cylinders}\n"
-            f"Total Sectors: {total_sectors}\n"
-            f"Total Size: {capacity_kib} KiB"
+            f"{totals}"
         )
         self.parent.physical_format_info.setText(info)
         self.logger.debug("Physical geometry info updated.")

@@ -117,3 +117,22 @@ def test_geometry_shows_actual_density_values_and_capacity():
     assert "Encoding: FM / MFM" in text
     assert "Bytes per Sector: 128 / 256" in text
     assert "Total Size: 497.25 KiB" in text
+
+
+def test_geometry_does_not_require_contiguous_tracks():
+    from fatfloppy.core.physical_format import PhysicalFormat, TrackFormat
+
+    geometry = PhysicalFormat(
+        3, 1, 300, False, 128, [TrackFormat(c, c, 0, 0, 3, "FM", 250) for c in [0, 2]]
+    )
+    label = MagicMock()
+    manager = DiskManager.__new__(DiskManager)
+    manager.logger = logging.getLogger("test")
+    manager.parent = SimpleNamespace(
+        controller=SimpleNamespace(driver=None, physical_format=geometry),
+        physical_format_info=label,
+    )
+    manager.update_geometry_info()
+    text = label.setText.call_args[0][0]
+    assert "Mapped Sectors: 6" in text
+    assert "Incomplete track layout" in text
