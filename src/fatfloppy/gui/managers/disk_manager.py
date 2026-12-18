@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import QMainWindow, QMessageBox
 
 from ...core.controller import DiskController
 from ...core.filesystem_registry import FilesystemRegistry
+from ...core.mits_mount import is_mits_drive
 from ..dialogs import SaveAsDialog, recording_label
 from ..physical_io import hard_sector_recording, run_physical_io
 
@@ -547,6 +548,19 @@ class DiskManager(QObject):
             return target_path
 
         def finish(path):
+            if is_mits_drive(controller.driver):
+                # A complete recording can be saved even if no image decoder
+                # can identify the contents. Keep the active physical session.
+                self.status_message.emit(
+                    f"Saved {Path(path).name} · Physical floppy still open"
+                )
+                QMessageBox.information(
+                    self.parent,
+                    "Altair Capture Saved",
+                    "All captured sectors were saved. FatFloppy could not recognize "
+                    "the saved DSK, so the physical floppy remains open.",
+                )
+                return
             self.parent.editor_manager.clear_text_viewer_state()
             self.parent.editor_manager.clear_hex_viewer_state()
             self._finalize_disk_open(path, is_image=True)

@@ -519,3 +519,39 @@ def test_import_program_into_altair_cpm_and_read_it_back(
     assert w.controller.driver.image_data[: 64 * 137] == original[: 64 * 137]
     assert w.controller.read_stored_file(member) == preserved
     assert w.controller.read_stored_file("/U0:GAME.COM") == game.read_bytes()
+
+
+def test_unknown_mini_can_be_saved_without_losing_the_physical_session(
+    browser, monkeypatch, tmp_path
+):
+    w, messages = browser
+    pf = mits_geometry("mits.mini")
+    # Every slot has D7 set, but checksums and catalog data are meaningless.
+    raw = b"\x80" * (pf.total_sectors * 137)
+    b = MiniDiskBoard(monkeypatch, pf, raw, drive="2")
+    _mount(monkeypatch, "mits.mini", writable=True)
+    w.open_physical_floppy()
+    driver = w.controller.driver
+    assert not w.controller.filesystem and w.controller.write_block_reason
+    assert w.save_as_action.isEnabled() and not w.file_list.acceptDrops()
+    assert "MITS Altair" in w.media_label.text()
+    assert not messages
+    reads = b.reads.copy()
+    loaded = []
+    w.disk_manager.disk_opened.connect(loaded.append)
+
+    def export(dialog):
+        dialog.directory_input.setText(str(tmp_path))
+        return 1
+
+    monkeypatch.setattr(SaveAsDialog, "exec", export)
+    w.save_as_action.trigger()
+    assert (tmp_path / "disk.dsk").read_bytes() == raw
+    [(_title, message)] = messages
+    assert (
+        "could not recognize" in message and "physical floppy remains open" in message
+    )
+    assert not loaded and w.controller.driver is driver and not b.closed
+    assert w.choose_profile_action.isEnabled() and not w.write_mits_action.isEnabled()
+    assert "disk.dsk" in w.statusBar().currentMessage()
+    assert b.reads == reads and not b.writes
