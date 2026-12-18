@@ -43,6 +43,19 @@ def _check_h17_codec() -> None:
         raise RuntimeError("Heathkit H17 codec failed")
 
 
+def _check_mits_codecs() -> None:
+    from .core.mits_drive import MITSDrive
+
+    for recording in ("mits.8", "mits.mini"):
+        drive = MITSDrive(None, recording, False)
+        track = b"".join(
+            bytes((0x80, slot)) + bytes(range(135)) for slot in range(drive.sectors)
+        )
+        master, _ = drive._make_master(0, 0, track)
+        if drive._decode(0, master.flux(revs=2), True) != track:
+            raise RuntimeError(f"Altair codec failed for {recording}")
+
+
 def inventory() -> dict:
     from .core.detector_registry import DetectorRegistry
     from .core.driver_factory import DriverFactory
@@ -59,6 +72,7 @@ def inventory() -> dict:
 
     _check_northstar_codecs()
     _check_h17_codec()
+    _check_mits_codecs()
     return {
         "assets": {
             name: hashlib.sha256(
