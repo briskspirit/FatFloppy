@@ -1,7 +1,7 @@
 """Shared catalog operations for single-directory, sector-addressed volumes."""
 
 from abc import abstractmethod
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Any, Optional
@@ -44,7 +44,14 @@ class Catalog:
 class FlatFilesystem(Filesystem):
     """Use the same byte ranges for reads, search, extraction and the map."""
 
-    read_only = True
+    @property
+    def write_block_reason(self) -> Optional[str]:
+        return f"{self.title} is read-only"
+
+    @property
+    def read_only(self) -> bool:
+        return bool(self.write_block_reason)
+
     validity_threshold = 90
     title: str
 
@@ -183,7 +190,7 @@ class FlatFilesystem(Filesystem):
             "Filesystem": self.title,
             **cat.details,
             "Files": str(len(cat.files)),
-            "Read-Only": "yes",
+            "Read-Only": "yes" if self.read_only else "no",
         }
         damaged = [f for f in cat.files.values() if f.error]
         if damaged:
@@ -195,6 +202,53 @@ class FlatFilesystem(Filesystem):
             info["Unverified sectors"] = str(cat.sectors.count("damaged"))
         return info
 
+    def validate_new_name(self, _name: str) -> bytes:
+        """Check the native name policy and return its padded catalog field."""
+        raise PermissionError(f"{self.title} is read-only")
+
+    def resolve_import_path(self, parent: str, name: str) -> str:
+        # The slash in a name such as CHESS/SD is part of one catalog key.
+        # Never apply host path normalization or the reader's case fallback.
+        if parent not in ("", "/"):
+            raise NotADirectoryError(parent)
+        if name in self.catalog.files:
+            raise FileExistsError(f"{name} already exists")
+        self.validate_new_name(name)
+        return "/" + name
+
+    def resolve_save_path(self, path: str) -> str:
+        name = self.display_name(path)
+        if name in self.catalog.files:
+            return "/" + name
+        return self.resolve_import_path("/", name)
+
+    def suggest_import_name(
+        self, host_name: str, existing_names: Iterable[str], is_dir: bool = False
+    ) -> str:
+        """Suggest a single eight-byte name, reserving suffix space on collision."""
+        if is_dir:
+            raise NotADirectoryError(
+                f"{self.title} has no folders. Import files instead."
+            )
+        existing = set(existing_names) | self.catalog.files.keys()
+        base = "".join(c if "!" <= c <= "~" and c != "," else "_" for c in host_name)
+        if base in ("", ".", ".."):
+            base = "FILE"
+        for n in range(1000):
+            suffix = f"~{n}" if n else ""
+            candidate = base[: 8 - len(suffix)] + suffix
+            if candidate in existing:
+                continue
+            try:
+                self.validate_new_name(candidate)
+            except FileExistsError:
+                continue  # A volume label or a reserved directory alias.
+            except ValueError:
+                base = "FILE"
+                continue
+            return candidate
+        raise ValueError(f"Cannot generate a unique name for {host_name!r}")
+
     def name_hint(self) -> str:
         return "read-only volume"
 
@@ -204,12 +258,13 @@ class FlatFilesystem(Filesystem):
     def delete(self, _path: str) -> None:
         raise OSError(f"{self.title} is read-only")
 
-    def delete_recursive(self, _path: str) -> bool:
-        raise OSError(f"{self.title} is read-only")
+    def delete_recursive(self, path: str) -> bool:
+        self.delete(path)
+        return True
 
     def create_directory(self, _path: str) -> None:
-        raise OSError(f"{self.title} is read-only")
+        raise NotADirectoryError(f"{self.title} does not support folders")
 
     def format_fs(self, _profile, volume_label=None) -> None:
         del volume_label
-        raise OSError(f"{self.title} is read-only")
+        raise OSError(f"{self.title} formatting is unsupported")
