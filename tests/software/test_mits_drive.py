@@ -134,3 +134,101 @@ def test_reject_invalid_capture(monkeypatch, failure):
         d.initialize()
     assert not d.image_data and not d.initialized and not d.mits_view
     assert b.closed and not b.writes and not b.motor
+
+
+@pytest.mark.parametrize("fmt,rpm", [("mits.8", 363), ("mits.mini", 303)])
+def test_whole_disk_restore_tracks_match_with_independent_decoder(
+    monkeypatch, fmt, rpm
+):
+    full = fmt == "mits.8"
+    d, b, image = _drive(
+        monkeypatch,
+        fmt,
+        rpm=rpm,
+        blank=True,
+        tg43=full,
+        first_sector=32 if full else 16,
+    )
+    d.drive_settings = replace(d.drive_settings, tg43=full)
+    d.read_only = False
+    d.verify_writes = False
+    n = b.pf.cylinders
+    before = b.delays
+    # Shift a subset of sector edges by about 2 percent of a sector.
+    # A write with equal slots would put subsequent sync bits out of phase.
+    b.holes = tuple(
+        t + (round(b.ticks / b.sectors * 0.02) if i % 4 == 1 else 0)
+        for i, t in enumerate(b.holes)
+    )
+    d.write_mits_disk(image, confirm_overwrite=True)
+    assert b.closed and not b.motor and not b.selected and b.delays == before
+    assert list(b.writes) == [(i, 0) for i in reversed(range(n))]
+    assert b.hard_sector_ticks == [int(b.ticks / b.sectors)] * n
+    assert sum(b.reads.values()) == 1 + 3 * n
+    if full:
+        assert b.pin2_at_write == [(i, i < 43) for i in reversed(range(n))]
+        assert b.pin2
+    else:
+        assert not b.pin2_writes
+    assert b"".join(b.recorded_track(i, 0) for i in range(n)) == image.data
+    b.set_rpm(357 if full else 297)
+    d.initialize()
+    assert MITSRecording.from_driver(d) == image
+    with pytest.raises(ValueError, match="separate"):
+        d.write_mits_disk(image, confirm_overwrite=True)
+    d.close()
+
+
+def test_overwrite_requires_confirmation_framing_and_firmware(monkeypatch):
+    d, b, image = _drive(monkeypatch)
+    with pytest.raises(PermissionError):
+        d.write_mits_disk(image, confirm_overwrite=True)
+    d.read_only = False
+    with pytest.raises(PermissionError):
+        d.write_mits_disk(image)
+    with pytest.raises(ValueError):
+        d.write_mits_disk(bytes(b.pf.total_bytes), confirm_overwrite=True)
+    with pytest.raises(ValueError):
+        d.write_mits_disk(
+            replace(image, data=bytes(1) + image.data[1:]), confirm_overwrite=True
+        )
+    b.firmware = (1, 5)
+    with pytest.raises(PermissionError, match="firmware 1.6"):
+        d.write_mits_disk(image, confirm_overwrite=True)
+    assert b.closed and not b.motor_starts and not b.writes
+
+
+@pytest.mark.parametrize(
+    "fault", ["protect", "pin", "speed", "index", "step", "lost", "slip"]
+)
+def test_wrong_or_unstable_media_aborts_write(monkeypatch, fault):
+    full = fault in ("protect", "pin", "speed")
+    fmt = "mits.8" if full else "mits.mini"
+    d, b, image = _drive(
+        monkeypatch,
+        fmt,
+        blank=True,
+        step=2 if fault == "step" else 1,
+        rpm=300 if fault == "speed" else None,
+    )
+    d.read_only = False
+    d.drive_settings = replace(d.drive_settings, tg43=full)
+    b.write_protected = fault == "protect"
+    b.pin2_supported = fault != "pin"
+    if fault == "index":
+        b.holes = (0,)
+        b.first_sector = 0
+    if fault == "lost":
+
+        def drop(c, h):
+            if b.writes:
+                b.tracks[c, h] = ()
+
+        b.before_read = drop
+    if fault == "slip":
+        b.passive_writes = True
+        b.before_write = lambda *_: b.set_rpm(299.4)
+    with pytest.raises(OSError, match="sync timing" if fault == "slip" else None):
+        d.write_mits_disk(image, confirm_overwrite=True)
+    assert b.pin2 and not b.selected and not b.motor
+    assert len(b.writes) == (1 if fault in ("lost", "slip") else 0)

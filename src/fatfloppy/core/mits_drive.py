@@ -1,5 +1,6 @@
 """MITS 88-DCDD and 88-MDS single-density FM tracks in physical slot order."""
 
+from .drive_settings import DriveSettings, temporary_drive_settings
 from .hard_sectors import HardSectorDrive, UnreadableSectorError
 from .mits_recording import FRAME_SIZE, MITSRecording, mits_geometry
 
@@ -10,10 +11,13 @@ class MITSDrive(HardSectorDrive):
     # entire 137-byte record twice, including bytes outside the OS checksum.
     capture_turns = 3
 
-    def __init__(self, board, recording, double_step):
+    def __init__(self, board, recording, double_step, *, tg43=False):
         self.format = recording
         self.mini = recording == "mits.mini"
         self.name = "Altair Mini Disk" if self.mini else "Altair 8-inch"
+        if tg43 and self.mini:
+            raise ValueError("TG43 applies only to the 8-inch drive")
+        self.tg43 = tg43
         if double_step and not self.mini:
             raise ValueError("An 8-inch Altair disk cannot be double stepped")
         super().__init__(board, mits_geometry(recording), double_step)
@@ -109,6 +113,15 @@ class MITSDrive(HardSectorDrive):
         for gap in (bits[first:offset], bits[end : end + 16]):
             if len(gap) < 16 or not gap[::2].all() or gap[1::2].any():
                 raise OSError(f"Altair FM gap verification failed on {where}")
+
+    def _write_track(self, logical, data, original):
+        if not self.tg43:
+            return super()._write_track(logical, data, original)
+        # 88-DCDD HCS and GW's --gen-tg43 write policy. Use an active-low
+        # pin 2 only for explicitly wired drives. Restore the user's level
+        # before reading back or advancing to another track, even on error.
+        with temporary_drive_settings(self.board, DriveSettings(pin2=logical < 43)):
+            super()._write_track(logical, data, original)
 
     def _make_master(self, _cylinder, _head, data):
         from bitarray import bitarray

@@ -868,7 +868,12 @@ class GreaseweazleDriver(DiskIODriver):
 
     def _recording_drive(self):
         if self.mits_format:
-            return MITSDrive(self.usb, self.mits_format, self.double_step)
+            return MITSDrive(
+                self.usb,
+                self.mits_format,
+                self.double_step,
+                tg43=self.drive_settings.tg43,
+            )
         if self.h17_format:
             return H17Drive(self.usb, self.h17_format, self.double_step)
         return NorthStarDrive(self.usb, self.northstar_format, self.double_step)
@@ -961,6 +966,19 @@ class GreaseweazleDriver(DiskIODriver):
             or data.format != self.h17_format
         ):
             raise ValueError("Source image does not match the H17 recording")
+        self._replace_recording(data, confirm_overwrite)
+
+    def write_mits_disk(
+        self, data: MITSRecording, *, confirm_overwrite: bool = False
+    ) -> None:
+        """Record all native frame bytes, never 128-byte payloads or padding."""
+        if (
+            not self.mits_format
+            or not isinstance(data, MITSRecording)
+            or data.format != self.mits_format
+        ):
+            raise ValueError("Source image does not match the MITS Altair recording")
+        data.validate_for_write()
         self._replace_recording(data, confirm_overwrite)
 
     def _replace_recording(self, data, confirm_overwrite):
