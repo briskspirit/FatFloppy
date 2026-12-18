@@ -287,7 +287,13 @@ class ResizableGraphicsView(QGraphicsView):
 
     def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
         key = event.key()
-        if key == Qt.Key.Key_Escape:
+        if key in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
+            self.zoom_in()
+        elif key == Qt.Key.Key_Minus:
+            self.zoom_out()
+        elif key == Qt.Key.Key_Home:
+            self.reset_zoom()
+        elif key == Qt.Key.Key_Escape:
             self.select_sector(None, notify=True)
         elif (
             key in (Qt.Key.Key_Enter, Qt.Key.Key_Return)

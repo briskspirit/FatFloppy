@@ -61,3 +61,28 @@ def test_toolbar_zoom_keeps_addresses_and_resets_on_close(sector_window):
     larger.trigger()
     w.reset_ui()
     assert scale().m11() == 1 and not larger.isEnabled()
+
+
+def test_map_zoom_keys_are_local_to_the_map(sector_window):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+
+    w = sector_window
+    w.sectors.jump(2)
+    view = w.disk_map.view
+    QTest.keyClick(view, Qt.Key.Key_Plus, Qt.KeyboardModifier.ShiftModifier)
+    zoom = view.transform().m11()
+    assert zoom > 1
+    QTest.keyClick(view, Qt.Key.Key_Equal)
+    assert view.transform().m11() > zoom
+    QTest.keyClick(view, Qt.Key.Key_Minus)
+    assert view.transform().m11() == zoom
+    w.search.open_find()
+    QTest.keyClicks(w.search.query, "+=-")
+    QTest.keyClick(w.search.query, Qt.Key.Key_Home)
+    assert w.search.query.text() == "+=-"
+    assert view.transform().m11() == zoom
+    w.search.hide()
+    view.setFocus()
+    QTest.keyClick(view, Qt.Key.Key_Home)
+    assert view.transform().m11() == 1 and view.selected_lba == 2

@@ -49,8 +49,8 @@ class SectorBrowser:
         toolbar.addSeparator()
         self.zoom_actions = []
         for label, hint, callback in (
-            ("−", "Zoom out", self.map.view.zoom_out),
-            ("+", "Zoom in", self.map.view.zoom_in),
+            ("−", "Zoom out (−)", self.map.view.zoom_out),
+            ("+", "Zoom in (+ or =)", self.map.view.zoom_in),
             ("Fit", "Fit disk to view (Home)", self.map.view.reset_zoom),
         ):
             action = toolbar.addAction(label)
