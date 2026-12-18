@@ -151,3 +151,69 @@ class H17Recording:
         target.metadata.program = "FatFloppy Greaseweazle H17"
         target._build_new_file(heads, cylinders, "capture", 0, capture=self)
         atomic_write(str(path), bytes(target.file_data))
+
+
+def _raw_recording(controller):
+    from .h17_mount import confirmed_cpm, confirmed_hdos
+
+    driver = controller.driver
+    geometry = controller.physical_format
+    system = getattr(controller.filesystem, "filesystem_type", None)
+    if not geometry or (geometry.cylinders, geometry.heads) not in H17_FORMATS.values():
+        return None
+    if driver.driver_type == "IMG" and Path(driver.file_path).suffix.lower() in {
+        ".img",
+        ".h8d",
+        ".dsk",
+    }:
+        data = driver.image_data
+    elif driver.driver_type == "H17" and not driver.has_recorded_headers:
+        start = driver.h8d_block_offset
+        data = driver.file_data[start : start + driver.h8d_block_length]
+    else:
+        return None
+    if system == "HDOS" and confirmed_hdos(data, geometry):
+        return data, data[9 * 256]
+    if system == "CPM" and confirmed_cpm(data, geometry):
+        return data, 0
+    return None
+
+
+def h17_image_format(controller):
+    """Offer the write action only for an H17 image or an identified raw layout."""
+    driver = controller.driver
+    if (
+        not driver
+        or not getattr(driver, "file_path", None)
+        or getattr(driver, "dirty", False)
+    ):
+        return None
+    if driver.driver_type == "H17" and driver.has_recorded_headers:
+        if driver.disk_format:
+            return _format(driver.disk_format.tracks, driver.disk_format.sides)
+    elif _raw_recording(controller):
+        geometry = controller.physical_format
+        return _format(geometry.cylinders, geometry.heads)
+    return None
+
+
+def h17_image_recording(controller) -> H17Recording:
+    """Freeze a recording before the destructive-operation review."""
+    fmt = h17_image_format(controller)
+    if not fmt:
+        raise ValueError("Open a complete Heathkit H17 image with a known layout")
+    driver = controller.driver
+    if driver.driver_type == "H17" and driver.has_recorded_headers:
+        return H17Recording.from_driver(driver)
+    data, volume = _raw_recording(controller)
+    cylinders, heads = H17_FORMATS[fmt]
+    # Raw images have no angular reference. Place ID zero after the two
+    # short intervals. Heath boot tracks use volume zero on both sides.
+    tracks = bytes(c for c in range(cylinders) for _ in range(10 * heads))
+    return H17Recording(
+        fmt,
+        bytes(data),
+        bytes(volume if c else 0 for c in tracks),
+        bytes(range(10)) * (cylinders * heads),
+        tracks,
+    )

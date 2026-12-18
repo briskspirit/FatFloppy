@@ -54,3 +54,29 @@ def test_validate_original_checksums_before_recording(path, tmp_path):
     meta.header_checksum ^= 1
     with pytest.raises(ValueError, match="checksum"):
         H17Recording.from_driver(d)
+
+
+@pytest.mark.parametrize(
+    "source", sorted(RESOURCES.rglob("*.h17disk")), ids=lambda p: p.name
+)
+def test_freeze_original_and_raw_h17_sources(tmp_path, source):
+    from fatfloppy.core.controller import DiskController
+    from fatfloppy.core.h17_recording import h17_image_format, h17_image_recording
+
+    controller = DiskController()
+    assert controller.open_disk(str(source))
+    original = H17Recording.from_driver(controller.driver)
+    assert h17_image_recording(controller) == original
+    raw = tmp_path / "source.h8d"
+    raw.write_bytes(original.data)
+    assert controller.open_disk(str(raw))
+    assert h17_image_format(controller) == original.format
+    regenerated = h17_image_recording(controller)
+    assert regenerated.data == original.data
+    assert regenerated.tracks == original.tracks
+    assert regenerated.order == bytes(range(10)) * 40
+    assert regenerated.volumes == original.volumes
+    controller.driver.image_data[:7680] = bytes(7680)
+    assert h17_image_format(controller) is None
+    with pytest.raises(ValueError):
+        h17_image_recording(controller)
