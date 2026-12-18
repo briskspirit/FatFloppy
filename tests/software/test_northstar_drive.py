@@ -305,10 +305,10 @@ def test_fit_records_to_nonuniform_holes(monkeypatch, recording):
     holes = list(board.holes)
     holes[5] += board.sample_freq // 2000
     board.holes = tuple(holes)
-    board.passive_writes = True
     driver.read_only = False
     driver.write_northstar_disk(data, confirm_overwrite=True)
     assert len(board.writes) == 35
+    assert b"".join(board.recorded_track(c, 0) for c in range(35)) == data
     driver.initialize()
     assert driver.image_data == data
     driver.close()
