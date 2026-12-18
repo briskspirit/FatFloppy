@@ -249,3 +249,37 @@ def test_mechanism_rejects_short_delays(monkeypatch, sectors, settings, reason):
         with_drive_selected(exercise, unit, board.drive)
     assert board.delays == original and not board.writes and not board.motor
     unit.ser.close()
+
+
+@pytest.mark.parametrize("sectors", [16, 32])
+@pytest.mark.parametrize("legacy", [True, False])
+def test_spindle_ripple_moves_holes_and_flux_together(monkeypatch, sectors, legacy):
+    """Read a recording whose angular velocity varies during each turn."""
+    from math import sin, tau
+
+    from fatfloppy.core.mits_drive import MITSDrive
+
+    pf = _geometry(sectors)
+    source = "lifeboat_cpm22_8inch.dsk" if sectors == 32 else "cpm22at11_mini_5inch.dsk"
+    image = (MEDIA / source).read_bytes()
+    board = MITSBoard(monkeypatch, pf, image, legacy=legacy, first_sector=sectors - 1)
+
+    # A smooth synthetic stress case, within the FD400's instantaneous
+    # speed envelope. Integrate a ±1% variation of time per unit angle,
+    # keeping the total revolution time unchanged.
+    def time_at(t):
+        return round(t + 0.01 * board.ticks / tau * sin(tau * t / board.ticks))
+
+    track = board._source_track(0, 0)
+    board.tracks[0, 0] = tuple(map(time_at, track))
+    board.holes = tuple(map(time_at, board.holes))
+    unit = board.connect(None)
+    drive = MITSDrive(unit, "mits.8" if sectors == 32 else "mits.mini", False)
+
+    def read():
+        drive.measure()
+        assert drive.rpm == pf.rpm
+        assert drive.read_track(0) == image[: sectors * 137]
+
+    with_drive_selected(read, unit, board.drive)
+    unit.ser.close()
