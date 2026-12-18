@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from PyQt6.QtCore import QItemSelectionModel, QSignalBlocker, Qt, pyqtSlot
+from PyQt6.QtCore import QItemSelectionModel, QSignalBlocker, Qt, QTimer, pyqtSlot
 from PyQt6.QtGui import (
     QAction,
     QColor,
@@ -301,13 +301,15 @@ class FileBrowserApp(QMainWindow):
         self.sectors.locations.reset()
         self.sectors.clear()
         self.root_node = self._build_fs_tree()
-        self._populate_tree_widget()
+        with QSignalBlocker(self.tree_widget):
+            self._populate_tree_widget()
 
         if preserve_path:
             self._navigate_to_path(preserve_path)
         else:
             self.current_node = self.root_node
             self.current_path = "/"
+            self._select_tree_item_by_path("/")
             self.update_file_list()
 
         self._update_media_actions()
@@ -393,15 +395,13 @@ class FileBrowserApp(QMainWindow):
         """
         return self.editor_manager.save_file()
 
-    @pyqtSlot(QTreeWidgetItem, int)
-    def select_directory(self, item: QTreeWidgetItem, _column: int) -> None:
-        """
-        Handles directory selection in the tree widget.
-
-        Args:
-            item: The selected QTreeWidgetItem.
-            _column: The column index (unused but required by signal).
-        """
+    @pyqtSlot()
+    def select_directory(self) -> None:
+        """Follow mouse and keyboard navigation, ignoring resets and path restores."""
+        selected = self.tree_widget.selectedItems()
+        if not selected or selected[0].node is self.current_node:
+            return
+        item = selected[0]
         self.logger.debug(f"Directory '{item.text(0)}' selected in tree.")
         path = self._build_path_from_node(item.node)
         if self._navigate_to_path(path):
@@ -1148,7 +1148,13 @@ class FileBrowserApp(QMainWindow):
         self.tree_dock.setObjectName("TreeDock")
         self.tree_widget = QTreeWidget()
         self.tree_widget.setHeaderLabel("Directories")
-        self.tree_widget.itemClicked.connect(self.select_directory)
+        # Let Qt finish selecting a row before Cancel restores the prior
+        # selection or Save rebuilds the tree. Coalesce rapid changes so a
+        # modal save prompt cannot cause a second prompt for the same move.
+        self._directory_change = QTimer(self.tree_widget)
+        self._directory_change.setSingleShot(True)
+        self._directory_change.timeout.connect(self.select_directory)
+        self.tree_widget.itemSelectionChanged.connect(self._directory_change.start)
         self.tree_dock.setWidget(self.tree_widget)
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.tree_dock)
 

@@ -7,7 +7,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PyQt6 import QtCore
-from PyQt6.QtCore import QItemSelectionModel
+from PyQt6.QtCore import QItemSelectionModel, Qt
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from fatfloppy.core.controller import DiskController
@@ -53,7 +54,6 @@ def window(app, tmp_path, monkeypatch):
     w = FileBrowserApp()
     w.controller = controller
     w.refresh_filesystem_ui()
-    w._select_tree_item_by_path("/")
     select_file(w, "NOTE.TXT")
     w.view_file_content()
     w.text_viewer.setPlainText("unsaved valuable edit")
@@ -97,6 +97,7 @@ def snapshot(window):
         window.tree_widget.currentItem().node.name
         if window.tree_widget.currentItem()
         else None,
+        [item.node.name for item in window.tree_widget.selectedItems()],
     )
 
 
@@ -130,6 +131,9 @@ def test_cancel_preserves_disk_editor_and_selection(
     def reply(_parent, title, *_args):
         if title == "Unsaved Changes":
             prompts.append(title)
+            if action == "directory":
+                # A real modal prompt runs a nested event loop.
+                QApplication.processEvents()
             return QMessageBox.StandardButton.Cancel
         return QMessageBox.StandardButton.Yes
 
@@ -180,9 +184,9 @@ def test_cancel_preserves_disk_editor_and_selection(
     elif action == "selection":
         select_file(w, "TWO.TXT")
     elif action == "directory":
-        directory = w.tree_widget.topLevelItem(0).child(0)
-        w.tree_widget.setCurrentItem(directory)
-        w.select_directory(directory, 0)
+        for key in (Qt.Key.Key_Down, Qt.Key.Key_Up, Qt.Key.Key_Down):
+            QTest.keyClick(w.tree_widget, key)
+        QApplication.processEvents()
     elif action == "navigate":
         w._navigate_to_path("/SUB")
     elif action == "create":
@@ -205,7 +209,9 @@ def test_cancel_preserves_disk_editor_and_selection(
 
 
 @pytest.mark.parametrize("choice", ["Save", "Discard"])
-@pytest.mark.parametrize("action", ["view", "selection", "open-same-image"])
+@pytest.mark.parametrize(
+    "action", ["view", "selection", "directory", "open-same-image"]
+)
 def test_approved_transition_performs_requested_save_or_discard(
     window, monkeypatch, choice, action
 ):
@@ -223,6 +229,9 @@ def test_approved_transition_performs_requested_save_or_discard(
         w.view_file_content()
     elif action == "selection":
         select_file(w, "TWO.TXT")
+    elif action == "directory":
+        QTest.keyClick(w.tree_widget, Qt.Key.Key_Down)
+        QApplication.processEvents()
     else:
         w.disk_manager.open_disk_image_by_path(old_path)
 
@@ -236,8 +245,50 @@ def test_approved_transition_performs_requested_save_or_discard(
     elif action == "selection":
         assert [item.node.name for item in w.file_list.selectedItems()] == ["TWO.TXT"]
         assert w.text_viewer.toPlainText() == ""
+    elif action == "directory":
+        assert w.current_path == "/SUB"
+        assert w.tree_widget.currentItem().node is w.current_node
+        assert w.file_list.topLevelItemCount() == 0
+        assert w.text_viewer.toPlainText() == ""
     else:
         assert w.text_viewer.toPlainText() == ""
+
+
+def test_directory_navigation_runs_once_per_change(window, monkeypatch):
+    w = window
+    w.text_viewer.setPlainText("original")
+    w.show()
+    w.refresh_filesystem_ui()
+    QApplication.processEvents()
+    tree = w.tree_widget
+    tree.setFocus()
+    assert tree.currentItem().node is w.current_node
+    navigate = MagicMock(wraps=w._navigate_to_path)
+    monkeypatch.setattr(w, "_navigate_to_path", navigate)
+
+    QTest.keyClick(tree, Qt.Key.Key_Down)
+    QApplication.processEvents()
+    QTest.keyClick(tree, Qt.Key.Key_Return)
+    QApplication.processEvents()
+    assert w.current_path == "/SUB"
+    navigate.assert_called_once_with("/SUB")
+    navigate.reset_mock()
+
+    root = tree.topLevelItem(0)
+    QTest.mouseClick(
+        tree.viewport(),
+        Qt.MouseButton.LeftButton,
+        pos=tree.visualItemRect(root).center(),
+    )
+    QApplication.processEvents()
+    assert w.current_path == "/"
+    navigate.assert_called_once_with("/")
+    navigate.reset_mock()
+
+    w._navigate_to_path("/SUB")
+    QApplication.processEvents()
+    assert tree.currentItem().node is w.current_node
+    navigate.assert_called_once_with("/SUB")
 
 
 def test_refresh_retains_unsaved_editor_and_selected_row(window):
