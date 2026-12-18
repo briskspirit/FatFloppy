@@ -479,3 +479,43 @@ def test_binary_replacement_crosses_fd400_write_current_boundary(
             == payload[i * 256 : (i + 1) * 256]
         )
     assert w.controller.read_stored_file("/GAME") == payload
+
+
+@pytest.mark.parametrize(
+    "source,fmt,member",
+    [
+        (CPM_MINI, "mits.mini", "/U0:AFORMAT.COM"),
+        (LIFEBOAT, "mits.8", "/U0:MOVCPM.COM"),
+    ],
+)
+def test_import_program_into_altair_cpm_and_read_it_back(
+    browser, monkeypatch, tmp_path, source, fmt, member
+):
+    w, errors = browser
+    original = (RESOURCES / source).read_bytes()
+    pf = mits_geometry(fmt)
+    if fmt == "mits.mini":
+        b = MiniDiskBoard(monkeypatch, pf, original, drive="2")
+    else:
+        b = FD400Board(monkeypatch, pf, original, drive="2", tg43=True)
+    _mount(monkeypatch, fmt, writable=True)
+    w.open_physical_floppy()
+    assert (
+        not errors and not w.controller.write_block_reason and w.file_list.acceptDrops()
+    )
+    preserved = w.controller.read_stored_file(member)
+    # Cross a block boundary on both layouts. The Mini has just 3 KiB free.
+    game = tmp_path / "GAME.COM"
+    game.write_bytes(bytes(range(256)) * 9)
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    w.import_multiple_paths([str(game)], "/")
+    assert not errors and b.writes
+    # Both BIOSes reserve the first 64 physical frames.
+    assert min(track for track, _ in b.writes) >= 64 // b.sectors
+    w.choose_profile_action.trigger()
+    assert not errors and w.controller.driver.read_only
+    assert w.controller.driver.image_data[: 64 * 137] == original[: 64 * 137]
+    assert w.controller.read_stored_file(member) == preserved
+    assert w.controller.read_stored_file("/U0:GAME.COM") == game.read_bytes()
