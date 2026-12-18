@@ -186,3 +186,78 @@ def test_bad_destination_or_unstable_speed(monkeypatch, failure):
     ):
         d.write_h17_disk(image, confirm_overwrite=True)
     assert b.closed and len(b.writes) == (1 if failure == "slip" else 0)
+
+
+@pytest.mark.parametrize(
+    "failure", ["missed seek", "volume swap", "order swap", "after write"]
+)
+def test_header_only_changes_and_missed_seek_stop_edits(monkeypatch, failure):
+    from pathlib import Path
+
+    from fatfloppy.core.controller import DiskController
+    from fatfloppy.core.drivers.h17 import H17ImageDriver
+
+    path = Path(__file__).parents[1] / "resources/cpm_h17/cpm22_h17_disk_i.h17disk"
+    image = H17Recording.from_driver(H17ImageDriver(str(path)))
+    b = H17Board(monkeypatch, h17_geometry(image.format), image.data, order=image.order)
+    c = DiskController()
+    assert c.open_disk(
+        "simulated",
+        "PHYSICAL",
+        drive_size="5.25",
+        h17_format=image.format,
+        allow_physical_writes=True,
+    )
+    d = c.driver
+    assert not c.write_block_reason
+    if failure == "volume swap":
+        b.volumes = image.volumes[:-1] + b"\xff"
+        b.tracks.clear()
+    elif failure == "order swap":
+        b.order = image.order[:-2] + image.order[-2:][::-1]
+        b.tracks.clear()
+    elif failure == "missed seek":
+        # Lose one step on the way back from a successful full-disk
+        # comparison. A neighboring cylinder must never be overwritten.
+        seek = d.usb.seek
+
+        def miss(cylinder, head):
+            return seek(4 if cylinder == 3 and b.cylinder == 39 else cylinder, head)
+
+        monkeypatch.setattr(d.usb, "seek", miss)
+    else:
+
+        def damage(cylinder, head):
+            if b.writes:
+                b.tracks[cylinder, head] = b.tracks[cylinder + 1, head]
+
+        b.before_read = damage
+    offset = 3 * 2560
+    changed = (
+        image.data[:offset] + bytes([image.data[offset] ^ 1]) + image.data[offset + 1 :]
+    )
+    with pytest.raises(OSError, match="Disk changed|Wrong H17 track"):
+        d.apply_h17_image(changed)
+    assert d.read_only and not d.image_data and not d.dirty
+    with pytest.raises(PermissionError):
+        d.apply_h17_image(changed)
+    c.close_disk()
+    assert sum(b.writes.values()) == (1 if failure == "after write" else 0)
+
+
+def test_stop_capture_restores_settings_and_discards_headers(monkeypatch):
+    driver, board, _ = _drive(monkeypatch)
+    delays = board.delays
+    with (
+        report_drive_activity(lambda *_: None, lambda: len(board.reads) >= 2),
+        pytest.raises(InterruptedError),
+    ):
+        driver.initialize()
+    assert not driver.image_data and not driver.h17_order and not driver.initialized
+    assert (
+        board.delays == delays
+        and board.closed
+        and not board.selected
+        and not board.motor
+    )
+    assert not board.writes

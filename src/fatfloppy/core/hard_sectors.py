@@ -71,6 +71,10 @@ def align_gaps(master, timing, minimum: int, name: str):
     return master
 
 
+class UnreadableSectorError(OSError):
+    """An incomplete record may benefit from one fresh capture."""
+
+
 class HardSectorDrive(ABC):
     """One selected, spinning drive. Subclasses define track order and codec."""
 
@@ -88,8 +92,8 @@ class HardSectorDrive(ABC):
         """Translate an image track number to drive cylinder and head."""
 
     @abstractmethod
-    def read_track(self, logical, *, verify_timing=False):
-        """Read one complete track, including any recorded headers."""
+    def _decode(self, logical, flux, verify_timing):
+        """Decode one complete track, including any recorded headers."""
 
     @abstractmethod
     def _track_data(self, data, logical):
@@ -128,6 +132,17 @@ class HardSectorDrive(ABC):
             raise OSError(f"{self.name} drive speed changed during capture")
         return flux
 
+    def read_track(self, logical, *, verify_timing=False):
+        cylinder, head = self._seek(logical)
+        for attempt in range(2):
+            flux = self._read_flux()
+            try:
+                return self._decode(logical, flux, verify_timing)
+            except UnreadableSectorError:
+                if attempt:
+                    raise
+                drive_activity(f"Retrying cylinder {cylinder}, head {head}")
+
     def capture(self):
         self.measure()
         tracks = []
@@ -143,7 +158,7 @@ class HardSectorDrive(ABC):
         drive_activity(f"{self.name} capture complete", total, total)
         return self._recording(tracks)
 
-    def _write_track(self, logical, data):
+    def _write_track(self, logical, data, original):
         from .greaseweazle_transport import drive_intervals
 
         cylinder, head = self._seek(logical)
@@ -151,6 +166,15 @@ class HardSectorDrive(ABC):
         # Even a small change in speed during a disk-long operation shifts
         # the final record relative to its hole. Retime after every seek.
         timing = self._read_flux()
+        # A new seek can miss even after the full-disk preflight passed.
+        # Check the same flux used for alignment, without another seek or
+        # retry. Only a confirmed whole-disk replacement accepts a blank.
+        if original is not None and self._decode(
+            logical, timing, False
+        ) != self._track_data(original, logical):
+            raise OSError(
+                f"Disk changed before writing cylinder {cylinder}, head {head}. Check the disk and drive."
+            )
         ticks = timing.ticks_per_rev
         flux = align_gaps(master, timing, minimum, self.name).flux_for_writeout(
             cue_at_index=True
@@ -165,7 +189,7 @@ class HardSectorDrive(ABC):
             hard_sector_ticks=int(ticks / 10),
         )
 
-    def _record(self, data, tracks, *, completed=0):
+    def _record(self, data, tracks, *, completed=0, original=None):
         # Verify at the head before moving on. A second pass after *all*
         # writes also catches a missed step or two heads selecting one side.
         total = completed + 2 * len(tracks) + self.track_count
@@ -174,7 +198,7 @@ class HardSectorDrive(ABC):
             location = f"cylinder {cylinder}, head {head}"
             drive_activity(f"Writing {self.name} {location}", completed, total)
             payload = self._track_data(data, logical)
-            self._write_track(logical, payload)
+            self._write_track(logical, payload, original)
             completed += 1
             drive_activity(f"Verifying {location}", completed, total)
             if self.read_track(logical, verify_timing=True) != payload:
@@ -221,4 +245,4 @@ class HardSectorDrive(ABC):
                 raise OSError(
                     f"Disk changed on cylinder {c}, head {h}. No tracks written."
                 )
-        self._record(replacement, changed, completed=count)
+        self._record(replacement, changed, completed=count, original=original)

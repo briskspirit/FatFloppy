@@ -1,7 +1,6 @@
 """North Star physical recordings. Caller owns the selected, spinning drive."""
 
-from .drive_activity import drive_activity
-from .hard_sectors import HardSectorDrive
+from .hard_sectors import HardSectorDrive, UnreadableSectorError
 from .northstar import NORTHSTAR_FORMATS, northstar_ch, northstar_geometry
 
 
@@ -73,26 +72,22 @@ class NorthStarDrive(HardSectorDrive):
     def _recording(self, tracks):
         return b"".join(tracks)
 
-    def read_track(self, logical, *, verify_timing=False):
-        cylinder, head = self._seek(logical)
-        for attempt in range(2):
-            flux = self._read_flux()
-            if not flux.list:
-                raise OSError(f"No recorded flux on cylinder {cylinder}, head {head}")
-            # Never use the codec's BAD SECTOR padding, nor carry recovered
-            # sectors over from a previous attempt.
-            track = self.definition.mk_track(cylinder, head)
-            track.decode_flux(flux)
-            if not track.nr_missing():
-                data = b"".join(track.sector)
-                if len(data) == self.track_bytes:
-                    if verify_timing:
-                        _verify_sync(track, flux)
-                    return data
-            if not attempt:
-                drive_activity(f"Retrying cylinder {cylinder}, head {head}")
+    def _decode(self, logical, flux, verify_timing):
+        cylinder, head = self._ch(logical)
+        if not flux.list:
+            raise OSError(f"No recorded flux on cylinder {cylinder}, head {head}")
+        # Never use the codec's BAD SECTOR padding, nor carry recovered
+        # sectors over from a previous attempt.
+        track = self.definition.mk_track(cylinder, head)
+        track.decode_flux(flux)
+        if not track.nr_missing():
+            data = b"".join(track.sector)
+            if len(data) == self.track_bytes:
+                if verify_timing:
+                    _verify_sync(track, flux)
+                return data
         missing = ", ".join(str(i) for i, s in enumerate(track.sector) if s is None)
-        raise OSError(
+        raise UnreadableSectorError(
             f"Unreadable North Star sectors on cylinder {cylinder}, "
             f"head {head}: {missing}. Check the recording format and media."
         )

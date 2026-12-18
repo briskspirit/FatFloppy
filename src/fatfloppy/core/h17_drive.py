@@ -2,9 +2,8 @@
 
 from dataclasses import dataclass
 
-from .drive_activity import drive_activity
 from .h17_recording import H17Recording, h17_geometry
-from .hard_sectors import HardSectorDrive
+from .hard_sectors import HardSectorDrive, UnreadableSectorError
 
 # 128 kbit/s FM at 300 RPM. Bitcells alternate clock and data.
 # In the Siemens FDD100-5 capture (Greaseweazle issue 582) header and
@@ -23,10 +22,6 @@ class H17Track:
     volumes: bytes
     order: bytes
     tracks: bytes
-
-
-class UnreadableSectorError(OSError):
-    """An incomplete record may benefit from one fresh capture."""
 
 
 def _read_field(slot, start, size, name):
@@ -150,19 +145,19 @@ class H17Drive(HardSectorDrive):
             b"".join(t.tracks for t in tracks),
         )
 
-    def read_track(self, logical, *, verify_timing=False):
-        cylinder, head = self._seek(logical)
-        location = f"cylinder {cylinder}, head {head}"
-        for attempt in range(2):
-            flux = self._read_flux()
-            try:
-                return decode_track(
-                    flux, cylinder, logical=logical, verify_timing=verify_timing
-                )
-            except OSError as error:
-                if attempt or not isinstance(error, UnreadableSectorError):
-                    raise OSError(f"{error} on {location}") from error
-                drive_activity(f"Retrying {location}")
+    def _decode(self, logical, flux, verify_timing):
+        cylinder, head = self._ch(logical)
+        try:
+            return decode_track(
+                flux, cylinder, logical=logical, verify_timing=verify_timing
+            )
+        except OSError as error:
+            kind = (
+                UnreadableSectorError
+                if isinstance(error, UnreadableSectorError)
+                else OSError
+            )
+            raise kind(f"{error} on cylinder {cylinder}, head {head}") from error
 
     def _make_master(self, _cylinder, _head, data):
         from bitarray import bitarray
