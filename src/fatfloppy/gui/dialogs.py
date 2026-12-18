@@ -1,5 +1,6 @@
 # src/fatfloppy/gui/dialogs.py
 import logging
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Optional
 
@@ -327,11 +328,18 @@ class DriveSettingsDialog(QDialog):
         self.pin2.addItem("Unchanged", None)
         self.pin2.addItem("High (H)", True)
         self.pin2.addItem("Low (L)", False)
+        if mits_format == "mits.8":
+            self.pin2.addItem("TG43 · 8-inch write current", "tg43")
+            guidance = (
+                "TG43 drives pin 2 low from track 43 during writes. "
+                "Check the drive and adapter wiring. Leave pin 2 unchanged "
+                "if your adapter generates TG43."
+            )
+        else:
+            guidance = "Pin 2 behavior varies by drive. Check the drive manual before changing it."
         pin_form.addRow("Pin 2", self.pin2)
         layout.addLayout(pin_form)
-        hint = QLabel(
-            "Pin 2 behavior varies by drive. Check the drive manual before changing it."
-        )
+        hint = QLabel(guidance)
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
@@ -374,7 +382,9 @@ class DriveSettingsDialog(QDialog):
             (self.motor_ms, settings.motor_ms),
         ):
             spin.setValue(-1 if delay is None else delay)
-        self.pin2.setCurrentIndex(self.pin2.findData(settings.pin2))
+        self.pin2.setCurrentIndex(
+            self.pin2.findData("tg43" if settings.tg43 else settings.pin2)
+        )
 
     def _timing_preset(self, step: int, settle: int, motor: int) -> None:
         """Drive timing presets leave the separately wired pin 2 alone."""
@@ -395,12 +405,14 @@ class DriveSettingsDialog(QDialog):
         def delay(spin):
             return None if spin.value() == -1 else spin.value()
 
+        pin = self.pin2.currentData()
         return DriveSettings(
             select_us=delay(self.select_us),
             step_us=delay(self.step_us),
             settle_ms=delay(self.settle_ms),
             motor_ms=delay(self.motor_ms),
-            pin2=self.pin2.currentData(),
+            pin2=None if pin == "tg43" else pin,
+            tg43=pin == "tg43",
         )
 
 
@@ -425,6 +437,8 @@ class DriveSelectionDialog(QDialog):
 
     def set_drive_settings(self, settings: DriveSettings) -> None:
         """Restore explicit choices only after selecting the target port and drive."""
+        if settings.tg43 and self.mits_format != "mits.8":
+            raise ValueError("TG43 requires an 8-inch MITS recording")
         self.drive_settings = settings
         self.settings_hint.setText(settings.summary)
         self.adjustSize()
@@ -603,6 +617,8 @@ class DriveSelectionDialog(QDialog):
         """
         format_key = self.format_combo.currentData()
         recording = self.northstar_format or self.h17_format or self.mits_format
+        if self.drive_settings.tg43 and recording != "mits.8":
+            self.set_drive_settings(replace(self.drive_settings, tg43=False))
         tracks = 40
         if recording in MITS_RECORDINGS:
             tracks = 77 if recording == "mits.8" else 35

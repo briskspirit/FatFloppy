@@ -427,3 +427,47 @@ def test_altair_drive_presets_are_explicit_and_keep_pin2(
     assert d.drive_settings == DriveSettings(50000, step, settle, motor, False)
     assert d.settings_hint.text() == d.drive_settings.summary
     assert not d.allow_writes.isChecked()
+
+
+def test_altair_tg43_is_limited_to_8_inch_writes_and_resets_on_profile_change(
+    drive_dialog, monkeypatch
+):
+    d = drive_dialog
+    with pytest.raises(ValueError, match="TG43"):
+        d.set_drive_settings(DriveSettings(tg43=True))
+    d.size_combo.setCurrentIndex(d.size_combo.findData("8"))
+    d.format_combo.setCurrentIndex(d.format_combo.findData("mits.8"))
+    d.set_drive_settings(DriveSettings(step_us=18000, pin2=False))
+
+    def choose(dialog):
+        assert dialog.pin2.currentData() is False
+        dialog.pin2.setCurrentIndex(dialog.pin2.findData("tg43"))
+        assert dialog.get_settings() == DriveSettings(step_us=18000, tg43=True)
+        dialog.mits_button.click()
+        return 1
+
+    monkeypatch.setattr(DriveSettingsDialog, "exec", choose)
+    d.settings_button.click()
+    expected = DriveSettings(50000, 10000, 20, 5000, tg43=True)
+    assert d.drive_settings == expected and "TG43" in d.settings_hint.text()
+    assert not d.allow_writes.isChecked()
+    restored = DriveSettingsDialog(expected, d, mits_format=d.mits_format)
+    assert restored.pin2.currentData() == "tg43"
+    restored.pin2.setCurrentIndex(restored.pin2.findData(True))
+    assert restored.get_settings() == DriveSettings(50000, 10000, 20, 5000, True)
+    restored.reset_button.click()
+    assert restored.get_settings() == DriveSettings()
+    d.format_combo.setCurrentIndex(0)
+    assert d.drive_settings == DriveSettings(50000, 10000, 20, 5000)
+    assert "TG43" not in d.settings_hint.text()
+    for fmt in (None, "mits.mini", "h17.40.ss", "northstar.fm.ss"):
+        normal = DriveSettingsDialog(d.drive_settings, d, mits_format=fmt)
+        assert normal.pin2.findData("tg43") == -1
+    d.format_combo.setCurrentIndex(d.format_combo.findData("mits.8"))
+    assert not d.drive_settings.tg43
+    d.set_drive_settings(expected)
+    d.device.setText("COM7")
+    assert not d.drive_settings.active
+    d.set_drive_settings(expected)
+    d.size_combo.setCurrentIndex(d.size_combo.findData("5.25"))
+    assert not d.drive_settings.tg43
