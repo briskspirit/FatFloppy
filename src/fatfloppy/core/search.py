@@ -11,6 +11,7 @@ from .search_pattern import BytePattern
 from .sectors import DecodedSector
 
 RESULT_LIMIT = 1000
+PART_LIMIT = 8192
 
 
 @dataclass(frozen=True)
@@ -36,11 +37,18 @@ class SearchReport:
     unavailable: int = 0
     skipped_files: int = 0
     gaps: int = 0
+    _part_count: int = field(default=0, init=False, repr=False)
 
     def add(self, match: Match) -> bool:
-        if len(self.matches) >= RESULT_LIMIT:
+        # Split hits have a selectable row for every contributing sector.
+        # Tiny records could otherwise expand 1,000 hits to a million rows.
+        if (
+            len(self.matches) >= RESULT_LIMIT
+            or self._part_count + len(match.parts) > PART_LIMIT
+        ):
             self.limited = True
             return False
+        self._part_count += len(match.parts)
         self.matches.append(match)
         return True
 

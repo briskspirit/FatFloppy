@@ -73,3 +73,11 @@ def test_stops_after_result_limit_or_cancel_and_propagates_progress():
         disk, compile_pattern("xx"), is_cancelled=lambda: True
     ).matches
     disk.driver.read_sector.assert_not_called()
+
+
+def test_result_budget_also_limits_parts_on_tiny_variable_records(monkeypatch):
+    monkeypatch.setattr("fatfloppy.core.search.PART_LIMIT", 9)
+    disk = media([b"X"] * 12)
+    report = search_disk(disk, compile_pattern("XXXX"))
+    assert report.limited and len(report.matches) == 2
+    assert all(len(m.parts) == 4 for m in report.matches)
