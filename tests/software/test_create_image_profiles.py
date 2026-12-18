@@ -36,12 +36,19 @@ def test_create_choices_cover_writable_profiles_for_each_size(size, default):
         for name, p in profiles.items()
         if size in p.media_sizes
         and not p.physical_format.read_only_image
-        and not getattr(
+        # A per-mount property (CP/M) can restrict individual images.
+        # Only a class-wide True (Apollo) excludes a filesystem entirely.
+        and getattr(
             FilesystemRegistry.get_by_name(p.get_filesystem_type()), "read_only", False
         )
+        is not True
     }
     if size == "5.25":
         assert "dec_rainbow_400k" in names
+        assert "cpm_5.25_100k" in names
+        assert not any("northstar" in n or "nsdos" in n for n in names)
+    if size == "8":
+        assert "cpm_8_sssd_250k" in names
     if size == "logical":
         assert len(names) == 4
         assert dialog.format_widgets["cylinders_spin"].value() == 494
