@@ -1,12 +1,13 @@
 import datetime
 import re
 import struct
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any, ClassVar, Optional
 
 from ..disk import Disk
 from ..format_profile import FormatProfile
+from ..ownership import FileSpan
 from ..physical_format import PhysicalFormat, TrackFormat
 from ..utils.logging_config import get_logger
 from .fs_base import FileInfo, Filesystem
@@ -801,25 +802,9 @@ class HDOSFilesystem(Filesystem):
         Raises:
             IOError: If the filesystem is not valid or a read error occurs.
         """
-        if self.get_validity_score() < self.validity_threshold:
-            raise OSError("Filesystem is not valid or not recognized as HDOS.")
-
-        self._initialize()
-
-        filename_upper = path.strip("/").upper()
-        parts = filename_upper.split(".")
-        name_part = parts[0][:8] if parts else ""
-        ext_part = parts[1][:3] if len(parts) > 1 else ""
-        search_filename = f"{name_part}.{ext_part}" if ext_part else name_part
-
-        target_entry = None
-        for e in self._dir_entries:
-            entry_filename = e.get_filename().upper()
-            if entry_filename == search_filename:
-                target_entry = e
-                break
-
-        if not target_entry:
+        try:
+            target_entry = self._find_entry(path)
+        except FileNotFoundError:
             self.logger.warning(f"File '{path}' not found in directory.")
             return []
 
@@ -1084,8 +1069,8 @@ class HDOSFilesystem(Filesystem):
         """
         return self.read_file_with_status(path)[0]
 
-    def read_file_with_status(self, path: str) -> tuple[bytes, bool]:
-        """Return complete stored sectors and flag an incomplete group chain."""
+    def _find_entry(self, path: str) -> HDOSDirectoryEntry:
+        """Share the original HDOS 8.3 lookup rules across data and location reads."""
         if self.get_validity_score() < self.validity_threshold:
             raise OSError("Filesystem is not valid or not recognized as HDOS.")
 
@@ -1107,7 +1092,26 @@ class HDOSFilesystem(Filesystem):
         if not target_entry:
             raise FileNotFoundError(f"File not found: {path}")
 
-        ranges, partial = self._file_ranges(target_entry)
+        return target_entry
+
+    def iter_file_spans(self, path: str) -> Iterator[FileSpan]:
+        """Map complete stored sectors. Only unused sectors of the final group are slack."""
+        ranges, partial = self._file_ranges(self._find_entry(path))
+        spg = self.label.cluster_factor or 1
+        limit = self.disk.physical_format.sector_count
+        if partial or any(group.start + spg > limit for group in ranges):
+            raise OSError(f"Invalid HDOS group chain for {path}")
+        offset = 0
+        for group in ranges:
+            for lba in group:
+                yield FileSpan(lba, 0, HDOS_BYTES_PER_SECTOR, offset)
+                offset += HDOS_BYTES_PER_SECTOR
+            for lba in range(group.stop, group.start + spg):
+                yield FileSpan(lba, 0, HDOS_BYTES_PER_SECTOR, None, "slack")
+
+    def read_file_with_status(self, path: str) -> tuple[bytes, bool]:
+        """Return complete stored sectors and flag an incomplete group chain."""
+        ranges, partial = self._file_ranges(self._find_entry(path))
         if partial:
             self.logger.warning(
                 f"Damaged HDOS chain for {path}, recovering available sectors"
