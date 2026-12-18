@@ -80,3 +80,21 @@ def test_freeze_original_and_raw_h17_sources(tmp_path, source):
     assert h17_image_format(controller) is None
     with pytest.raises(ValueError):
         h17_image_recording(controller)
+
+
+@pytest.mark.parametrize("sides,tracks", [(2, 40), (2, 80)])
+def test_hdos_uses_even_and_odd_track_headers(tmp_path, sides, tracks):
+    path = tmp_path / "double.h17disk"
+    d = H17ImageDriver(str(path))
+    d.format_h17(tracks=tracks, sides=sides, scheme="hdos", hdos_volume=27)
+    d.flush()
+    capture = H17Recording.from_driver(H17ImageDriver(str(path)))
+    assert capture.tracks == bytes(i // 10 for i in range(sides * tracks * 10))
+    assert capture.volumes == bytes(10) + bytes([27]) * (sides * tracks * 10 - 10)
+    copy = tmp_path / "copy.h17disk"
+    capture.save(copy)
+    assert H17Recording.from_driver(H17ImageDriver(str(copy))) == capture
+    with pytest.raises(ValueError, match="track number"):
+        replace(
+            capture, tracks=capture.tracks[:20] + bytes([1]) * 10 + capture.tracks[30:]
+        )

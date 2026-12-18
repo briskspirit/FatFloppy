@@ -71,11 +71,17 @@ class H17Recording:
             )
         ):
             raise ValueError("Incomplete H17 recording")
+        # DKH17 numbers double-sided tracks 0,1,2,3,... . Older images
+        # made by FatFloppy used 0,0,1,1,... instead. Preserve either as
+        # recorded, but reject mixed numbering and misplaced tracks.
+        # heathkit.garlanger.com/software/library/Ultimeth/manuals/DKH17V3.pdf p. 7
+        logical = geometry.heads == 2 and self.tracks[10] == 1
         for start in range(0, n, 10):
             cylinder = start // (10 * geometry.heads)
             if sorted(self.order[start : start + 10]) != list(range(10)):
                 raise ValueError(f"Invalid H17 sector order at cylinder {cylinder}")
-            if self.tracks[start : start + 10] != bytes([cylinder]) * 10:
+            number = start // 10 if logical else cylinder
+            if self.tracks[start : start + 10] != bytes([number]) * 10:
                 raise ValueError(f"Wrong H17 track number at cylinder {cylinder}")
 
     @classmethod
@@ -208,8 +214,8 @@ def h17_image_recording(controller) -> H17Recording:
     data, volume = _raw_recording(controller)
     cylinders, heads = H17_FORMATS[fmt]
     # Raw images have no angular reference. Place ID zero after the two
-    # short intervals. Heath boot tracks use volume zero on both sides.
-    tracks = bytes(c for c in range(cylinders) for _ in range(10 * heads))
+    # short intervals. Only logical track zero has the boot volume.
+    tracks = bytes(i // 10 for i in range(cylinders * heads * 10))
     return H17Recording(
         fmt,
         bytes(data),

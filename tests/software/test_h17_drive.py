@@ -21,7 +21,7 @@ def _drive(monkeypatch, fmt="h17.40.ss", *, blank=False, step=1, **kwargs):
         bytes(i % 251 for i in range(n * 256)),
         bytes(i % 256 for i in range(n)),
         bytes((i + 3 * (i // 10) + 5) % 10 for i in range(n)),
-        bytes(i // (10 * pf.heads) for i in range(n)),
+        bytes(i // 10 for i in range(n)),
     )
     board = H17Board(
         monkeypatch,
@@ -29,6 +29,7 @@ def _drive(monkeypatch, fmt="h17.40.ss", *, blank=False, step=1, **kwargs):
         None if blank else capture.data,
         volumes=capture.volumes,
         order=capture.order,
+        tracks=capture.tracks,
         drive="1",
         step=step,
         **kwargs,

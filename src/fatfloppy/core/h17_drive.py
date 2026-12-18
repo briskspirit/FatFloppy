@@ -41,7 +41,7 @@ def _read_field(slot, start, size, name):
     return data[1:-1]
 
 
-def _decode_turn(bits, times, widths, cylinder, verify_timing):
+def _decode_turn(bits, times, widths, allowed_tracks, verify_timing):
     from bitarray import bitarray
 
     # A zero followed by FD, least significant bit first, with FM clocks.
@@ -50,6 +50,7 @@ def _decode_turn(bits, times, widths, cylinder, verify_timing):
         raise OSError("Missing H17 sector hole timing")
     payloads = {}
     volumes = bytearray(10)
+    number = None
     start = 0
     for i, width in enumerate(widths):
         slot = bits[start : start + width]
@@ -71,8 +72,9 @@ def _decode_turn(bits, times, widths, cylinder, verify_timing):
                     f"H17 sync timing failed in slot {i} ({ht * 1e6:.0f}, {dt * 1e6:.0f} µs)"
                 )
         volume, track, sector = _read_field(slot, header, 3, "header")
-        if track != cylinder:
+        if track not in allowed_tracks or (number is not None and number != track):
             raise OSError(f"Wrong H17 track number {track} in slot {i}")
+        number = track
         if sector >= 10 or sector in payloads:
             raise OSError(f"Invalid or duplicate H17 sector ID {sector} in slot {i}")
         payloads[sector] = _read_field(slot, body, 256, f"sector {sector} data")
@@ -82,11 +84,11 @@ def _decode_turn(bits, times, widths, cylinder, verify_timing):
         b"".join(payloads[i] for i in range(10)),
         bytes(volumes),
         bytes(payloads),
-        bytes([cylinder]) * 10,
+        bytes([number]) * 10,
     )
 
 
-def decode_track(flux, cylinder, *, verify_timing=False):
+def decode_track(flux, cylinder, *, logical=None, verify_timing=False):
     """Require complete, consistent revolutions with both check characters."""
     from greaseweazle.track import PLLTrack
 
@@ -96,7 +98,10 @@ def decode_track(flux, cylinder, *, verify_timing=False):
     track = None
     for i, rev in enumerate(raw.revolutions):
         current = _decode_turn(
-            *raw.get_revolution(i), rev.hardsector_bits, cylinder, verify_timing
+            *raw.get_revolution(i),
+            rev.hardsector_bits,
+            (cylinder, logical),
+            verify_timing,
         )
         if track and current != track:
             raise OSError("Conflicting H17 revolutions")
@@ -151,20 +156,22 @@ class H17Drive(HardSectorDrive):
         for attempt in range(2):
             flux = self._read_flux()
             try:
-                return decode_track(flux, cylinder, verify_timing=verify_timing)
+                return decode_track(
+                    flux, cylinder, logical=logical, verify_timing=verify_timing
+                )
             except OSError as error:
                 if attempt or not isinstance(error, UnreadableSectorError):
                     raise OSError(f"{error} on {location}") from error
                 drive_activity(f"Retrying {location}")
 
-    def _make_master(self, cylinder, _head, data):
+    def _make_master(self, _cylinder, _head, data):
         from bitarray import bitarray
         from greaseweazle.track import MasterTrack
 
         image = bytearray(_SLOT * 10 // 16)
         for i, sector in enumerate(data.order):
             start = i * _SLOT // 16
-            address = bytes([data.volumes[sector], cylinder, sector])
+            address = bytes([data.volumes[sector], data.tracks[sector], sector])
             payload = data.data[sector * 256 : (sector + 1) * 256]
             image[start + _HEADER : start + _HEADER + 5] = _encode_field(address)
             image[start + _DATA : start + _DATA + 258] = _encode_field(payload)

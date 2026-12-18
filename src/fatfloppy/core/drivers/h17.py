@@ -360,7 +360,9 @@ class H17ImageDriver(DiskIODriver):
 
         for cylinder in range(self.disk_format.tracks):
             for head in range(self.disk_format.sides):
-                volume = 0 if scheme == "cpm" else 0 if cylinder == 0 else hdos_volume
+                volume = (
+                    0 if scheme == "cpm" or (cylinder, head) == (0, 0) else hdos_volume
+                )
 
                 self.set_track_volumes(cylinder, head, volume)
 
@@ -1021,7 +1023,8 @@ class H17ImageDriver(DiskIODriver):
 
         for cylinder in range(tracks):
             for head in range(sides):
-                volume = 0 if scheme == "cpm" else 0 if cylinder == 0 else hdos_volume
+                track = cylinder * sides + head
+                volume = 0 if scheme == "cpm" or track == 0 else hdos_volume
 
                 first = (cylinder * sides + head) * H17_SECTORS_PER_TRACK
                 for slot in range(H17_SECTORS_PER_TRACK):
@@ -1030,16 +1033,15 @@ class H17ImageDriver(DiskIODriver):
                     data_offset = self.h8d_block_offset + lba * H17_BYTES_PER_SECTOR
                     if capture is not None:
                         volume = capture.volumes[lba]
+                        track = capture.tracks[lba]
                     meta = H17SectorMetadata(
                         offset_to_data=data_offset,
                         status=0,
                         header_sync=H17_HEADER_SYNC,
                         volume=volume,
-                        track=cylinder,
+                        track=track,
                         sector=sector,
-                        header_checksum=_data_checksum(
-                            bytes([volume, cylinder, sector])
-                        ),
+                        header_checksum=_data_checksum(bytes([volume, track, sector])),
                         data_sync=H17_DATA_SYNC,
                         data_checksum=_data_checksum(
                             self.file_data[
