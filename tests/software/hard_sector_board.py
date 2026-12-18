@@ -1,4 +1,4 @@
-"""Ten-hole hard-sector media and Greaseweazle USB command timing.
+"""Hard-sector media and Greaseweazle USB command timing.
 
 Shugart SA400 OEM manual, Fig. 12 and §4.1.2.2
 https://retrocmp.de/fdd/shugart/400/SA400_OEM_Manual_Sep78_OCR.pdf#page=21
@@ -42,11 +42,11 @@ def sample_cells(transitions, ticks, lengths):
 
 
 class HardSectorBoard(SimulatedBoard):
-    """Simulate a ten-sector disk or None for unrecorded punched media.
+    """Simulate a punched disk or None for unrecorded hard-sector media.
 
-    first_sector specifies the next pulse after capture starts. It can be
-    0..9 or 10 for the extra hole halfway between sectors nine and zero.
-    The physical spindle runs at rpm while the recording was made at 300 RPM.
+    first_sector specifies the next pulse after capture starts. The extra
+    index pulse between the last sector and slot zero is numbered N.
+    rpm can differ from the nominal recording speed in the geometry.
     """
 
     def __init__(
@@ -54,14 +54,16 @@ class HardSectorBoard(SimulatedBoard):
     ):
         super().__init__(monkeypatch, pf, data, drive=drive, step=step, rpm=rpm)
         assert step in (1, 2)
-        assert 0 <= first_sector <= 10
+        self.sectors = pf.get_sectors_per_track(0, 0)
+        assert self.sectors in (10, 16, 32)
+        assert 0 <= first_sector <= self.sectors
         self.first_sector = first_sector
         self.hard_sector_ticks = []
         self.passive_writes = False
         self._timing_sources = {}
-        self.holes = tuple(round(i * self.ticks / 10) for i in range(10)) + (
-            round(0.95 * self.ticks),
-        )
+        self.holes = tuple(
+            round(i * self.ticks / self.sectors) for i in range(self.sectors)
+        ) + (round((self.sectors - 0.5) * self.ticks / self.sectors),)
 
     def set_rpm(self, rpm):
         """Change the spindle speed between commands, preserving angular positions."""
@@ -104,9 +106,11 @@ class HardSectorBoard(SimulatedBoard):
     def _read_stream(self, track, ticks, indices):
         assert ticks or indices
         # Start partway through the preceding slot, not on an index edge.
-        start = self.holes[self.first_sector] - self.ticks // 30
+        # Remain inside even a half interval, including on a 32-sector disk.
+        first = self.first_sector % len(self.holes)
+        start = self.holes[first] - self.ticks // (3 * self.sectors)
         pulses = []
-        for i in count(self.first_sector):
+        for i in count(first):
             rev, hole = divmod(i, len(self.holes))
             stop = rev * self.ticks + self.holes[hole]
             if ticks and stop > start + ticks:
