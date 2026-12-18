@@ -151,11 +151,14 @@ def test_write_protect_ack_preserves_pending_track_for_retry(monkeypatch, tmp_pa
     board.write_protected = True
     with pytest.raises(OSError, match="Write Protected"):
         c.driver.flush()
+    assert "Write Protected" in c.driver.last_write_error
     assert not board.writes and not board.selected and not board.motor
     assert c.driver.dirty
     assert c.disk.read_sector(7, 0, 2) == b"X" * 512
 
     board.write_protected = False
+    c.driver.flush()
+    assert c.driver.last_write_error is None
     c.close_disk()
     assert board.closed and board.writes == {(7, 0): 1}
     assert c.open_disk(None, "physical")
