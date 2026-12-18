@@ -1,4 +1,4 @@
-"""Timing model for single-head stepper drives with head load on select.
+"""Virtual seek, head-load and spindle timing for Greaseweazle drives.
 
 Greaseweazle firmware v1.6 waits a step interval even on the final step
 before it starts the seek-settle timer. Drive select precedes motor on.
@@ -8,7 +8,7 @@ https://github.com/keirf/greaseweazle-firmware/blob/v1.6/src/floppy.c#L360-L459
 from greaseweazle.usb import Cmd
 
 
-class SingleHeadMechanism:
+class StepperMechanism:
     """Check configured delays with a virtual clock starting on cylinder zero.
 
     Give no timing credit for USB latency, host processing, initial calibration
@@ -17,15 +17,12 @@ class SingleHeadMechanism:
     """
 
     spin_ms = 1000
-    sector_bytes = 256
+    head_count = 1
 
     def __init__(self, monkeypatch, pf, data, *, drive="2", rpm=None, **kwargs):
         super().__init__(monkeypatch, pf, data, drive=drive, rpm=rpm, **kwargs)
-        assert (
-            pf.cylinders == self.track_count
-            and pf.bytes_per_sector == self.sector_bytes
-        )
-        assert pf.heads == self.step == 1
+        assert (pf.cylinders - 1) * self.step < self.track_count
+        assert pf.heads <= self.head_count
         self.elapsed_us = 0
         self.head_loaded = self.at_speed = self.settled = 0
         self.steps = 0
@@ -55,7 +52,7 @@ class SingleHeadMechanism:
                     self.elapsed_us + (count - 1) * step + self.access_ms * 1000
                 )
                 self.elapsed_us += count * step + settle * 1000
-        elif command == Cmd.Head and data[2]:
+        elif command == Cmd.Head and data[2] >= self.head_count:
             raise OSError(f"{self.model} has only one head")
         elif command in (Cmd.ReadFlux, Cmd.WriteFlux):
             if self.elapsed_us < self.head_loaded:
@@ -74,3 +71,14 @@ class SingleHeadMechanism:
         stream = super()._read_stream(track, ticks, indices)
         self.elapsed_us += round(self.capture_ticks * 1_000_000 / self.sample_freq)
         return stream
+
+
+class SingleHeadMechanism(StepperMechanism):
+    """The original hard-sector models have one head and a fixed format."""
+
+    sector_bytes = 256
+
+    def __init__(self, monkeypatch, pf, data, **kwargs):
+        super().__init__(monkeypatch, pf, data, **kwargs)
+        assert pf.cylinders == self.track_count and self.step == 1
+        assert pf.bytes_per_sector == self.sector_bytes

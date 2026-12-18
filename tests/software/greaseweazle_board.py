@@ -183,6 +183,9 @@ class SimulatedBoard:
     def _read_stream(self, track, ticks, indices):
         assert indices >= 2 and self.ticks * indices <= ticks <= self.sample_freq * 3
         index, ring = track
+        # The mechanical model gives no timing credit for the initial
+        # partial turn. Only complete revolutions are guaranteed.
+        self.capture_ticks = self.ticks * (indices - 1)
         # Unit.read_track() returns uncued flux. Include a partial turn
         # and then the requested number of full revolutions.
         return b"\x01" + index + ring * (indices - 1) + b"\x00"
