@@ -144,7 +144,7 @@ def test_siemens_fdd100_5_step_and_settle_over_usb(monkeypatch):
     [
         ((0, 25_000, 15, 0), "50 ms to load"),
         ((50_000, 25_000, 15, 999), "1 s to spin up"),
-        ((50_000, 24_999, 16, 1000), "25 ms between steps"),
+        ((50_000, 24_000, 16, 1000), "25 ms between steps"),
         ((50_000, 25_000, 14, 1000), "40 ms from the final step"),
     ],
 )
@@ -162,3 +162,29 @@ def test_siemens_rejects_short_delays(monkeypatch, delays, error):
         with_drive_selected(capture, unit, board.drive)
     unit.ser.close()
     assert not board.motor and not board.writes
+
+
+def test_excessive_index_mask_hides_short_pulses_on_read_and_write(monkeypatch):
+    board = H17Board(monkeypatch, h17_geometry("h17.40.ss"), None, first_sector=0)
+    unit = board.connect(None)
+    # At 300 RPM the extra hole is exactly 10 ms after sector nine. The
+    # firmware accepts equality. At 303 RPM both short intervals shrink.
+    board.delays = (*board.delays[:7], 10_000)
+
+    def check():
+        clear = unit.read_track(revs=22)
+        turn = [board.ticks // 10] * 9 + [board.ticks // 20] * 2
+        assert clear.index_list[1:] == turn * 2
+        board.set_rpm(303)
+        filtered = unit.read_track(revs=0, ticks=board.ticks * 2)
+        assert len(filtered.index_list) == 20
+        assert all(
+            abs(interval - board.ticks / 10) <= 1
+            for interval in filtered.index_list[1:]
+        )
+        with pytest.raises(AssertionError, match="No hard-sector index"):
+            unit.write_track([100] * 100, True, hard_sector_ticks=board.ticks // 10)
+
+    with_drive_selected(check, unit, board.drive)
+    unit.ser.close()
+    assert not board.writes

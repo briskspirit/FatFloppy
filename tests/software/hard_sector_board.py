@@ -94,6 +94,13 @@ class HardSectorBoard(SimulatedBoard):
             "I", (round((i + 1) * self.ticks / len(cells)) for i in cells.search(1))
         )
 
+    def _masked(self, elapsed_ticks):
+        # Firmware v1.6 src/floppy.c, INDEX interrupt. Noise suppression
+        # precedes hard-sector detection. A rejected pulse does not reset
+        # the timer; older boards did not expose the mask as a setting.
+        mask_us = self.delays[7] if len(self.delays) > 7 else 0
+        return elapsed_ticks * 1_000_000 < mask_us * self.sample_freq
+
     def _read_stream(self, track, ticks, indices):
         assert ticks or indices
         # Start partway through the preceding slot, not on an index edge.
@@ -105,6 +112,8 @@ class HardSectorBoard(SimulatedBoard):
             if ticks and stop > start + ticks:
                 stop = start + ticks
                 break
+            if pulses and self._masked(stop - pulses[-1]):
+                continue
             pulses.append(stop)
             if len(pulses) == indices:
                 break
@@ -149,6 +158,8 @@ class HardSectorBoard(SimulatedBoard):
         for i in range(self.first_sector, self.first_sector + 3 * len(self.holes)):
             rev, hole = divmod(i, len(self.holes))
             now = rev * self.ticks + self.holes[hole]
+            if self._masked(now - previous):
+                continue
             if now - previous > threshold:
                 primed = False
             else:

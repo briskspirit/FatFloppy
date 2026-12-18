@@ -9,10 +9,11 @@ from greaseweazle.usb import Cmd
 
 
 class SingleHeadMechanism:
-    """Check minimum delays with a virtual clock, ignoring host and USB latency.
+    """Check configured delays with a virtual clock starting on cylinder zero.
 
-    An underspecified delay gives a diagnostic rather than predicting which
-    step or sector the drive would lose.
+    Give no timing credit for USB latency, host processing, initial calibration
+    or firmware overhead (10 µs direction setup and 15 µs step strobe). An
+    underspecified delay gives a diagnostic instead of predicting lost steps.
     """
 
     def __init__(self, monkeypatch, pf, data, *, drive="2", rpm=300, **kwargs):
