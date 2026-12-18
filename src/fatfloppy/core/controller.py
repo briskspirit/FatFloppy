@@ -873,6 +873,10 @@ class DiskController:
             raise ValueError("No disk opened")
         if not profile or not profile.physical_format:
             raise ValueError("Invalid FormatProfile provided")
+        if is_northstar_drive(self.driver):
+            # Two CP/M allocation layouts share the same recording. Even a
+            # geometry-compatible profile must not replace the detected DPB.
+            raise ValueError("Cannot override a mounted North Star filesystem")
 
         self.logger.info(f"Setting format using profile: {profile.name}")
         physical_format_to_set = copy.deepcopy(profile.physical_format)
@@ -906,6 +910,8 @@ class DiskController:
         """
         if not self.disk or not self.driver:
             raise ValueError("No disk opened to set geometry")
+        if is_northstar_drive(self.driver) and geometry != self.driver.physical_format:
+            raise ValueError("Cannot override the North Star recording format")
 
         self.disk.set_geometry(geometry)
         self.physical_format = geometry

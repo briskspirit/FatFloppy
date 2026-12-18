@@ -1,5 +1,7 @@
 """Exercise the mount boundary separately from USB timing and flux conversion."""
 
+from types import SimpleNamespace
+
 import pytest
 
 from fatfloppy.core.controller import DiskController
@@ -23,7 +25,7 @@ def mount(monkeypatch):
                 return
             assert driver.northstar_format == recording
             driver.initialized = True
-            driver.usb = object()
+            driver.usb = SimpleNamespace(major=1, minor=6)
             driver.measured_rpm = 300
             driver.physical_format = northstar_geometry(NORTHSTAR_FORMATS[recording])
             driver.image_data = bytes(data)
@@ -101,6 +103,24 @@ def test_cannot_substitute_manual_filesystem_for_capture_detection():
     )
     assert "without a separate filesystem profile" in c.last_open_error
     assert not c.driver
+
+
+def test_rejected_profile_change_preserves_mounted_capture(mount):
+    raw, data = _image(0x90)
+    c = mount(raw, writable=True)
+    detected = c.detect_format()
+    other = c.get_format_by_name("ibm_5.25_360k")
+    same_size = c.get_format_by_name("cpm_5.25_northstar_ssdd_2k")
+    assert same_size.physical_format == c.physical_format
+    with pytest.raises(ValueError, match="North Star"):
+        c.set_format(other)
+    with pytest.raises(ValueError, match="North Star"):
+        c.set_geometry(other.physical_format)
+    with pytest.raises(ValueError, match="North Star"):
+        c.set_format(same_size)
+    assert c.detect_format() == detected
+    assert c.disk.physical_format == c.driver.physical_format == detected[2]
+    assert c.read_stored_file("/U3:SAMPLE.BIN") == data
 
 
 @pytest.mark.parametrize("suffix", [".NSI", ".img", ".dsk"])
