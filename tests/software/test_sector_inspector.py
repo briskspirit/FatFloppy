@@ -136,3 +136,45 @@ def test_export_from_map_uses_the_visible_sector_and_protects_image(
     action.trigger()
     assert warn.call_count == 1
     assert source.read_bytes() == before
+
+
+def test_reopen_from_dock_menu_exports_new_selection(
+    sector_window, monkeypatch, tmp_path
+):
+    from PyQt6.QtWidgets import QFileDialog
+
+    w = sector_window
+    dock = w.sectors.inspector
+    w.sectors.inspect(0)
+    dock.close()
+    w.disk_map.view.select_sector(36, notify=True)
+    assert dock.sector is None
+    assert not dock.copy.isEnabled() and not dock.export.isEnabled()
+    dock.toggleViewAction().trigger()
+    assert dock.sector.info.lba == 36
+    assert dock.copy.isEnabled() and dock.export.isEnabled()
+    target = tmp_path / "reopened.bin"
+    choose = Mock(return_value=(str(target), ""))
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", choose)
+    dock.export.trigger()
+    assert choose.call_args.args[2] == "sector-36.bin"
+    data = Path(w.controller.driver.file_path).read_bytes()
+    assert target.read_bytes() == data[36 * 512 : 37 * 512] != data[:512]
+
+
+def test_reopen_drive_inspector_requires_explicit_read(sector_window, monkeypatch):
+    w = sector_window
+    dock = w.sectors.inspector
+    w.sectors.inspect(0)
+    dock.close()
+    monkeypatch.setattr(w.controller.driver, "driver_category", "physical")
+    read = Mock(wraps=w.controller.disk.inspect_sector)
+    monkeypatch.setattr(w.controller.disk, "inspect_sector", read)
+    w.sectors.jump(1)
+    dock.toggleViewAction().trigger()
+    read.assert_not_called()
+    assert "LBA 1 " in dock.address.text() and "Inspect" in dock.health.text()
+    assert not dock.copy.isEnabled() and not dock.export.isEnabled()
+    w.sectors.inspect_current()
+    read.assert_called_once_with(1)
+    assert dock.export.isEnabled()

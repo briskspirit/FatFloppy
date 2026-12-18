@@ -33,6 +33,7 @@ class SectorBrowser:
         toolbar.addAction(self.go_action)
         self.locations = FileLocations(window)
         self.inspector = SectorInspector(window)
+        self.inspector.visibilityChanged.connect(self._inspector_visibility_changed)
         self._first_inspection = True
         self.inspector.owner.triggered.connect(self.locations.show_owners)
         self.inspect_action = window.view_menu.addAction("Inspect Sector")
@@ -102,15 +103,25 @@ class SectorBrowser:
             f"{describe_address(info)}  ·  {info.status}"
         )
 
-        if self.inspector.isVisible():
-            if self.disk.driver.driver_category == "physical":
-                self.inspector.clear()
-                self.inspector.address.setText(describe_address(info))
-                self.inspector.health.setText(
-                    "Choose Inspect to read this sector from the drive."
-                )
-            else:
-                self._read(lba)
+        if not self.inspector.isVisible():
+            # The dock menu can reopen the inspector without calling inspect().
+            self.inspector.clear()
+        elif self.disk.driver.driver_category == "physical":
+            self.inspector.clear()
+            self.inspector.address.setText(describe_address(info))
+            self.inspector.health.setText(
+                "Choose Inspect to read this sector from the drive."
+            )
+        else:
+            self._read(lba)
+
+    def _inspector_visibility_changed(self, visible):
+        if (
+            visible
+            and self.map.selected_lba is not None
+            and self.inspector.sector is None
+        ):
+            self.selected(self.map.selected_lba)
 
     def step(self, delta: int):
         if self.inspector.sector is not None:
@@ -136,6 +147,7 @@ class SectorBrowser:
             self.jump(lba)
             if self.inspector.isVisible() and self.inspector.sector is not None:
                 return
+        before_show = self.inspector.sector
         self.inspector.show()
         self.inspector.raise_()
         if self._first_inspection and not self.inspector.isFloating():
@@ -145,7 +157,10 @@ class SectorBrowser:
                 self.window.resizeDocks(
                     [files, self.inspector], [5, 4], Qt.Orientation.Vertical
                 )
-        self._read(lba)
+        # Showing the dock may already have read the image, even for a missing
+        # sector. Only an explicit inspection should retry a failed read.
+        if self.inspector.sector is before_show:
+            self._read(lba)
 
     def _read(self, lba):
         sector = self.inspector.sector
@@ -156,6 +171,8 @@ class SectorBrowser:
         count = disk.physical_format.sector_count
 
         def display(result):
+            if self.disk is not disk or self.map.selected_lba != lba:
+                return
             self.inspector.display(result, describe_address(result.info), count)
             self.locations.describe(self.inspector, lba)
 
