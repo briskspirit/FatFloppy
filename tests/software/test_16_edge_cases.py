@@ -37,19 +37,23 @@ _ALL_FORMATS = FilesystemRegistry.get_all_formats()
 class TestFAT12Non512Sectors:
     """Tests for FAT12 on 128-byte and 256-byte sector geometries."""
 
-    def _make_8inch_250k_image(self) -> tuple[Disk, IMGImageDriver, PhysicalFormat]:
+    def _make_8inch_250k_image(
+        self, tmp_path: Path
+    ) -> tuple[Disk, IMGImageDriver, PhysicalFormat]:
         """Create a blank 8\" SSSD 250KB image (77 cyls, 1 head, 26 spt, 128 bps)."""
         profile = _ALL_FORMATS["ibm_8_250k"]
         pf = profile.physical_format
         total_bytes = pf.total_bytes  # 77 * 26 * 128 = 256256
-        driver = IMGImageDriver(file_path=os.devnull, image_data=b"\x00" * total_bytes)
+        driver = IMGImageDriver(
+            file_path=str(tmp_path / "fat12.img"), image_data=b"\x00" * total_bytes
+        )
         disk = Disk(driver)
         disk.set_geometry(pf)
         return disk, driver, pf
 
-    def test_128_byte_sector_format_and_read_boot(self) -> None:
+    def test_128_byte_sector_format_and_read_boot(self, tmp_path: Path) -> None:
         """Format a 128-byte sector image and read back BPB fields."""
-        disk, driver, pf = self._make_8inch_250k_image()
+        disk, driver, pf = self._make_8inch_250k_image(tmp_path)
         profile = _ALL_FORMATS["ibm_8_250k"]
 
         fs = FATFilesystem(disk)
@@ -66,9 +70,9 @@ class TestFAT12Non512Sectors:
         assert bpb.total_sectors == 2002
         assert bpb.sectors_per_cluster == 4
 
-    def test_128_byte_sector_write_read_file(self) -> None:
+    def test_128_byte_sector_write_read_file(self, tmp_path: Path) -> None:
         """Write and read a file on a 128-byte sector image."""
-        disk, driver, pf = self._make_8inch_250k_image()
+        disk, driver, pf = self._make_8inch_250k_image(tmp_path)
         profile = _ALL_FORMATS["ibm_8_250k"]
 
         fs = FATFilesystem(disk)
@@ -80,9 +84,9 @@ class TestFAT12Non512Sectors:
         readback = fs.read_file("/TEST.DAT")
         assert readback == payload
 
-    def test_128_byte_sector_free_space(self) -> None:
+    def test_128_byte_sector_free_space(self, tmp_path: Path) -> None:
         """Verify free space accounting on 128-byte sector image."""
-        disk, driver, pf = self._make_8inch_250k_image()
+        disk, driver, pf = self._make_8inch_250k_image(tmp_path)
         profile = _ALL_FORMATS["ibm_8_250k"]
 
         fs = FATFilesystem(disk)
@@ -97,19 +101,23 @@ class TestFAT12Non512Sectors:
         free_after, _ = fs.get_free_space()
         assert free_after == free_before - (4 * 128)  # 1 cluster = 4 sectors * 128 bps
 
-    def _make_8inch_298k_image(self) -> tuple[Disk, IMGImageDriver, PhysicalFormat]:
+    def _make_8inch_298k_image(
+        self, tmp_path: Path
+    ) -> tuple[Disk, IMGImageDriver, PhysicalFormat]:
         """Create a blank 8\" 298KB image (77 cyls, 1 head, 15 spt, 256 bps)."""
         profile = _ALL_FORMATS["ibm_8_298k"]
         pf = profile.physical_format
         total_bytes = pf.total_bytes
-        driver = IMGImageDriver(file_path=os.devnull, image_data=b"\x00" * total_bytes)
+        driver = IMGImageDriver(
+            file_path=str(tmp_path / "fat12.img"), image_data=b"\x00" * total_bytes
+        )
         disk = Disk(driver)
         disk.set_geometry(pf)
         return disk, driver, pf
 
-    def test_256_byte_sector_format_and_write(self) -> None:
+    def test_256_byte_sector_format_and_write(self, tmp_path: Path) -> None:
         """Format a 256-byte sector image, write a file, read it back."""
-        disk, driver, pf = self._make_8inch_298k_image()
+        disk, driver, pf = self._make_8inch_298k_image(tmp_path)
         profile = _ALL_FORMATS["ibm_8_298k"]
 
         fs = FATFilesystem(disk)
@@ -121,9 +129,9 @@ class TestFAT12Non512Sectors:
         readback = fs.read_file("/S256.TXT")
         assert readback == payload
 
-    def test_validity_score_on_128_byte_sector(self) -> None:
+    def test_validity_score_on_128_byte_sector(self, tmp_path: Path) -> None:
         """Validity score should pass threshold on a correctly formatted 128-byte image."""
-        disk, driver, pf = self._make_8inch_250k_image()
+        disk, driver, pf = self._make_8inch_250k_image(tmp_path)
         profile = _ALL_FORMATS["ibm_8_250k"]
 
         fs = FATFilesystem(disk)
@@ -559,46 +567,48 @@ class TestHeadsInverted:
 class TestFATClusterChainEdgeCases:
     """Tests for FAT12 cluster chain boundary conditions."""
 
-    def _make_fat12_image(self) -> tuple[Disk, FATFilesystem]:
+    def _make_fat12_image(self, tmp_path: Path) -> tuple[Disk, FATFilesystem]:
         """Create a minimal FAT12 image for cluster chain testing."""
         profile = _ALL_FORMATS["ibm_5.25_160k"]  # Small: 320 sectors, 1 spc
         pf = profile.physical_format
         total_bytes = pf.total_bytes  # 40 * 1 * 8 * 512 = 163840
-        driver = IMGImageDriver(file_path=os.devnull, image_data=b"\x00" * total_bytes)
+        driver = IMGImageDriver(
+            file_path=str(tmp_path / "fat12.img"), image_data=b"\x00" * total_bytes
+        )
         disk = Disk(driver)
         disk.set_geometry(pf)
         fs = FATFilesystem(disk)
         fs.format_fs(profile)
         return disk, fs
 
-    def test_file_exactly_one_cluster(self) -> None:
+    def test_file_exactly_one_cluster(self, tmp_path: Path) -> None:
         """File that fills exactly 1 cluster (no chain needed)."""
-        _, fs = self._make_fat12_image()
+        _, fs = self._make_fat12_image(tmp_path)
         cluster_size = fs.allocation_unit_size  # bytes_per_sector * sectors_per_cluster
         payload = b"\xaa" * cluster_size
         fs.write_file("/EXACT1.BIN", payload)
         readback = fs.read_file("/EXACT1.BIN")
         assert readback == payload
 
-    def test_file_one_byte_over_cluster(self) -> None:
+    def test_file_one_byte_over_cluster(self, tmp_path: Path) -> None:
         """File that is 1 byte over a cluster boundary (needs 2 clusters)."""
-        _, fs = self._make_fat12_image()
+        _, fs = self._make_fat12_image(tmp_path)
         cluster_size = fs.allocation_unit_size
         payload = b"\xbb" * (cluster_size + 1)
         fs.write_file("/OVER1.BIN", payload)
         readback = fs.read_file("/OVER1.BIN")
         assert readback == payload
 
-    def test_zero_byte_file(self) -> None:
+    def test_zero_byte_file(self, tmp_path: Path) -> None:
         """Zero-byte file has no cluster chain."""
-        _, fs = self._make_fat12_image()
+        _, fs = self._make_fat12_image(tmp_path)
         fs.write_file("/EMPTY.TXT", b"")
         readback = fs.read_file("/EMPTY.TXT")
         assert readback == b""
 
-    def test_many_files_exhaust_clusters(self) -> None:
+    def test_many_files_exhaust_clusters(self, tmp_path: Path) -> None:
         """Fill the disk until no free clusters remain, verify error."""
-        _, fs = self._make_fat12_image()
+        _, fs = self._make_fat12_image(tmp_path)
         cluster_size = fs.allocation_unit_size
         free_before, _ = fs.get_free_space()
 
@@ -612,9 +622,9 @@ class TestFATClusterChainEdgeCases:
         with pytest.raises(OSError):
             fs.write_file("/TOOMUCH.BIN", b"\xdd" * cluster_size)
 
-    def test_delete_frees_clusters_for_reuse(self) -> None:
+    def test_delete_frees_clusters_for_reuse(self, tmp_path: Path) -> None:
         """Deleting a file makes its clusters available for new writes."""
-        _, fs = self._make_fat12_image()
+        _, fs = self._make_fat12_image(tmp_path)
         cluster_size = fs.allocation_unit_size
         free_before, _ = fs.get_free_space()
 
