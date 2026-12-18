@@ -29,6 +29,8 @@ class FormatProfile:
         notes: Optional additional notes about the format.
         media_sizes: Applicable drive sizes in inches, or "logical" for
                      block images independent of a physical drive.
+        ibm_soft_sectored: The physical medium uses IBM-compatible sector marks
+                           and addressing. Image geometry alone cannot imply this.
     """
 
     name: str
@@ -38,6 +40,7 @@ class FormatProfile:
     is_bootable: bool = False
     notes: Optional[str] = None
     media_sizes: tuple[str, ...] = ()
+    ibm_soft_sectored: bool = False
 
     def get_filesystem_type(self) -> Optional[str]:
         """

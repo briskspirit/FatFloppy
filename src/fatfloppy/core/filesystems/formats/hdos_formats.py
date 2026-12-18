@@ -95,6 +95,7 @@ HDOS_FORMATS["hdos_5.25_200k_dssd"] = FormatProfile(
         '5.25" DSSD 200KB HDOS 3.0 (H37 format: 40 tracks, 2 heads, 10 sectors/track)'
     ),
     physical_format=pf_h37,
+    ibm_soft_sectored=True,
     filesystem_config=HDOSLabelRecord(
         title="HDOS 3.0 DISK",
         volume_number=HDOS_DEFAULT_VOLUME_NUMBER,
@@ -102,7 +103,7 @@ HDOS_FORMATS["hdos_5.25_200k_dssd"] = FormatProfile(
         dir_start_block=HDOS_DEFAULT_DIR_START_BLOCK,
         grt_start_block=HDOS_DEFAULT_GRT_START_BLOCK,
     ),
-    notes="H37 double-sided hard-sectored controller.",
+    notes="H37 double-sided soft-sectored controller.",
 )
 
 pf_h37_96tpi = create_525_dssd_base(
@@ -128,6 +129,7 @@ HDOS_FORMATS["hdos_5.25_400k_dssd"] = FormatProfile(
         "(H37 96tpi format: 80 tracks, 2 heads, 10 sectors/track)"
     ),
     physical_format=pf_h37_96tpi,
+    ibm_soft_sectored=True,
     filesystem_config=HDOSLabelRecord(
         title="HDOS 3.0 DISK",
         volume_number=HDOS_DEFAULT_VOLUME_NUMBER,
@@ -150,6 +152,7 @@ HDOS_FORMATS["hdos_8_1m_dsdd"] = FormatProfile(
         '8" DSDD 1MB HDOS 3.0 (H47 format: 77 tracks, 2 heads, 26 sectors/track)'
     ),
     physical_format=pf_h47,
+    ibm_soft_sectored=True,
     filesystem_config=HDOSLabelRecord(
         title="HDOS 3.0 DISK",
         volume_number=HDOS_DEFAULT_VOLUME_NUMBER,

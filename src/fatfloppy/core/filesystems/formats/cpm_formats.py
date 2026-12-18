@@ -296,6 +296,7 @@ for variant_name, physical_format in _create_8inch_sssd_variants():
         name=format_name,
         media_sizes=("8",),
         description=f'8" SSSD 250KB CP/M with {variant_name}',
+        ibm_soft_sectored=True,
         physical_format=physical_format,
         filesystem_config=DPB_8INCH_SSSD,
     )
@@ -306,6 +307,7 @@ CPM_FORMATS["cpm_8_ssdd_imsai_mixed"] = FormatProfile(
     name="cpm_8_ssdd_imsai_mixed",
     media_sizes=("8",),
     description='8" SSDD IMSAI Mixed Density (T0 FM, T1-76 MFM, ~500KB)',
+    ibm_soft_sectored=True,
     physical_format=_create_8inch_ssdd_imsai_mixed(),
     filesystem_config=DPB_8INCH_SSDD_IMSAI,
 )

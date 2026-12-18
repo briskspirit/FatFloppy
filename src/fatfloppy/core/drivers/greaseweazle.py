@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any, ClassVar, Optional
 
 from ..drivers.base_driver import DiskIODriver
+from ..format_profile import FormatProfile
 from ..physical_format import PhysicalFormat, TrackFormat
 from ..sectors import SectorMetadata
 from ..utils.logging_config import get_logger
@@ -67,6 +68,23 @@ logger = get_logger("GreaseweazleDriver")
 
 def _double_step_geometry(pf: PhysicalFormat) -> bool:
     return pf.cylinders <= MAX_DOUBLE_STEP_CYLINDERS and pf.rpm == DEFAULT_RPM
+
+
+def supports_physical_profile(
+    profile: FormatProfile, *, double_step: bool = False
+) -> bool:
+    """Only offer layouts that explicitly use the driver's IBM sector codec."""
+    pf = profile.physical_format
+    return (
+        profile.ibm_soft_sectored
+        and pf is not None
+        and not pf.read_only_image
+        and all(tf.encoding in (ENCODING_FM, ENCODING_MFM) for tf in pf.track_formats)
+        and (
+            not double_step
+            or (DRIVE_SIZE_5_25 in profile.media_sizes and _double_step_geometry(pf))
+        )
+    )
 
 
 @dataclass(frozen=True)
@@ -666,6 +684,14 @@ class GreaseweazleDriver(DiskIODriver):
             profile = all_formats.get(format_name)
             if not profile or not profile.physical_format:
                 return False, f"Unknown or invalid format name: {format_name}"
+            if (
+                self.drive_size not in profile.media_sizes
+                or not supports_physical_profile(profile, double_step=self.double_step)
+            ):
+                return (
+                    False,
+                    f"Unsupported format for this physical drive: {format_name}",
+                )
             pf = profile.physical_format
         elif "cylinders" in format_info:
             try:

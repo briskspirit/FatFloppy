@@ -5,7 +5,7 @@ from ...filesystems.fat12_fs import FATFilesystem, FATVolumeInfo
 from ...format_detection import FormatDetector
 from ...format_profile import FormatProfile
 from ...physical_format import PhysicalFormat, TrackFormat
-from ..greaseweazle import ScannedLayout, _recovered
+from ..greaseweazle import ScannedLayout, _recovered, supports_physical_profile
 
 DEFAULT_CYLS_3_5 = 80
 DEFAULT_HEADS_3_5 = 2
@@ -91,7 +91,12 @@ class GreaseweazleFormatDetector(FormatDetector):
         matches = []
         for profile in self.known_formats.values():
             pf = profile.physical_format
-            if not pf or self.drive_size not in profile.media_sizes:
+            if (
+                self.drive_size not in profile.media_sizes
+                or not supports_physical_profile(
+                    profile, double_step=self.driver.double_step
+                )
+            ):
                 continue
             if pf.heads != heads or not layout.matches(pf, 0, 0):
                 continue
