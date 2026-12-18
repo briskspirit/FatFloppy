@@ -199,3 +199,42 @@ def test_spindle_drift_preserves_old_flux_but_exposes_stale_write_timing(
 
     with_drive_selected(write_and_check, unit, board.drive)
     unit.ser.close()
+
+
+@pytest.mark.parametrize("size", NSI_SIZES[:2])
+def test_check_sync_against_actual_holes_not_equal_slots(monkeypatch, size):
+    pf = northstar_geometry(size)
+    bps = pf.bytes_per_sector
+    board = NorthStarBoard(monkeypatch, pf, None)
+    unit = board.connect(None)
+    holes = list(board.holes)
+    holes[5] += board.sample_freq // 2000
+    board.holes = tuple(holes)
+
+    def check():
+        payload = _payload(bps, 4)
+        track = _definition(bps).mk_track(0, 0)
+        track.set_img_track(payload)
+        master = track.master_track()
+        period = board.ticks // 10
+        with pytest.raises(AssertionError, match="Misplaced sector sync"):
+            unit.write_track(
+                _intervals(master, board.ticks), True, hard_sector_ticks=period
+            )
+
+        # Delay record five by 500 us, borrowing cells from its trailing gap.
+        # Every other record must remain in place.
+        width = len(master.bits) // 10
+        shift = 126 if bps == 256 else 250
+        start, end = 5 * width, 6 * width
+        master.bits[start:end] = master.bits[start - shift : end - shift]
+        unit.write_track(
+            _intervals(master, board.ticks), True, hard_sector_ticks=period
+        )
+        assert board.recorded_track(0, 0) == payload
+        board.set_rpm(297)
+        assert board.recorded_track(0, 0) == payload
+        assert track.verify_track(unit.read_track(revs=22))
+
+    with_drive_selected(check, unit, board.drive)
+    unit.ser.close()

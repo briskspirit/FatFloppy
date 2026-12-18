@@ -53,11 +53,11 @@ def _recording(track, bps):
     return cells
 
 
-def _check_recording(transitions, ticks, bps):
+def _check_recording(transitions, ticks, bps, holes):
     """Independently inspect physical phase, clocks and checksums after a write.
 
-    The simulator knows its exact sample clock. A rounded USB timestamp may
-    differ by one tick, but cumulative error or a shifted splice is a bug.
+    The simulator knows its exact sample clock. Allow two ticks for the
+    original USB timestamp and rounding when sampling at a different speed.
     """
     double = bps == 512
     # Whole bytes per sector in GW's FM writer yield 49,920 cells. Other
@@ -67,7 +67,7 @@ def _check_recording(transitions, ticks, bps):
         cells.setall(0)
         for t in transitions:
             n = round(t * length / ticks)
-            if n == 0 or abs(n * ticks - t * length) > length:
+            if n == 0 or abs(n * ticks - t * length) > 2 * length:
                 break
             cells[n - 1] = 1
         else:
@@ -82,15 +82,20 @@ def _check_recording(transitions, ticks, bps):
         assert cells[::2].all(), "Broken FM clock"
     sync = bitarray()
     sync.frombytes(b"\xfb\xfb" if double else b"\xfb")
-    width = len(data) // 10
+    # The eleventh hole is an index marker inside sector nine. Read each
+    # record relative to its actual leading edge, including off-center holes.
+    assert len(holes) == 11 and holes[0] == 0
+    edges = [round(t * len(data) / ticks) for t in holes[:10]] + [len(data)]
     result = bytearray()
-    for n in range(10):
-        slot = data[n * width : (n + 1) * width]
+    for n, hole in enumerate(holes[:10]):
+        slot = data[edges[n] : edges[n + 1]]
         pos = slot.find(sync)
         # At nominal speed the controller syncs ~1,120 us after the hole.
         # GW's whole-track preamble places sync at ~1,088 us.
-        assert 1050 <= pos * 20_000 / width <= 1150, "Misplaced sector sync"
+        delay_us = 200_000 * ((edges[n] + pos) / len(data) - hole / ticks)
+        assert 1050 <= delay_us <= 1150, "Misplaced sector sync"
         start = pos + len(sync)
+        assert start + 8 * (bps + 1) <= len(slot), "Record crosses next sector hole"
         field = slot[start : start + 8 * (bps + 1)].tobytes()
         assert _checksum(field[:-1]) == field[-1], "Bad North Star check character"
         result.extend(field[:-1])
@@ -240,11 +245,14 @@ class NorthStarBoard(SimulatedBoard):
         # In passive mode preserve even badly timed writes so the software
         # under test must diagnose them using a fresh capture.
         if not self.passive_writes:
-            _check_recording(turn, self.ticks, self.pf.bytes_per_sector)
+            _check_recording(turn, self.ticks, self.pf.bytes_per_sector, self.holes)
         return array("I", turn)
 
     def recorded_track(self, cylinder, head):
         """Read persisted flux at physical CH using the independent checker."""
         return _check_recording(
-            self.tracks[cylinder, head], self.ticks, self.pf.bytes_per_sector
+            self.tracks[cylinder, head],
+            self.ticks,
+            self.pf.bytes_per_sector,
+            self.holes,
         )
