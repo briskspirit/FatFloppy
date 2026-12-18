@@ -1485,7 +1485,7 @@ class GreaseweazleDriver(DiskIODriver):
         master_track = self._master_track(
             cylinder,
             head,
-            self.dirty_sectors[track_id],
+            self.dirty_sectors.get(track_id, {}),
             self._pending_marks.get(track_id, {}),
         )
         self.drive_ticks_per_rev = self.drive_ticks_per_rev or (
