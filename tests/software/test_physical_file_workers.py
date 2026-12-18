@@ -309,13 +309,15 @@ def test_file_actions_persist_through_flux_and_never_seek_on_gui(
     board.before_write = lambda *_: writes.append(threading.get_ident())
     monkeypatch.setattr(QMessageBox, "information", lambda *args: warnings.append(args))
     monkeypatch.setattr(QInputDialog, "getText", lambda *_: ("GAMES", True))
-    monkeypatch.setattr(
-        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
-    )
+    confirm = Mock(return_value=QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr(QMessageBox, "question", confirm)
 
     def select(name):
         (item,) = w.file_list.findItems(name, Qt.MatchFlag.MatchExactly)
-        w.file_list.setCurrentItem(item)
+        # Qt can retain keyboard modifiers from an earlier shortcut test.
+        flags = QtCore.QItemSelectionModel.SelectionFlag
+        w.file_list.setCurrentItem(item, 0, flags.ClearAndSelect | flags.Rows)
+        assert w.file_list.selectedItems() == [item]
         return item
 
     w.refresh_filesystem_ui()
@@ -341,6 +343,8 @@ def test_file_actions_persist_through_flux_and_never_seek_on_gui(
     assert output.read_bytes() == b"one\r\ntwo\r\nthree"
     select("OLD.BIN")
     w.delete_selected_items()
+    confirm.assert_called_once()
+    assert "'OLD.BIN'" in confirm.call_args.args[2]
     assert not w.file_list.findItems("OLD.BIN", Qt.MatchFlag.MatchExactly)
     assert not warnings
 
