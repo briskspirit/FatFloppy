@@ -363,10 +363,9 @@ class EditorManager(QObject):
 
     def _is_cpm(self) -> bool:
         filesystem = getattr(self.parent.controller, "filesystem", None)
-        return bool(
-            filesystem
-            and filesystem.get_display_info().get("Filesystem Type") == "CP/M"
-        )
+        # Display metadata may revalidate sectors. Preview rendering is on
+        # the GUI thread and only needs the mounted plugin's identifier.
+        return getattr(filesystem, "filesystem_type", None) == "CPM"
 
     def view_file_content(self) -> None:
         """Views the selected file in appropriate viewer (text or hex)."""
