@@ -57,6 +57,7 @@ from .hex_viewer import HexViewer
 from .managers import DiskManager, EditorManager, FileManager, SettingsManager
 from .managers.file_manager import _node_source_path
 from .models import FileSystemNode
+from .northstar_write import image_recording, write_northstar_floppy
 from .physical_io import run_physical_io
 from .search_dialog import SearchDialog
 from .sector_browser import SectorBrowser
@@ -983,6 +984,14 @@ class FileBrowserApp(QMainWindow):
                 "Greaseweazle not available, 'Open Physical Floppy' disabled."
             )
         file_menu.addAction(open_floppy_action)
+        self.write_northstar_action = file_menu.addAction("Write North Star Floppy…")
+        self.write_northstar_action.setStatusTip(
+            "Write the current North Star image to a 10-hole floppy and verify it"
+        )
+        self.write_northstar_action.setEnabled(False)
+        self.write_northstar_action.triggered.connect(
+            lambda: write_northstar_floppy(self)
+        )
         self.close_disk_action = QAction("Close Disk", self)
         self.close_disk_action.setShortcut(QKeySequence.StandardKey.Close)
         self.close_disk_action.setStatusTip(
@@ -1165,6 +1174,9 @@ class FileBrowserApp(QMainWindow):
         self.search.action.setEnabled(self.sectors.go_action.isEnabled())
         self.save_as_action.setEnabled(
             bool(driver) and c.pending_physical_writes is not True
+        )
+        self.write_northstar_action.setEnabled(
+            self.greaseweazle_available and image_recording(c) is not None
         )
         self.close_disk_action.setEnabled(bool(driver))
         self.choose_profile_action.setEnabled(
