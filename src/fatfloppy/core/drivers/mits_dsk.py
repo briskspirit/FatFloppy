@@ -20,6 +20,7 @@ MITS_RPM = 360
 MITS_MINI_TRACKS = 35
 MITS_MINI_SECTORS_PER_TRACK = 16
 MITS_MINI_SYSTEM_TRACK_COUNT = 2
+MITS_MINI_EXTENDED_SYSTEM_TRACKS = 4
 
 MITS_SYSTEM_TRACK_COUNT = 6
 MITS_SYSTEM_TRACK_DATA_START = 3
@@ -822,6 +823,34 @@ class MITSDSKDriver(DiskIODriver):
             )
         return None
 
+    def _has_extended_mini_boot_area(self) -> bool:
+        """Some mini images use system framing on tracks 2 and 3 too.
+
+        System data starts at byte 3 instead of 7. Require independent
+        checksum evidence on both tracks, with no competing valid data
+        frames, before changing the framing of a previously written image.
+        """
+        for track in range(
+            MITS_MINI_SYSTEM_TRACK_COUNT, MITS_MINI_EXTENDED_SYSTEM_TRACKS
+        ):
+            valid = 0
+            for sector in range(self._sectors_per_track):
+                start = (
+                    track * self._sectors_per_track + sector
+                ) * MITS_PHYSICAL_SECTOR_SIZE
+                frame = self.image_data[start : start + MITS_PHYSICAL_SECTOR_SIZE]
+                if self._validate_sector_checksum(
+                    frame, track, system_tracks=MITS_MINI_SYSTEM_TRACK_COUNT
+                ):
+                    return False
+                if self._validate_sector_checksum(
+                    frame, track, system_tracks=MITS_MINI_EXTENDED_SYSTEM_TRACKS
+                ):
+                    valid += 1
+            if valid < MITS_MINI_VALIDATION_MIN_COUNT:
+                return False
+        return True
+
     def _validate_format(self) -> None:
         """
         Validates that the image data is in MITS DSK format and sets geometry.
@@ -840,6 +869,8 @@ class MITSDSKDriver(DiskIODriver):
             raise ValueError(f"File too small for MITS DSK: {actual_size} < {min_size}")
 
         self._tracks, self._sectors_per_track, self._system_tracks = geom
+        if self._tracks == MITS_MINI_TRACKS and self._has_extended_mini_boot_area():
+            self._system_tracks = MITS_MINI_EXTENDED_SYSTEM_TRACKS
         expected_size = (
             self._tracks * self._sectors_per_track * MITS_PHYSICAL_SECTOR_SIZE
         )

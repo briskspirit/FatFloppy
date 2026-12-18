@@ -65,3 +65,41 @@ def test_mits_mini_cpm_detects_and_reads():
     for name in listing:
         assert controller.read_file("/" + name) is not None, f"could not read {name}"
     controller.close_disk()
+
+
+@pytest.mark.parametrize("extended", [False, True])
+def test_mini_frame_detection_preserves_system_bytes_and_data_offsets(
+    tmp_path, extended
+):
+    from fatfloppy.core.disk import Disk
+    from fatfloppy.core.drivers.mits_dsk import MITSDSKDriver
+    from fatfloppy.core.filesystems.formats.cpm_formats import CPM_FORMATS
+
+    geometry = CPM_FORMATS["cpm_5.25_mits_mini_70k"].physical_format
+    path = tmp_path / "mini.dsk"
+    if extended:
+        path.write_bytes((RES / "cpm22at11_mini_5inch.dsk").read_bytes())
+    else:
+        driver = MITSDSKDriver(str(path))
+        driver.initialize_new_image(geometry)
+        driver.flush()
+    raw = path.read_bytes()
+    disk = Disk(MITSDSKDriver(str(path)))
+    disk.set_geometry(geometry)
+    for track in (1, 2, 3, 4):
+        offset = 3 if track < (4 if extended else 2) else 7
+        for index in range(16):
+            lba = track * 16 + index
+            start = lba * 137 + offset
+            result = disk.inspect_sector(lba)
+            assert not result.info.flags
+            assert result.data == raw[start : start + 128]
+    replacement = bytes(range(128))
+    disk.write_sector(3, 0, 5, replacement)
+    disk.flush()
+    start = (3 * 16 + 5) * 137 + (3 if extended else 7)
+    assert path.read_bytes()[start : start + 128] == replacement
+    reopened = Disk(MITSDSKDriver(str(path)))
+    reopened.set_geometry(geometry)
+    assert reopened.inspect_sector(3 * 16 + 5).data == replacement
+    assert not reopened.sector_info(3 * 16 + 5).flags
