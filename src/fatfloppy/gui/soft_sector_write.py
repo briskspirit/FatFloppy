@@ -26,7 +26,13 @@ class SoftSectorWriteDialog(FloppyWriteDialog):
         self.format_combo.setToolTip(recording)
         self.recording_hint.setText(f"{layout}. {self.media_hint(recording)}")
         self.double_step.hide()
-        if geometry.cylinders > 80:
+        if self.drive_size(recording) == "5.25":
+            # A matching spindle speed cannot confirm physical track spacing.
+            pitch = 48 if geometry.cylinders == 40 else 96
+            self.allow_writes.setText(
+                f"Overwrite the floppy in my {geometry.cylinders}-track, {pitch} TPI drive"
+            )
+        elif geometry.cylinders > 80:
             self.allow_writes.setText(
                 f"Allow overwrite on a drive that can reach cylinder {geometry.cylinders - 1}"
             )

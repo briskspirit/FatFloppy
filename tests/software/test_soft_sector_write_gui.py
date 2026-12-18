@@ -44,6 +44,7 @@ def test_review_then_write_in_worker(mounted, monkeypatch):
         assert dialog.size_combo.currentData() == "5.25"
         assert dialog.format_combo.currentData() == "ibm_5.25_360k"
         assert "48 TPI" in dialog.recording_hint.text()
+        assert "40-track, 48 TPI" in dialog.allow_writes.text()
         dialog.allow_writes.click()
         dialog.drive_combo.setCurrentIndex(dialog.drive_combo.findData("2"))
         assert not dialog.ok_button.isEnabled()
@@ -161,6 +162,8 @@ def test_write_picker_describes_fixed_recording(sector_window, name, size, expec
     assert not dialog.ok_button.isEnabled()
     if "1.72m" in name:
         assert "cylinder 81" in dialog.allow_writes.text()
+    if size == "5.25":
+        assert "80-track, 96 TPI" in dialog.allow_writes.text()
     dialog.reject()
     dialog.deleteLater()
 
