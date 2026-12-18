@@ -37,7 +37,9 @@ if ($LASTEXITCODE -ne 0 -or -not $Version) {
 
 function Assert-FatFloppyVersion([string]$Path) {
     $Info = (Get-Item -LiteralPath $Path).VersionInfo
-    if ($Info.FileVersion -ne $Version -or $Info.ProductVersion -ne $Version) {
+    # Inno Setup pads its fixed-width version strings with trailing spaces.
+    if (([string]$Info.FileVersion).TrimEnd() -ne $Version -or
+        ([string]$Info.ProductVersion).TrimEnd() -ne $Version) {
         throw "Expected $Version in $Path, found file $($Info.FileVersion) and product $($Info.ProductVersion)"
     }
 }
