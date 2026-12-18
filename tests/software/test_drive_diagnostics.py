@@ -260,6 +260,36 @@ def test_ten_hole_recordings_need_correct_side_mapping(monkeypatch, recording):
     _closed(board)
 
 
+@pytest.mark.parametrize("change", ["northstar_wrong_track", "h17_volume"])
+def test_hard_sector_return_seek_compares_successful_decodes(monkeypatch, change):
+    if change == "northstar_wrong_track":
+        selection = {"northstar_format": "northstar.mfm.ds"}
+        pf = northstar_geometry(NORTHSTAR_FORMATS["northstar.mfm.ds"])
+        data = bytes(5120) + b"X" * (pf.total_bytes - 5120)
+        board = NorthStarBoard(monkeypatch, pf, data)
+    else:
+        selection = {"h17_format": "h17.40.ss"}
+        pf = h17_geometry("h17.40.ss")
+        board = H17Board(monkeypatch, pf, bytes(pf.total_bytes))
+
+    def change_on_return(c, h):
+        if (c, h) != (0, 0) or board.reads[c, h] != 3:
+            return
+        if change == "northstar_wrong_track":
+            # North Star sectors carry no cylinder address.
+            board.tracks[c, h] = board.tracks[1, 0]
+        else:
+            # The payload is identical but a valid H17 header changed.
+            board.volumes = b"\x01" + board.volumes[1:]
+            del board.tracks[c, h]
+
+    board.before_read = change_on_return
+    report = run_drive_diagnostics(None, "A", "5.25", **selection)
+    assert report.details.count("track decoded") == 3
+    assert len(report.warnings) == 1 and "Track zero changed" in report.warnings[0]
+    _closed(board)
+
+
 @pytest.mark.parametrize("mode", ["auto", "wrong", "missing", "blank", "speed"])
 def test_hard_sector_mismatch_does_not_guess_heads_or_filesystem(monkeypatch, mode):
     board = H17Board(

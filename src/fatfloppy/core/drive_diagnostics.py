@@ -244,28 +244,30 @@ class _Probe:
                 # Only a local decode failure is safe to continue past.
                 flux = self.recording._sample() if self.recording else self._capture(2)
                 _check_cancelled()
-            if self.recording:
+            decoded = (
                 self._hard_track(track_map[c, h], flux, label)
-            else:
-                sectors = self._ibm_sectors(c, h, flux, nominal)
-                if index == 0:
-                    first_read = sectors
-                elif index == 2 and first_read and sectors and first_read != sectors:
-                    self.warnings.append(
-                        "Track zero changed on the return seek. Check for missed steps or unstable reads."
-                    )
-                if not sectors:
+                if self.recording
+                else self._ibm_sectors(c, h, flux, nominal)
+            )
+            if index == 0:
+                first_read = decoded
+            elif index == 2 and first_read and decoded and first_read != decoded:
+                self.warnings.append(
+                    "Track zero changed on the return seek. Check for missed steps or unstable reads."
+                )
+            if not self.recording:
+                if not decoded:
                     missing.append(label)
                     continue
-                ids = {(x, y) for x, y, _r in sectors}
+                ids = {(x, y) for x, y, _r in decoded}
                 actual = ", ".join(f"C{x}/H{y}" for x, y in sorted(ids))
                 if ids == {(c, h)}:
                     self.lines.append(
-                        f"{label} · {len(sectors)} IBM sectors with valid CRCs."
+                        f"{label} · {len(decoded)} IBM sectors with valid CRCs."
                     )
                 else:
                     self.lines.append(
-                        f"{label} · {len(sectors)} IBM sectors at {actual}."
+                        f"{label} · {len(decoded)} IBM sectors at {actual}."
                     )
                 if ids != {(c, h)}:
                     self.warnings.append(
@@ -290,7 +292,7 @@ class _Probe:
             data = self.recording._decode(logical, flux, False)
         except OSError as error:
             self.warnings.append(f"{label} · {error}")
-            return
+            return None
         text = f"{self.recording.name} track decoded"
         if self.driver.h17_format:
             text += f" · recorded track ID {data.tracks[0]}"
@@ -305,6 +307,7 @@ class _Probe:
                     "Check stepping and recording layout."
                 )
         self.lines.append(f"{label} · {text}.")
+        return data
 
     def _ibm_sectors(self, c, h, flux, nominal):
         if not flux.list:
