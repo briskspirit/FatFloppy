@@ -56,6 +56,7 @@ from .hex_viewer import HexViewer
 from .managers import DiskManager, EditorManager, FileManager, SettingsManager
 from .managers.file_manager import _node_source_path
 from .models import FileSystemNode
+from .search_dialog import SearchDialog
 from .sector_browser import SectorBrowser
 from .themes import get_dark_theme, get_light_theme
 
@@ -309,6 +310,7 @@ class FileBrowserApp(QMainWindow):
             self.update_file_list()
 
         self._update_media_actions()
+        self.search.invalidate()
         self.disk_manager.update_space_info()
         self.disk_manager.update_detected_format_info()
         self.disk_manager.update_geometry_info()
@@ -345,6 +347,7 @@ class FileBrowserApp(QMainWindow):
         self.sectors.locations.reset()
         self.sectors.clear()
         self._update_media_actions()
+        self.search.invalidate()
         self.root_node = None
         self.current_node = None
         self.current_path = "/"
@@ -1038,7 +1041,7 @@ class FileBrowserApp(QMainWindow):
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.toolbar.addWidget(spacer)
 
-        view_action = QAction("View File", self)
+        view_action = self.view_action = QAction("View File", self)
         view_action.setToolTip("View selected file content")
         view_action.triggered.connect(self.view_file_content)
         self.toolbar.addAction(view_action)
@@ -1100,6 +1103,7 @@ class FileBrowserApp(QMainWindow):
             action.setEnabled(bool(fs))
         self.file_list.setAcceptDrops(not reason)
         self.sectors.update_actions()
+        self.search.action.setEnabled(self.sectors.go_action.isEnabled())
         self.save_as_action.setEnabled(bool(driver))
         self.choose_profile_action.setEnabled(bool(self.disk_manager.profile_choices()))
         if not driver:
@@ -1159,6 +1163,7 @@ class FileBrowserApp(QMainWindow):
         self._create_menus()
         self._create_toolbars()
         self._create_docks()
+        self.search = SearchDialog(self)
 
         if not restore_dock_layout:
             self._setup_dock_layout()

@@ -1,0 +1,127 @@
+"""End-to-end Find navigation and invalidation with the real Qt worker."""
+
+from pathlib import Path
+
+from PyQt6.QtCore import Qt
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QMessageBox
+
+from fatfloppy.gui.search_dialog import CONTENTS, DISK, NAMES
+
+from .sector_fixtures import make_sector_window  # noqa: F401
+
+
+def find(w, scope, query, encoding="ASCII"):
+    w.search.action.trigger()
+    dialog = w.search
+    assert dialog.isVisible()
+    dialog.scope.setCurrentText(scope)
+    dialog.encoding.setCurrentText(encoding)
+    dialog.query.setText(query)
+    QTest.keyClick(dialog.query, Qt.Key.Key_Return)
+    return dialog
+
+
+def test_find_name_moves_to_nested_row_and_cycles(sector_window):
+    w = sector_window
+    assert w.controller.create_directory("/DIR")
+    assert w.controller.write_file("/DIR/OTHER.TXT", b"second")
+    w.refresh_filesystem_ui()
+    dialog = find(w, NAMES, "*.txt")
+    assert dialog.results.topLevelItemCount() == 2
+    dialog.reveal.click()
+    assert not dialog.isVisible() and w._selected_map_path() == "/FIRST.TXT"
+    dialog.forward.trigger()
+    assert w.current_path == "/DIR" and w._selected_map_path() == "/DIR/OTHER.TXT"
+    dialog.backward.trigger()
+    assert w.current_path == "/" and w._selected_map_path() == "/FIRST.TXT"
+
+
+def test_find_split_file_highlights_each_part_and_clears_after_change(sector_window):
+    w = sector_window
+    source = Path(w.controller.driver.file_path)
+    before = source.read_bytes()
+    dialog = find(w, CONTENTS, "SAMPLE")
+    assert "1 match" in dialog.status.text()
+    hit = dialog.results.topLevelItem(0)
+    assert hit.childCount() == 1 and hit.text(1) == "0x1FF"
+    lba = before.index(b"sample") // 512
+    dialog.navigate()
+    assert w._selected_map_path() == "/SECOND.BIN"
+    assert w.disk_map.selected_lba == lba
+    inspector = w.sectors.inspector
+    assert [sel.cursor.selectedText() for sel in inspector.dump.extraSelections()] == [
+        "73",
+        "s",
+    ]
+    dialog.open_find()
+    dialog.results.setCurrentItem(hit.child(0))
+    dialog.navigate()
+    assert w.disk_map.selected_lba == lba + 1
+    assert [sel.cursor.selectedText() for sel in inspector.dump.extraSelections()] == [
+        "61 6D 70 6C 65",
+        "ample",
+    ]
+    assert source.read_bytes() == before
+    w.refresh_filesystem_ui()
+    assert dialog.results.topLevelItemCount() == 0
+    assert not dialog.forward.isEnabled() and not dialog.reveal.isEnabled()
+
+
+def test_disk_search_without_filesystem_and_invalid_hex(sector_window, monkeypatch):
+    w = sector_window
+    monkeypatch.setattr(w.controller, "filesystem", None)
+    w.refresh_filesystem_ui()
+    assert w.search.scope.currentText() == DISK
+    dialog = find(w, DISK, "7X", "Hex")
+    assert "hex" in dialog.status.text() and not dialog.reveal.isEnabled()
+    dialog = find(w, DISK, "73 ?? 6D 70 6C 65", "Hex")
+    assert dialog.results.topLevelItemCount() == 1
+    dialog.navigate()
+    assert w.sectors.inspector.sector.data.endswith(b"s")
+    assert w.sectors.inspector.dump.extraSelections()
+    w.reset_ui()
+    assert not dialog.action.isEnabled()
+    assert not dialog.results.topLevelItemCount()
+
+
+def test_cancel_editor_decision_never_jumps_to_matching_file(
+    sector_window, monkeypatch
+):
+    w = sector_window
+    locations = w.sectors.locations
+    assert locations.show_entry(locations.lookup().entries["/FIRST.TXT"])
+    w.editor_manager._load_text_editor(
+        "/FIRST.TXT", "FIRST.TXT", w.controller.read_file("/FIRST.TXT")
+    )
+    w.text_viewer.setPlainText("unsaved")
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Cancel
+    )
+    dialog = find(w, CONTENTS, "sample")
+    dialog.navigate()
+    assert dialog.isVisible() and w._selected_map_path() == "/FIRST.TXT"
+    assert w.disk_map.selected_lba is None and w.text_viewer.toPlainText() == "unsaved"
+
+
+def test_save_during_navigation_invalidates_old_result(sector_window, monkeypatch):
+    w = sector_window
+    locations = w.sectors.locations
+    assert locations.show_entry(locations.lookup().entries["/FIRST.TXT"])
+    w.editor_manager._load_text_editor(
+        "/FIRST.TXT", "FIRST.TXT", w.controller.read_file("/FIRST.TXT")
+    )
+    w.text_viewer.setPlainText("changed")
+    notices = []
+    for method in ("information", "warning", "critical"):
+        monkeypatch.setattr(QMessageBox, method, lambda *args: notices.append(args[1:]))
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Save
+    )
+    dialog = find(w, CONTENTS, "sample")
+    dialog.navigate()
+    assert not dialog.results.topLevelItemCount() and not dialog.reveal.isEnabled(), (
+        notices
+    )
+    assert w.disk_map.selected_lba is None
+    assert w.controller.read_file("/FIRST.TXT") == b"changed"
