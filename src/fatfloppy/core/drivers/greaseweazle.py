@@ -9,6 +9,8 @@ from ..drive_activity import drive_activity
 from ..drive_settings import DriveSettings, DriveSettingsError, temporary_drive_settings
 from ..drivers.base_driver import DiskIODriver
 from ..format_profile import FormatProfile
+from ..h17_drive import H17Drive
+from ..h17_recording import H17_FORMATS, h17_geometry
 from ..northstar import (
     NORTHSTAR_FORMATS,
     is_northstar,
@@ -312,6 +314,7 @@ class GreaseweazleDriver(DiskIODriver):
         double_step: bool = False,
         drive_settings: Optional[DriveSettings] = None,
         northstar_format: Optional[str] = None,
+        h17_format: Optional[str] = None,
     ):
         """
         Initializes the GreaseweazleDriver.
@@ -340,7 +343,21 @@ class GreaseweazleDriver(DiskIODriver):
         self.double_step = double_step
         self.drive_settings = drive_settings or DriveSettings()
         self.physical_format: Optional[PhysicalFormat] = None
+        self.h17_format = h17_format
         self.northstar_format = northstar_format
+        self._hard_sectored = northstar_format is not None or h17_format is not None
+        self._family = "Heathkit H17" if h17_format else "North Star"
+        if h17_format is not None:
+            if (
+                northstar_format is not None
+                or drive_size != DRIVE_SIZE_5_25
+                or h17_format not in H17_FORMATS
+            ):
+                raise ValueError('Select one supported H17 format and a 5.25" drive')
+            if double_step and H17_FORMATS[h17_format][0] != 40:
+                raise ValueError("H17 double stepping requires a 40-track disk")
+            self.h17_volumes = self.h17_order = self.h17_tracks = b""
+            self.image_data = b""
         self._northstar_writable = False
         if northstar_format is not None:
             if (
@@ -351,7 +368,7 @@ class GreaseweazleDriver(DiskIODriver):
                     'Select a supported North Star format and a 5.25" drive'
                 )
             self.image_data = b""
-        self._read_only = northstar_format is not None
+        self._read_only = self._hard_sectored
         self._formatting = False
         self._motor_active = False
         self.write_block_reason: Optional[str] = None
@@ -393,12 +410,9 @@ class GreaseweazleDriver(DiskIODriver):
     @property
     def allows_geometry_override(self) -> bool:
         """
-        Geometry can be set externally to match known formats.
-
-        Returns:
-            True as geometry override is allowed.
+        Hard-sectored media have an explicit, fixed recording.
         """
-        return self.northstar_format is None
+        return not self._hard_sectored
 
     @property
     def dirty(self) -> bool:
@@ -442,7 +456,7 @@ class GreaseweazleDriver(DiskIODriver):
     @property
     def supports_in_place_formatting(self) -> bool:
         """Never offer a full-track rewrite when double stepping."""
-        return not self.double_step and self.northstar_format is None
+        return not self.double_step and not self._hard_sectored
 
     supports_new_image_creation: ClassVar[bool] = False
 
@@ -451,8 +465,10 @@ class GreaseweazleDriver(DiskIODriver):
         """Allow full-track replacement only during explicit media formatting."""
         if self.read_only:
             raise PermissionError("Physical drive opened read-only")
-        if self.northstar_format:
-            raise PermissionError("Use Write North Star Floppy to replace a recording")
+        if self._hard_sectored:
+            raise PermissionError(
+                f"Use Write {self._family} Floppy to replace a recording"
+            )
         if self._formatting or self.dirty_tracks:
             raise OSError("Cannot start a format with pending physical changes")
         self._formatting = True
@@ -466,7 +482,7 @@ class GreaseweazleDriver(DiskIODriver):
         if self._motor_active:
             return operation()
         self.initialize()
-        if self.northstar_format:
+        if self._hard_sectored:
             # Browse, search and export a complete, immutable capture.
             return operation()
         return self._run_selected(operation)
@@ -730,14 +746,19 @@ class GreaseweazleDriver(DiskIODriver):
             return
 
         self._connect()
-        if self.northstar_format:
-            self.write_block_reason = "Unverified North Star filesystem"
+        if self._hard_sectored:
+            self.write_block_reason = f"Unverified {self._family} filesystem"
             self.image_data = b""
             try:
-                drive = NorthStarDrive(
-                    self.usb, self.northstar_format, self.double_step
-                )
-                self.image_data = self._run_selected(drive.capture)
+                drive = self._recording_drive()
+                capture = self._run_selected(drive.capture)
+                if self.h17_format:
+                    self.image_data = capture.data
+                    self.h17_volumes = capture.volumes
+                    self.h17_order = capture.order
+                    self.h17_tracks = capture.tracks
+                else:
+                    self.image_data = capture
                 self.measured_rpm = drive.rpm
                 self.drive_ticks_per_rev = drive.ticks
                 self.spindle_rpm = 60 * self.usb.sample_freq / drive.ticks
@@ -790,6 +811,11 @@ class GreaseweazleDriver(DiskIODriver):
             drive_activity(f"Drive {self.drive} · {self.measured_rpm} RPM")
         self.initialized = True
         self.logger.info(f"Driver initialized for drive {self.drive}")
+
+    def _recording_drive(self):
+        if self.h17_format:
+            return H17Drive(self.usb, self.h17_format, self.double_step)
+        return NorthStarDrive(self.usb, self.northstar_format, self.double_step)
 
     def _northstar_firmware_error(self) -> Optional[str]:
         if (self.usb.major, self.usb.minor) < (1, 6):
@@ -991,6 +1017,18 @@ class GreaseweazleDriver(DiskIODriver):
     def describe_sector(self, cylinder: int, head: int, sector: int) -> SectorMetadata:
         """Resolve the ID without starting the drive or assuming cache misses are holes."""
         sector_id = self._physical_sector_id(cylinder, head, sector)
+        if self.h17_format and self.physical_format:
+            if not self.image_data:
+                return SectorMetadata(
+                    sector_id, frozenset({"unreadable"}), "Reopen the H17 disk"
+                )
+            self.physical_format.validate_chs(cylinder, head, sector)
+            start = (cylinder * self.physical_format.heads + head) * 10
+            slot = self.h17_order[start : start + 10].index(sector)
+            return SectorMetadata(
+                sector_id,
+                detail=f"H17 volume {self.h17_volumes[start + sector]}, slot {slot} after index",
+            )
         if self.northstar_format and self.physical_format:
             if not self.image_data:
                 return SectorMetadata(
@@ -1028,12 +1066,12 @@ class GreaseweazleDriver(DiskIODriver):
         """
         self.logger.debug(f"Reading sector C:{cylinder} H:{head} LS:{sector}")
         self.initialize()
-        if self.northstar_format:
+        if self._hard_sectored:
             pf = self.physical_format
             pf.validate_chs(cylinder, head, sector)
             if len(self.image_data) != pf.total_bytes:
-                raise OSError("Reopen the North Star disk to refresh its contents")
-            start = (cylinder * 10 + sector) * pf.bytes_per_sector
+                raise OSError(f"Reopen the {self._family} disk to refresh its contents")
+            start = ((cylinder * pf.heads + head) * 10 + sector) * pf.bytes_per_sector
             return self.image_data[start : start + pf.bytes_per_sector]
         physical_id = self._physical_sector_id(cylinder, head, sector)
         track_id = (cylinder, head)
@@ -1077,6 +1115,11 @@ class GreaseweazleDriver(DiskIODriver):
         self.logger.debug("Setting physical format for Greaseweazle driver")
         if not isinstance(physical_format, PhysicalFormat):
             raise TypeError("physical_format must be a PhysicalFormat object")
+        if self.h17_format:
+            if physical_format != h17_geometry(self.h17_format):
+                raise ValueError("Cannot override the H17 recording format")
+            self.physical_format = copy.deepcopy(physical_format)
+            return
         if self.northstar_format:
             if physical_format != northstar_geometry(
                 NORTHSTAR_FORMATS[self.northstar_format]
@@ -1179,8 +1222,8 @@ class GreaseweazleDriver(DiskIODriver):
         """
         if self.read_only:
             raise PermissionError("Physical drive opened read-only")
-        if self.northstar_format:
-            raise PermissionError("Raw North Star sector writes are disabled")
+        if self._hard_sectored:
+            raise PermissionError(f"Raw {self._family} sector writes are disabled")
         if self.write_block_reason and not self._formatting:
             raise PermissionError(self.write_block_reason)
         if self.physical_format is None:
