@@ -424,7 +424,8 @@ class FileBrowserApp(QMainWindow):
             self.file_list.clear()
             if self.current_node:
                 for child in self.current_node.children:
-                    if child.name not in [".", ".."]:
+                    # Flat catalogs can use either dot name for an ordinary file.
+                    if not child.is_dir or child.name not in (".", ".."):
                         item = QTreeWidgetItem(
                             self.file_list,
                             [

@@ -4,7 +4,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QMessageBox
+from PyQt6.QtWidgets import QFileDialog, QMessageBox
 
 from fatfloppy.gui.search_dialog import CONTENTS, DISK, NAMES
 
@@ -35,6 +35,34 @@ def test_find_name_moves_to_nested_row_and_cycles(sector_window):
     assert w.current_path == "/DIR" and w._selected_map_path() == "/DIR/OTHER.TXT"
     dialog.backward.trigger()
     assert w.current_path == "/" and w._selected_map_path() == "/FIRST.TXT"
+
+
+def test_literal_dot_files_are_visible_searchable_and_extractable(
+    sector_window, tmp_path, monkeypatch
+):
+    from .test_nsdos_fs import image, slot
+
+    w = sector_window
+    raw = image(bps=256)
+    raw[48:64] = slot(b".", 4, 1, 5)
+    raw[64:80] = slot(b"..", 5, 1, 5)
+    raw[1024:1536] = b"A" * 256 + b"B" * 256
+    path = tmp_path / "dots.nsi"
+    path.write_bytes(raw)
+    w.disk_manager.open_disk_image_by_path(str(path))
+    dialog = find(w, NAMES, ".")
+    assert dialog.results.topLevelItemCount() == 2
+    dialog.navigate()
+    assert w._selected_map_path() == "/."
+    dialog.forward.trigger()
+    assert w._selected_map_path() == "/.."
+
+    # The host needs two distinct safe names even when both reduce to _unnamed_.
+    w.file_list.topLevelItem(0).setSelected(True)
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *_: str(tmp_path))
+    w.extract_selected_items()
+    assert (tmp_path / "_unnamed_").read_bytes() == b"A" * 256
+    assert (tmp_path / "_unnamed_ (2)").read_bytes() == b"B" * 256
 
 
 def test_find_split_file_highlights_each_part_and_clears_after_change(sector_window):
