@@ -38,6 +38,13 @@ class SimulatedBoard:
         self.before_read = self.before_write = None
         self.write_protected = False
         self.no_index = False
+        # Select, step, seek settle, motor, watchdog, pre/post-write and
+        # index mask. Truncate this tuple to emulate an older firmware.
+        self.delays = (10, 3000, 15, 750, 5000, 1100, 1200, 180)
+        self.delay_writes = []
+        self.pin2 = True
+        self.pin2_supported = True
+        self.pin2_writes = []
         self.reads = Counter()
         self.writes = Counter()
         self.tracks = {}
@@ -104,6 +111,18 @@ class SimulatedBoard:
         if command == usb.Cmd.GetInfo:
             assert data[2] == usb.GetInfo.Firmware
             reply = struct.pack("<4BI24x", 1, 6, 1, 22, self.sample_freq)
+        elif command in (usb.Cmd.GetParams, usb.Cmd.SetParams):
+            assert data[2] == usb.Params.Delays
+            layout = struct.Struct(f"<{len(self.delays)}H")
+            length = data[3] if command == usb.Cmd.GetParams else size - 3
+            if length != layout.size:
+                # Delays probes successively shorter blocks on BadCommand.
+                ack = usb.Ack.BadCommand
+            elif command == usb.Cmd.GetParams:
+                reply = layout.pack(*self.delays)
+            else:
+                self.delays = layout.unpack(data[3:])
+                self.delay_writes.append(self.delays)
         elif command == usb.Cmd.SetBusType:
             assert data[2] == self.drive.bus.value
         elif command == usb.Cmd.Select:
@@ -120,9 +139,18 @@ class SimulatedBoard:
         elif command == usb.Cmd.Seek:
             assert self.motor and self.selected
             self.cylinder = data[2]
-        elif command == usb.Cmd.GetPin:
-            assert data[2] == 26  # active-low track zero
+        elif command == usb.Cmd.GetPin and data[2] == 26:
+            # Track zero is active low.
             reply = bytes([int(self.cylinder != 0)])
+        elif command in (usb.Cmd.GetPin, usb.Cmd.SetPin):
+            if data[2] != 2 or not self.pin2_supported:
+                ack = usb.Ack.BadPin
+            elif command == usb.Cmd.GetPin:
+                reply = bytes([self.pin2])
+            else:
+                assert data[3] in (0, 1)
+                self.pin2 = bool(data[3])
+                self.pin2_writes.append(self.pin2)
         elif command == usb.Cmd.Head:
             self.head = data[2]
         elif command == usb.Cmd.ReadFlux and self.no_index:
