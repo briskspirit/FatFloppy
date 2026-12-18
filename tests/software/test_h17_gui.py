@@ -17,6 +17,7 @@ from fatfloppy.gui.h17_write import H17WriteDialog
 from .h17_board import H17Board
 from .sector_fixtures import make_sector_window  # noqa: F401
 from .test_61_editor_transitions import select_file
+from .test_h17_mount import _double_sided
 
 RESOURCES = Path(__file__).parents[1] / "resources"
 
@@ -104,15 +105,20 @@ def test_write_h17_preserves_headers_and_leaves_source_open(
     assert "verified" in w.statusBar().currentMessage()
 
 
-@pytest.mark.parametrize("system", ["HDOS", "CPM"])
+@pytest.mark.parametrize("system", ["HDOS", "HDOS-DS", "CPM"])
 def test_raw_review_explains_generated_headers_before_connecting(
     browser, hdos, monkeypatch, tmp_path, system
 ):
     w, errors = browser
     source = tmp_path / "source.h8d"
+    tracks = "cylinder number"
     if system == "HDOS":
         source.write_bytes(hdos.data)
-        expected = "Cylinder 0 uses volume 0. Other cylinders use HDOS volume 37."
+        expected = "first 10 sectors) uses volume 0. Other tracks use HDOS volume 37."
+    elif system == "HDOS-DS":
+        source.write_bytes(_double_sided(tmp_path, 80).data)
+        tracks = "Even track numbers go on the bottom side, odd numbers on the top"
+        expected = "first 10 sectors) uses volume 0. Other tracks use HDOS volume 1."
     else:
         path = RESOURCES / "cpm_h17/cpm22_h17_disk_1.h17disk"
         source.write_bytes(H17Recording.from_driver(H17ImageDriver(str(path))).data)
@@ -137,7 +143,7 @@ def test_raw_review_explains_generated_headers_before_connecting(
     connect.assert_not_called()
     assert not errors
     [text] = reviews
-    assert all(s in text for s in (expected, "ID order 0–9", "cylinder number"))
+    assert all(s in text for s in (expected, "ID order 0–9", tracks))
 
 
 def test_corrupt_source_stops_before_choosing_drive(

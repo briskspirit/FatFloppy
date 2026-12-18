@@ -35,7 +35,9 @@ NORTHSTAR_RECORDINGS = {
 }
 H17_RECORDINGS = {
     key: (
-        f"{tracks} tracks · {heads} {'side' if heads == 1 else 'sides'}",
+        f"{tracks} tracks · 1 side"
+        if heads == 1
+        else f"{tracks} tracks per side · 2 sides",
         f"{tracks * heads * 10 * 256 // 1024} KiB, 256 bytes per sector",
     )
     for key, (tracks, heads) in H17_FORMATS.items()

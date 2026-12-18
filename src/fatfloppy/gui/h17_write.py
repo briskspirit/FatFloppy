@@ -28,15 +28,18 @@ class H17WriteDialog(HardSectorWriteDialog):
         if getattr(controller.driver, "has_recorded_headers", False):
             return "The recorded sector order, track numbers and volume numbers will be preserved."
 
-        generated = (
-            "FatFloppy will generate sector headers in ID order 0–9, "
-            "using the cylinder number as the track number. "
-        )
+        _, heads = h17_recording.H17_FORMATS[recording.format]
+        generated = "FatFloppy will generate sector headers in ID order 0–9. "
+        if heads == 2:
+            generated += (
+                "Even track numbers go on the bottom side, odd numbers on the top. "
+            )
+        else:
+            generated += "The track number matches the cylinder number. "
         if getattr(controller.filesystem, "filesystem_type", None) == "HDOS":
-            _, heads = h17_recording.H17_FORMATS[recording.format]
-            volume = recording.volumes[10 * heads]
+            volume = recording.volumes[10]
             return generated + (
-                f"Cylinder 0 uses volume 0. Other cylinders use HDOS volume {volume}."
+                f"Track 0 (the first 10 sectors) uses volume 0. Other tracks use HDOS volume {volume}."
             )
         return generated + "All sectors use CP/M volume 0."
 
