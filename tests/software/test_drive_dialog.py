@@ -67,3 +67,19 @@ def test_image_only_recordings_never_appear_as_physical_profiles(drive_dialog):
     for name in ("hdos_5.25_100k", "cpm_5.25_100k", "ibm_3.5_1.44m"):
         with pytest.raises(ValueError, match="incompatible"):
             c._apply_user_format({"format_name": name})
+
+
+def test_custom_geometry_scrolls_and_the_access_warning_matches_the_session(
+    drive_dialog,
+):
+    d = drive_dialog
+    d.show()
+    assert "Close Disk" in d.access_hint.text()
+    d.allow_writes.click()
+    assert "permanently damage" in d.access_hint.text()
+    d.format_combo.setCurrentIndex(d.format_combo.findData("custom"))
+    QApplication.processEvents()
+    assert d.params_area.isVisible() and d.ok_button.isVisible()
+    assert d.params_area.verticalScrollBar().maximum() > 0
+    d.format_combo.setCurrentIndex(0)
+    assert d.params_area.isHidden()

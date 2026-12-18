@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -293,39 +294,30 @@ class DriveSelectionDialog(QDialog):
 
     def _create_drive_selection_widgets(self, layout: QVBoxLayout) -> None:
         """Creates widgets for drive selection."""
-        ports = QFormLayout()
+        form = QFormLayout()
         self.device = QLineEdit()
         self.device.setPlaceholderText("Auto-detect Greaseweazle")
         self.device.setToolTip("Optional serial port, e.g. COM4 or /dev/ttyACM0")
-        ports.addRow("Device port", self.device)
+        form.addRow("Device port", self.device)
         self.drive_combo = QComboBox()
         for letter in ("A", "B", "0", "1", "2"):
             name = (
                 f"PC drive {letter}" if letter.isalpha() else f"Shugart select {letter}"
             )
             self.drive_combo.addItem(name, letter)
-        ports.addRow("Drive", self.drive_combo)
-        layout.addLayout(ports)
-
-    def _create_format_widgets(self, layout: QVBoxLayout) -> None:
-        """Creates widgets for format selection."""
-        formats = QFormLayout()
+        form.addRow("Drive", self.drive_combo)
+        self.size_combo = QComboBox()
+        for size in ("3.5", "5.25", "8"):
+            self.size_combo.addItem(f'{size}"', size)
+        self.size_combo.currentIndexChanged.connect(self._update_format_list)
+        form.addRow("Drive size", self.size_combo)
         self.format_combo = QComboBox()
         self.format_combo.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
         self.format_combo.setMinimumContentsLength(32)
-        formats.addRow("Disk format", self.format_combo)
-        layout.addLayout(formats)
-
-    def _create_size_widgets(self, layout: QVBoxLayout) -> None:
-        sizes = QFormLayout()
-        self.size_combo = QComboBox()
-        for size in ("3.5", "5.25", "8"):
-            self.size_combo.addItem(f'{size}"', size)
-        self.size_combo.currentIndexChanged.connect(self._update_format_list)
-        sizes.addRow("Drive size", self.size_combo)
-        layout.addLayout(sizes)
+        form.addRow("Disk format", self.format_combo)
+        layout.addLayout(form)
         self.double_step = QCheckBox(
             "40-track disk in an 80-track drive (double step, read-only)"
         )
@@ -333,32 +325,40 @@ class DriveSelectionDialog(QDialog):
         layout.addWidget(self.double_step)
 
     def _init_ui(self) -> None:
-        """Initializes and lays out the UI components."""
-        main_layout = QVBoxLayout()
-
+        """Keep the drive selection and buttons visible on smaller screens."""
+        main_layout = QVBoxLayout(self)
+        self.setMinimumWidth(440)
         self._create_drive_selection_widgets(main_layout)
-        self._create_size_widgets(main_layout)
-        self._create_format_widgets(main_layout)
-        self.allow_writes = QCheckBox("Enable experimental writes for this session")
-        main_layout.addWidget(self.allow_writes)
-        warning = QLabel(
-            "Use expendable disks only. A failed physical write can permanently damage data."
-        )
-        warning.setWordWrap(True)
-        main_layout.addWidget(warning)
+
         self.format_params_group, self.format_widgets = (
             _create_format_parameters_group()
         )
-        self.format_params_group.setEnabled(False)
-        main_layout.addWidget(self.format_params_group)
+        self.params_area = QScrollArea()
+        self.params_area.setWidgetResizable(True)
+        self.params_area.setWidget(self.format_params_group)
+        self.params_area.setMinimumHeight(240)
+        self.params_area.setMaximumHeight(360)
+        main_layout.addWidget(self.params_area)
 
+        self.allow_writes = QCheckBox("Enable experimental writes for this session")
+        main_layout.addWidget(self.allow_writes)
+        self.access_hint = QLabel()
+        self.access_hint.setWordWrap(True)
+        main_layout.addWidget(self.access_hint)
+        self.allow_writes.toggled.connect(self._update_access_hint)
+        self._update_access_hint()
+        self._create_buttons(main_layout)
+        self.ok_button.setText("Open")
         self._update_format_list()
         self.format_combo.currentIndexChanged.connect(self._on_format_changed)
 
-        self._create_buttons(main_layout)
-
-        main_layout.addStretch()
-        self.setLayout(main_layout)
+    def _update_access_hint(self) -> None:
+        self.access_hint.setText(
+            "Use expendable disks only. A failed write can permanently damage data."
+            if self.allow_writes.isChecked()
+            else "Opens read-only. Use File → Close Disk before swapping floppies."
+        )
+        self.adjustSize()
 
     def _on_format_changed(self) -> None:
         """
@@ -369,7 +369,7 @@ class DriveSelectionDialog(QDialog):
         format_key = self.format_combo.currentData()
         is_custom = format_key == "custom"
         self.format_params_group.setEnabled(is_custom)
-        self.format_params_group.setVisible(is_custom)
+        self.params_area.setVisible(is_custom)
         self.adjustSize()
 
         if is_custom:
