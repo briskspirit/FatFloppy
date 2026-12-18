@@ -3,7 +3,7 @@
 from threading import Event, get_ident
 
 import pytest
-from PyQt6.QtWidgets import QMessageBox
+from PyQt6.QtWidgets import QFileDialog, QMessageBox
 
 from fatfloppy.core.drive_settings import DriveSettings
 from fatfloppy.core.northstar import northstar_geometry
@@ -11,6 +11,7 @@ from fatfloppy.gui.dialogs import DriveSelectionDialog, SaveAsDialog
 
 from .northstar_board import NorthStarBoard
 from .sector_fixtures import make_sector_window  # noqa: F401
+from .test_61_editor_transitions import select_file
 from .test_nsdos_fs import image
 
 
@@ -123,3 +124,59 @@ def test_cancel_northstar_capture_drops_partial_disk_and_preserves_open_image(
     assert clicked.is_set() and w.controller is old
     assert not errors and board.closed and not board.motor and not board.selected
     assert len(board.reads) < 35 and not board.writes and board.pin2
+
+
+def _writable_drive(w, monkeypatch, data, recording):
+    board = NorthStarBoard(monkeypatch, northstar_geometry(len(data)), data, drive="1")
+
+    def choose(dialog):
+        _choose(dialog, recording)
+        dialog.allow_writes.click()
+        return 1
+
+    monkeypatch.setattr(DriveSelectionDialog, "exec", choose)
+    w.open_physical_floppy()
+    assert w.controller.driver.driver_category == "physical"
+    assert not w.controller.write_block_reason and w.file_list.acceptDrops()
+    assert not w.write_northstar_action.isEnabled()
+    return board
+
+
+def test_binary_replacement_verifies_both_sides_and_only_after_confirmation(
+    browser, monkeypatch, tmp_path
+):
+    w, errors = browser
+    board = _writable_drive(w, monkeypatch, bytes(image(512, 2)), "northstar.mfm.ds")
+    payload = bytes(range(256)) * 4
+    replacement = tmp_path / "modified"
+    replacement.write_bytes(payload)
+    main = get_ident()
+    threads = []
+    board.before_write = board.before_read = lambda *_: threads.append(get_ident())
+    reviews = []
+
+    def confirm(_parent, _title, text, _options, default):
+        reviews.append((text, default))
+        if len(reviews) == 1:
+            return QMessageBox.StandardButton.No
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(
+        QFileDialog, "getOpenFileName", lambda *_: (str(replacement), "")
+    )
+    monkeypatch.setattr(QMessageBox, "question", confirm)
+    item = select_file(w, "CHESS/SD")
+    w.file_manager.replace_from_computer(item.node)
+    assert not board.writes
+    w.file_manager.replace_from_computer(item.node)
+    assert not errors and len(reviews) == 2
+    assert all(
+        "physical floppy" in text and default == QMessageBox.StandardButton.No
+        for text, default in reviews
+    )
+    assert threads and main not in threads
+    assert board.writes == {(34, 0): 1, (34, 1): 1}
+    assert board.recorded_track(34, 0)[-512:] == payload[:512]
+    assert board.recorded_track(34, 1)[:512] == payload[512:]
+    assert w.controller.read_stored_file("/CHESS/SD") == payload
+    assert w._selected_map_path() == "/CHESS/SD"

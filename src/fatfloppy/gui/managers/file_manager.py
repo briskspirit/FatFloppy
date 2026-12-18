@@ -78,6 +78,13 @@ def _pending_physical_writes(controller) -> bool:
     )
 
 
+def _save_physical_file(controller, path: str, data: bytes) -> None:
+    """Require the same filesystem-specific address for binary and text saves."""
+    destination = controller.filesystem.resolve_save_path(path)
+    if not controller.write_file(destination, data):
+        raise OSError("Write operation failed")
+
+
 def _write_failure_message(
     controller, message: str, skipped: Optional[list[str]] = None
 ) -> str:
@@ -241,6 +248,7 @@ class FileManager(QObject):
         c = self.parent.controller
         fs = c.filesystem
         path = node.path
+        physical = c.driver.driver_category == "physical"
         source, _ = QFileDialog.getOpenFileName(self.parent, "Select Replacement File")
         if not source:
             return
@@ -252,32 +260,45 @@ class FileManager(QObject):
             if len(data) > limit:
                 raise OSError("The selected file is larger than the entire disk.")
             if c is not self.parent.controller or c.filesystem is not fs:
-                raise OSError("The active image changed. Select the file again.")
-            original = c.read_stored_file(path)
+                raise OSError("The active disk changed. Select the file again.")
+            original = run_physical_io(
+                self.parent, f"Reading {node.name}", partial(c.read_stored_file, path)
+            )
             if original is None:
                 raise OSError("The original file could not be read.")
+            notice = (
+                "This writes directly to the physical floppy."
+                if physical
+                else "This updates the disk image immediately."
+            )
             answer = QMessageBox.question(
                 self.parent,
                 "Replace File",
                 f"Replace {path} ({len(original):,} stored bytes) with "
                 f"{Path(source).name} ({len(data):,} bytes)?\n\n"
-                "This updates the disk image immediately. The file keeps its "
+                f"{notice} The file keeps its "
                 "name and type. Supply bytes in the original computer's format.",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return
-            if (
-                c is not self.parent.controller
-                or c.filesystem is not fs
-                or c.read_stored_file(path) != original
-            ):
-                raise OSError("The active file changed. Select the file again.")
-            if not c.save_file_to_image(path, data):
-                raise OSError("The image could not be updated.")
+            if c is not self.parent.controller or c.filesystem is not fs:
+                raise OSError("The active disk changed. Select the file again.")
+
+            def replace():
+                if c.read_stored_file(path) != original:
+                    raise OSError("The active file changed. Select the file again.")
+                if physical:
+                    _save_physical_file(c, path, data)
+                elif not c.save_file_to_image(path, data):
+                    raise OSError("The image could not be updated.")
+
+            run_physical_io(self.parent, f"Replacing {node.name}", replace)
         except (OSError, ValueError) as exc:
-            QMessageBox.warning(self.parent, "Replacement Failed", str(exc))
+            QMessageBox.warning(
+                self.parent, "Replacement Failed", _write_failure_message(c, str(exc))
+            )
             return
         editor = self.parent.editor_manager
         editor.clear_text_viewer_state()
@@ -795,9 +816,7 @@ class FileManager(QObject):
 
             def save_op():
                 verify_current_entry()
-                path = self.parent.controller.filesystem.resolve_save_path(file_path)
-                if not self.parent.controller.write_file(path, content_bytes):
-                    raise OSError("Write operation failed")
+                _save_physical_file(self.parent.controller, file_path, content_bytes)
                 return original_text
 
             def on_save_success(saved_text):
