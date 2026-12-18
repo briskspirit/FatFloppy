@@ -5,7 +5,10 @@ from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from typing import Optional
 
+from .disk import Disk
 from .ownership import Entry
+from .search_pattern import BytePattern
+from .sectors import DecodedSector
 
 RESULT_LIMIT = 1000
 
@@ -57,5 +60,93 @@ def search_names(
         name = entry.name if match_case else entry.name.casefold()
         found = fnmatchcase(name, pattern) if wildcard else pattern in name
         if found and not report.add(Match(entry)):
+            break
+    return report
+
+
+def _slice(
+    parts: tuple[MatchPart, ...], start: int, length: int
+) -> Iterable[MatchPart]:
+    """Translate a byte interval back to all the sector ranges it covers."""
+    for part in parts:
+        if start >= part.length:
+            start -= part.length
+            continue
+        used = min(length, part.length - start)
+        if used:
+            yield MatchPart(part.lba, part.offset + start, used, part.damaged)
+        length -= used
+        if not length:
+            break
+        start = 0
+
+
+class _Scanner:
+    """Carry only the last pattern.size - 1 bytes across adjacent reads."""
+
+    def __init__(self, pattern: BytePattern, report: SearchReport):
+        self.pattern = pattern
+        self.report = report
+        self.reset()
+
+    def reset(self):
+        self.tail = b""
+        self.parts = ()
+
+    def feed(
+        self,
+        sector: DecodedSector,
+        start: int,
+        length: int,
+        entry: Optional[Entry] = None,
+        file_offset: Optional[int] = None,
+    ) -> bool:
+        if sector.data is None:
+            self.report.unavailable += 1
+            self.reset()
+            return True
+        part = MatchPart(sector.info.lba, start, length, "damaged" in sector.info.flags)
+        data = self.tail + sector.data[start : start + length]
+        parts = (*self.parts, part)
+        size = self.pattern.size
+        for i in self.pattern.finditer(data):
+            position = None if file_offset is None else file_offset - len(self.tail) + i
+            match = Match(
+                entry,
+                tuple(_slice(parts, i, size)),
+                position,
+                data[i : i + min(size, 24)],
+            )
+            if not self.report.add(match):
+                return False
+
+        keep = min(len(data), size - 1)
+        self.tail = data[len(data) - keep :]
+        self.parts = tuple(_slice(parts, len(data) - keep, keep))
+        return True
+
+
+def search_disk(
+    disk: Disk, pattern: BytePattern, *, progress_callback=None, is_cancelled=None
+) -> SearchReport:
+    """Search the decoded logical stream, including metadata and unused space."""
+    report = SearchReport()
+    scanner = _Scanner(pattern, report)
+    geometry = disk.physical_format
+    total = geometry.sector_count
+    last_track = -1
+    for lba in range(total):
+        if is_cancelled and is_cancelled():
+            break
+        if progress_callback and lba % 32 == 0:
+            progress_callback(lba, total, f"Sector {lba:,} of {total:,}")
+        sector = disk.inspect_sector(lba)
+        info = sector.info
+        track = info.cylinder * geometry.heads + info.head
+        if track > last_track + 1:
+            scanner.reset()
+            report.gaps += 1
+        last_track = track
+        if not scanner.feed(sector, 0, info.size):
             break
     return report
