@@ -178,8 +178,10 @@ def _configure(dialog, fmt):
 
 
 def _use_preset(dialog):
-    dialog.mits_button.click()
     tg43 = dialog.pin2.findData("tg43")
+    dialog.timing_preset.setCurrentText(
+        "Pertec FD400" if tg43 >= 0 else "Altair 88-MDS"
+    )
     if tg43 >= 0:
         dialog.pin2.setCurrentIndex(tg43)
     return 1

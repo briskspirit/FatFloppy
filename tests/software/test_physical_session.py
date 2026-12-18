@@ -320,7 +320,7 @@ def test_drive_settings_from_picker_reach_first_read_and_follow_same_drive(
         observed.append((board.delays, board.pin2, get_ident()))
 
     def accept_settings(settings_dialog):
-        settings_dialog.belt_button.click()
+        settings_dialog.timing_preset.setCurrentText("Belt drive")
         settings_dialog.pin2.setCurrentIndex(settings_dialog.pin2.findData(False))
         return 1
 

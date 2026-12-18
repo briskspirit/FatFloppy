@@ -15,7 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Edit files on verified Altair DOS, Disk BASIC and supported Lifeboat
   and Altair CP/M 2.2 floppies. Check the original before writing changed
   tracks and preserve reserved boot data.
-- Select Pertec FD400 and Altair 88-MDS timing presets. Enable optional
+- Choose drive timing from one dropdown, including Pertec FD400 and
+  Altair 88-MDS, or adjust the four delays individually. Enable optional
   track-dependent TG43 write current on pin 2 for compatible 8-inch adapters.
 - Try the 8-inch and Mini Disk simulators with
   `python -m tests.simulation.demo --altair` and `--altair-mini`.

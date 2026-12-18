@@ -107,7 +107,7 @@ def test_drive_settings_commit_only_when_accepted(drive_dialog):
     def edit(button):
         dialog = QApplication.activeModalWidget()
         loaded.append(dialog.get_settings())
-        dialog.belt_button.click()
+        dialog.timing_preset.setCurrentText("Belt drive")
         dialog.findChild(QDialogButtonBox).button(button).click()
 
     QTimer.singleShot(0, lambda: edit(QDialogButtonBox.StandardButton.Cancel))
@@ -134,7 +134,7 @@ def test_delay_overrides_distinguish_board_default_from_zero(drive_dialog):
     for field in fields:
         assert (field.minimum(), field.maximum()) == (-1, 65535)
         assert field.text() == "Board default"
-    dialog.belt_button.click()
+    dialog.timing_preset.setCurrentText("Belt drive")
     assert dialog.get_settings().pin2 is None
     dialog.select_us.setValue(0)
     dialog.step_us.setValue(65535)
@@ -245,9 +245,9 @@ def test_physical_northstar_exports_preserve_nsi_order(
 
 def test_sa400_step_interval_is_separate_from_belt_preset(drive_dialog):
     dialog = DriveSettingsDialog(DriveSettings(pin2=False), drive_dialog)
-    dialog.sa400_button.click()
+    dialog.timing_preset.setCurrentText("Shugart SA400")
     assert dialog.get_settings() == DriveSettings(50000, 40000, 15, 1000, False)
-    dialog.belt_button.click()
+    dialog.timing_preset.setCurrentText("Belt drive")
     assert dialog.get_settings() == DriveSettings(50000, 25000, 15, 1000, False)
     dialog.reset_button.click()
     assert dialog.get_settings() == DriveSettings()
@@ -407,8 +407,8 @@ def test_altair_save_as_keeps_complete_dsk_frames(drive_dialog, tmp_path, record
 @pytest.mark.parametrize(
     "size,recording,model,step,settle,motor",
     [
-        ("5.25", "mits.mini", "88-MDS", 45000, 5, 1000),
-        ("8", "mits.8", "FD400", 10000, 20, 5000),
+        ("5.25", "mits.mini", "Altair 88-MDS", 45000, 5, 1000),
+        ("8", "mits.8", "Pertec FD400", 10000, 20, 5000),
     ],
 )
 def test_altair_drive_presets_are_explicit_and_keep_pin2(
@@ -416,14 +416,14 @@ def test_altair_drive_presets_are_explicit_and_keep_pin2(
 ):
     d = drive_dialog
     d.size_combo.setCurrentIndex(d.size_combo.findData(size))
-    assert not hasattr(DriveSettingsDialog(DriveSettings(), d), "mits_button")
+    assert DriveSettingsDialog(DriveSettings(), d).timing_preset.findText(model) == -1
     d.format_combo.setCurrentIndex(d.format_combo.findData(recording))
     assert d.drive_settings == DriveSettings()
     d.set_drive_settings(DriveSettings(pin2=False))
 
     def choose(dialog):
-        assert model in dialog.mits_button.text()
-        dialog.mits_button.click()
+        assert dialog.timing_preset.findText(model) >= 0
+        dialog.timing_preset.setCurrentText(model)
         return 1
 
     monkeypatch.setattr(DriveSettingsDialog, "exec", choose)
@@ -447,7 +447,7 @@ def test_altair_tg43_is_limited_to_8_inch_writes_and_resets_on_profile_change(
         assert dialog.pin2.currentData() is False
         dialog.pin2.setCurrentIndex(dialog.pin2.findData("tg43"))
         assert dialog.get_settings() == DriveSettings(step_us=18000, tg43=True)
-        dialog.mits_button.click()
+        dialog.timing_preset.setCurrentText("Pertec FD400")
         return 1
 
     monkeypatch.setattr(DriveSettingsDialog, "exec", choose)
@@ -475,3 +475,39 @@ def test_altair_tg43_is_limited_to_8_inch_writes_and_resets_on_profile_change(
     d.set_drive_settings(expected)
     d.size_combo.setCurrentIndex(d.size_combo.findData("5.25"))
     assert not d.drive_settings.tg43
+
+
+def test_timing_dropdown_tracks_manual_edits_defaults_and_session_reload(drive_dialog):
+    def settings_dialog(settings):
+        return DriveSettingsDialog(settings, drive_dialog, mits_format="mits.8")
+
+    dialog = settings_dialog(DriveSettings(tg43=True))
+    dialog.show()
+    combo = dialog.timing_preset
+    assert combo.currentText() == "Board defaults"
+    assert combo.findText("Altair 88-MDS") == -1
+    combo.setFocus()
+    QTest.keyClick(combo, Qt.Key.Key_End)
+    assert combo.currentText() == "Pertec FD400"
+    assert dialog.get_settings() == DriveSettings(50000, 10000, 20, 5000, tg43=True)
+    assert (
+        settings_dialog(dialog.get_settings()).timing_preset.currentText()
+        == "Pertec FD400"
+    )
+
+    dialog.step_us.selectAll()
+    QTest.keyClicks(dialog.step_us, "12500")
+    custom = DriveSettings(50000, 12500, 20, 5000, tg43=True)
+    assert dialog.get_settings() == custom
+    assert combo.currentIndex() == -1 and combo.placeholderText() == "Custom"
+    restored = settings_dialog(custom)
+    assert restored.get_settings() == custom
+    assert restored.timing_preset.currentIndex() == -1
+    dialog.step_us.setValue(10000)
+    assert combo.currentText() == "Pertec FD400"
+    combo.setCurrentText("Board defaults")
+    assert dialog.get_settings() == DriveSettings(tg43=True)
+    dialog.reset_button.click()
+    assert dialog.get_settings() == DriveSettings()
+    assert combo.currentText() == "Board defaults"
+    dialog.reject()

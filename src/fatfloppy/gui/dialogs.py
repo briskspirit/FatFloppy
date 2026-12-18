@@ -272,6 +272,19 @@ def _populate_params_from_profile(profile: Any, widgets: dict[str, QWidget]) -> 
         logger.error(f"Error setting format parameters from profile: {e}")
 
 
+# Presets affect delays only. Pin 2 depends on the specific drive wiring.
+_TIMING_PRESETS = (
+    ("Board defaults", DriveSettings(), None),
+    ("Belt drive", DriveSettings(50000, 25000, 15, 1000), None),
+    # SA400 OEM manual, figures 3 and 4. GW waits one step plus settle.
+    ("Shugart SA400", DriveSettings(50000, 40000, 15, 1000), None),
+    # 88-MDS TP-4 and drive specs, 8800b service manual pp. 70, 112.
+    ("Altair 88-MDS", DriveSettings(50000, 45000, 5, 1000), "mits.mini"),
+    # Pertec FD400 OEM table 1-1. Allow for a cold start.
+    ("Pertec FD400", DriveSettings(50000, 10000, 20, 5000), "mits.8"),
+)
+
+
 class DriveSettingsDialog(QDialog):
     """Edit session overrides without connecting to a Greaseweazle."""
 
@@ -288,42 +301,22 @@ class DriveSettingsDialog(QDialog):
         layout = QVBoxLayout(self)
         timing = QGroupBox("Drive timing")
         form = QFormLayout(timing)
+        self.timing_preset = QComboBox()
+        self.timing_preset.setPlaceholderText("Custom")
+        self.timing_preset.setToolTip(
+            "Choose a preset or edit any delay below. Presets leave pin 2 unchanged."
+        )
+        for name, values, recording in _TIMING_PRESETS:
+            if recording is None or recording == mits_format:
+                self.timing_preset.addItem(name, values)
+        form.addRow("Timing preset", self.timing_preset)
         self.select_us = self._delay(form, "Drive select (µs)")
         self.step_us = self._delay(form, "Step interval (µs)")
         self.settle_ms = self._delay(form, "Head settle (ms)")
         self.motor_ms = self._delay(form, "Motor spin-up (ms)")
-        self.belt_button = QPushButton("Belt drive preset")
-        self.belt_button.setAutoDefault(False)
-        self.belt_button.clicked.connect(self._belt_preset)
-        self.sa400_button = QPushButton("Shugart SA400 preset")
-        self.sa400_button.setAutoDefault(False)
-        self.sa400_button.setToolTip(
-            "40 ms between steps, 15 ms extra settling, 1 s motor spin-up"
-        )
-        self.sa400_button.clicked.connect(self._sa400_preset)
-        presets = QHBoxLayout()
-        presets.addWidget(self.belt_button)
-        presets.addWidget(self.sa400_button)
-        form.addRow(presets)
-        if mits_format in MITS_RECORDINGS:
-            # 88-MDS TP-4 and drive specs, 8800b service manual pp. 70, 112.
-            # Pertec FD400 OEM table 1-1. Allow a cold spindle to start.
-            if mits_format == "mits.mini":
-                model = "Altair 88-MDS"
-                step, settle, motor = 45000, 5, 1000
-            else:
-                model = "Pertec FD400"
-                step, settle, motor = 10000, 20, 5000
-            self.mits_button = QPushButton(f"{model} preset")
-            self.mits_button.setAutoDefault(False)
-            self.mits_button.setToolTip(
-                f"50 ms select, {step // 1000} ms step, {settle} ms extra settling, "
-                f"{motor // 1000} s motor spin-up"
-            )
-            self.mits_button.clicked.connect(
-                lambda: self._timing_preset(step, settle, motor)
-            )
-            form.addRow(self.mits_button)
+        self.timing_preset.currentIndexChanged.connect(self._apply_preset)
+        for spin in (self.select_us, self.step_us, self.settle_ms, self.motor_ms):
+            spin.valueChanged.connect(self._sync_preset)
         layout.addWidget(timing)
 
         pin_form = QFormLayout()
@@ -350,8 +343,9 @@ class DriveSettingsDialog(QDialog):
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
         self.reset_button = buttons.addButton(
-            "Use board defaults", QDialogButtonBox.ButtonRole.ResetRole
+            "Reset all", QDialogButtonBox.ButtonRole.ResetRole
         )
+        self.reset_button.setToolTip("Clear all timing and pin 2 overrides.")
         self.reset_button.setAutoDefault(False)
         self.reset_button.clicked.connect(lambda: self._load(DriveSettings()))
         buttons.accepted.connect(self.accept)
@@ -378,31 +372,36 @@ class DriveSettingsDialog(QDialog):
         return spin
 
     def _load(self, settings: DriveSettings) -> None:
+        self.pin2.setCurrentIndex(
+            self.pin2.findData("tg43" if settings.tg43 else settings.pin2)
+        )
+        self._load_timing(settings)
+        self._sync_preset()
+
+    def _load_timing(self, settings: DriveSettings) -> None:
         for spin, delay in (
             (self.select_us, settings.select_us),
             (self.step_us, settings.step_us),
             (self.settle_ms, settings.settle_ms),
             (self.motor_ms, settings.motor_ms),
         ):
-            spin.setValue(-1 if delay is None else delay)
-        self.pin2.setCurrentIndex(
-            self.pin2.findData("tg43" if settings.tg43 else settings.pin2)
+            with QSignalBlocker(spin):
+                spin.setValue(-1 if delay is None else delay)
+
+    def _apply_preset(self, index: int) -> None:
+        if index >= 0:
+            self._load_timing(self.timing_preset.itemData(index))
+
+    def _sync_preset(self) -> None:
+        # A manual edit can match another preset. Never overwrite an
+        # in-progress change or move the cursor when updating the label.
+        timing = replace(self.get_settings(), pin2=None, tg43=False)
+        combo = self.timing_preset
+        index = next(
+            (i for i in range(combo.count()) if combo.itemData(i) == timing), -1
         )
-
-    def _timing_preset(self, step: int, settle: int, motor: int) -> None:
-        """Drive timing presets leave the separately wired pin 2 alone."""
-        self.select_us.setValue(50000)
-        self.step_us.setValue(step)
-        self.settle_ms.setValue(settle)
-        self.motor_ms.setValue(motor)
-
-    def _belt_preset(self) -> None:
-        self._timing_preset(25000, 15, 1000)
-
-    def _sa400_preset(self) -> None:
-        # SA400 OEM manual, figures 3 and 4. GW delays after every step
-        # (including the last), then waits for the additional settle delay.
-        self._timing_preset(40000, 15, 1000)
+        with QSignalBlocker(combo):
+            combo.setCurrentIndex(index)
 
     def get_settings(self) -> DriveSettings:
         def delay(spin):

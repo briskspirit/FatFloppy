@@ -229,8 +229,11 @@ images, are real.
 
 #### Older drives and density selection
 
-Check the manual for the drive connected to the Greaseweazle. Each timing
-can be adjusted separately. The presets leave the pin 2 choice alone.
+Check the manual for the drive connected to the Greaseweazle. In **Drive
+settings…**, choose a **Timing preset** or edit individual delays. The
+dropdown shows **Custom** when the values differ from all listed presets.
+Altair presets appear with their matching recording. **Board defaults**
+clears just the timing overrides. **Reset all** also clears the pin 2 choice.
 
 | Preset | Drive select | Step interval | Head settle | Motor spin-up |
 | --- | ---: | ---: | ---: | ---: |
