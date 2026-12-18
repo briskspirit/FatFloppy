@@ -21,7 +21,7 @@ clean:
 	find . -type d -name "*.egg-info" -exec rm -rf {} + 2>/dev/null || true
 
 clean-linux:
-	rm -rf build dist AppDir *.AppImage linuxdeploy-plugin-qt-*.AppImage
+	rm -rf build dist AppDir FatFloppy-*.AppImage
 
 build-macos:
 	pyinstaller packaging/macos/FatFloppy.spec

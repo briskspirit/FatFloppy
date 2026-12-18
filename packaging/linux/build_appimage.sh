@@ -26,7 +26,9 @@ fi
 # Qt plugin not needed - PyInstaller already bundles all Qt dependencies
 
 echo "Cleaning previous builds..."
-rm -rf build dist AppDir *.AppImage
+rm -rf build dist AppDir
+GENERATED_APPIMAGE="${APP_NAME}-${ARCH}.AppImage"
+rm -f "$GENERATED_APPIMAGE"
 
 echo "Running PyInstaller..."
 python3 -m PyInstaller packaging/linux/FatFloppy.spec
@@ -89,10 +91,7 @@ linuxdeploy \
     $QT_LIBS \
     --output appimage
 
-# Find the generated AppImage (linuxdeploy creates it with a default name)
-GENERATED_APPIMAGE=$(ls -t FatFloppy-*.AppImage 2>/dev/null | head -1 || ls -t *.AppImage 2>/dev/null | head -1)
-
-if [ -z "$GENERATED_APPIMAGE" ]; then
+if [ ! -s "$GENERATED_APPIMAGE" ]; then
     echo "Error: AppImage not created"
     exit 1
 fi
