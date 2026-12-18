@@ -241,6 +241,7 @@ class H17ImageDriver(DiskIODriver):
         self.h8d_block_offset: int = 0
         self.h8d_block_length: int = 0
         self._inferred_addresses: bool = False
+        self._duplicate_addresses = False
         self._data_checksum_offsets: dict[tuple[int, int, int], int] = {}
         self.file_version: str = "2.0.0"  # Track which version we're reading
 
@@ -260,6 +261,19 @@ class H17ImageDriver(DiskIODriver):
             self.logger.info(
                 f"H17 file '{file_path}' not found. Driver initialized for creation."
             )
+
+    @property
+    def has_recorded_headers(self) -> bool:
+        return not self._inferred_addresses and bool(self.sector_metadata)
+
+    def recorded_sector_keys(self):
+        """Use the location of each recorded check byte as its position on the track."""
+        if self._duplicate_addresses or not self.has_recorded_headers:
+            raise ValueError("Missing or repeated H17 sector headers")
+        return sorted(
+            self._data_checksum_offsets,
+            key=lambda key: (key[0], key[1], self._data_checksum_offsets[key]),
+        )
 
     @property
     def allows_geometry_override(self) -> bool:
@@ -910,7 +924,7 @@ class H17ImageDriver(DiskIODriver):
         self.logger.debug(f"Cached write for sector C:{cylinder} H:{head} S:{sector}")
 
     def _build_new_file(
-        self, sides: int, tracks: int, scheme: str, hdos_volume: int
+        self, sides: int, tracks: int, scheme: str, hdos_volume: int, *, capture=None
     ) -> None:
         """
         Builds a complete new H17 file structure in memory.
@@ -933,12 +947,16 @@ class H17ImageDriver(DiskIODriver):
 
         self._write_block_v2(BLOCK_DISK_FORMAT, bytes([sides, tracks, 0]))
 
-        self._write_block_v2(
-            BLOCK_PARAMETERS,
-            bytes(
-                [self.parameters.distribution_disk, self.parameters.source_of_headers]
-            ),
-        )
+        if capture is None:
+            self._write_block_v2(
+                BLOCK_PARAMETERS,
+                bytes(
+                    [
+                        self.parameters.distribution_disk,
+                        self.parameters.source_of_headers,
+                    ]
+                ),
+            )
 
         # Reserve both the Padd header and H8DB header: v2 requires the
         # H8DB block at 248 and its logical sector data at 256.
@@ -946,7 +964,11 @@ class H17ImageDriver(DiskIODriver):
         self._write_block_v2(BLOCK_PADDING, bytes(padding_needed))
 
         num_sectors = tracks * sides * H17_SECTORS_PER_TRACK
-        h8d_data = bytes(num_sectors * H17_BYTES_PER_SECTOR)
+        h8d_data = (
+            capture.data
+            if capture is not None
+            else bytes(num_sectors * H17_BYTES_PER_SECTOR)
+        )
         h8d_block_start = len(self.file_data)
         self._write_block_v2(BLOCK_H8D_DATA, h8d_data)
         self.h8d_block_offset = h8d_block_start + 8
@@ -964,7 +986,12 @@ class H17ImageDriver(DiskIODriver):
             self._write_block_v2(BLOCK_COMMENT, self.metadata.comment.encode("utf-8"))
 
         secm_data = self._build_sector_metadata(
-            sides, tracks, scheme, hdos_volume, metadata_offset=len(self.file_data) + 8
+            sides,
+            tracks,
+            scheme,
+            hdos_volume,
+            metadata_offset=len(self.file_data) + 8,
+            capture=capture,
         )
         self._write_block_v2(BLOCK_SECTOR_META, secm_data)
 
@@ -975,6 +1002,7 @@ class H17ImageDriver(DiskIODriver):
         scheme: str,
         hdos_volume: int,
         metadata_offset: Optional[int] = None,
+        capture=None,
     ) -> bytes:
         """
         Builds the SecM block data with appropriate volume numbers.
@@ -990,13 +1018,18 @@ class H17ImageDriver(DiskIODriver):
             The sector metadata block bytes.
         """
         metadata = bytearray()
-        data_offset = self.h8d_block_offset
 
         for cylinder in range(tracks):
             for head in range(sides):
                 volume = 0 if scheme == "cpm" else 0 if cylinder == 0 else hdos_volume
 
-                for sector in range(H17_SECTORS_PER_TRACK):
+                first = (cylinder * sides + head) * H17_SECTORS_PER_TRACK
+                for slot in range(H17_SECTORS_PER_TRACK):
+                    sector = slot if capture is None else capture.order[first + slot]
+                    lba = first + sector
+                    data_offset = self.h8d_block_offset + lba * H17_BYTES_PER_SECTOR
+                    if capture is not None:
+                        volume = capture.volumes[lba]
                     meta = H17SectorMetadata(
                         offset_to_data=data_offset,
                         status=0,
@@ -1033,8 +1066,6 @@ class H17ImageDriver(DiskIODriver):
                     metadata.append(meta.data_checksum)
                     metadata.extend(struct.pack(">H", meta.valid_bytes))
                     metadata.extend(b"\x00\x00")
-
-                    data_offset += H17_BYTES_PER_SECTOR
 
         return bytes(metadata)
 
@@ -1480,6 +1511,8 @@ class H17ImageDriver(DiskIODriver):
                     # API: sectors are 1-10
                     physical_sector = logical_sector_num
 
+                    if (track, head, physical_sector) in self.sector_metadata:
+                        self._duplicate_addresses = True
                     self.sector_metadata[(track, head, physical_sector)] = meta
                     self._data_checksum_offsets.pop(
                         (track, head, physical_sector), None
