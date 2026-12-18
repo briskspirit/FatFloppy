@@ -18,7 +18,8 @@ from .filesystem_factory import create_filesystem, get_filesystem_class_by_type
 from .filesystems.fs_base import Filesystem
 from .format_profile import FormatProfile
 from .h17_mount import is_h17_drive
-from .image_verification import conversion_payload, verify_conversion
+from .h17_recording import H17Recording
+from .image_verification import conversion_payload, inventory, verify_conversion
 from .northstar_mount import can_write_northstar, capture_bytes, is_northstar_drive
 from .physical_format import PhysicalFormat, TrackFormat
 from .utils.logging_config import get_logger
@@ -399,8 +400,8 @@ class DiskController:
         if source_type == target_disk_type and source_path:
             return self._export_same_format(source_path, target_path, target_disk_type)
 
-        if is_northstar_drive(self.driver):
-            return self._export_northstar(
+        if is_northstar_drive(self.driver) or is_h17_drive(self.driver):
+            return self._export_capture(
                 target, target_disk_type, progress_callback, is_cancelled
             )
 
@@ -1718,25 +1719,78 @@ class DiskController:
             )
         return candidate
 
-    def _export_northstar(
+    def _check_h17_copy(
+        self, staged: Path, recording: H17Recording, disk_type: str = "H17"
+    ) -> "DiskController":
+        """Compare the serialized H17 headers or prove an equivalent raw mapping."""
+        candidate = DiskController()
+        try:
+            if (
+                not candidate.open_disk(str(staged))
+                or candidate.driver.driver_type != disk_type
+            ):
+                raise OSError("Could not automatically reopen the Heathkit copy")
+            if disk_type == "H17":
+                if H17Recording.from_driver(candidate.driver) != recording:
+                    raise OSError(
+                        "H17 sector data or headers changed during serialization"
+                    )
+                if self.filesystem and (
+                    type(candidate.filesystem) is not type(self.filesystem)
+                    or candidate.active_filesystem_config
+                    != self.active_filesystem_config
+                ):
+                    raise OSError(
+                        "The H17 copy reopened with a different filesystem layout"
+                    )
+            elif (
+                candidate.driver.image_bytes() != recording.data
+                or type(candidate.filesystem) is not type(self.filesystem)
+                or candidate.physical_format.cylinders != self.physical_format.cylinders
+                or candidate.physical_format.heads != self.physical_format.heads
+                or inventory(candidate.filesystem) != inventory(self.filesystem)
+            ):
+                # A raw CP/M image may represent the BIOS skew by the track
+                # mapping instead of the DPB. Compare every file's bytes.
+                raise OSError(
+                    "Raw copy did not preserve the files. Save as H17 instead."
+                )
+            return candidate
+        except Exception:
+            candidate.close_disk()
+            raise
+
+    def _export_capture(
         self,
         target: Path,
         disk_type: str,
         progress_callback: Optional[Callable[[int, int, str], None]],
         is_cancelled: Optional[Callable[[], bool]],
     ) -> bool:
-        """NSI already stores the captured sectors in their controller order."""
+        """Export a complete captured recording without reading a different disk."""
         from .drivers.img import IMGImageDriver
 
-        suffixes = (
-            IMGImageDriver.creation_extensions(self.physical_format)
-            if self.filesystem
-            else [".nsi"]
-        )
-        if disk_type.upper() != "IMG" or target.suffix.lower() not in suffixes:
-            raise ValueError("Save a North Star capture as " + " or ".join(suffixes))
         driver = self.driver
-        data = capture_bytes(driver)
+        disk_type = disk_type.upper()
+        heath = is_h17_drive(driver)
+        if heath:
+            allowed = {"H17": (".h17disk", ".h17")}
+            if self.filesystem and driver.h17_raw_export:
+                allowed["IMG"] = (".h8d", ".img", ".dsk")
+            if target.suffix.lower() not in allowed.get(disk_type, ()):
+                raise ValueError("Save this Heathkit capture as an H17 disk image")
+        else:
+            suffixes = (
+                IMGImageDriver.creation_extensions(self.physical_format)
+                if self.filesystem
+                else [".nsi"]
+            )
+            if disk_type != "IMG" or target.suffix.lower() not in suffixes:
+                raise ValueError(
+                    "Save a North Star capture as " + " or ".join(suffixes)
+                )
+        snapshot = H17Recording.from_driver if heath else capture_bytes
+        data = snapshot(driver)
         if is_cancelled and is_cancelled():
             return False
         with tempfile.TemporaryDirectory(
@@ -1744,13 +1798,20 @@ class DiskController:
         ) as staging_dir:
             staged = Path(staging_dir) / target.name
             if progress_callback:
-                progress_callback(0, 0, "Verifying the North Star image…")
-            self._open_northstar_copy(staged, data).close_disk()
+                progress_callback(0, 0, "Verifying the captured image…")
+            if heath:
+                if disk_type == "H17":
+                    data.save(staged)
+                else:
+                    staged.write_bytes(data.data)
+                self._check_h17_copy(staged, data, disk_type).close_disk()
+            else:
+                self._open_northstar_copy(staged, data).close_disk()
             if is_cancelled and is_cancelled():
                 return False
-            if self.driver is not driver or capture_bytes(driver) != data:
+            if self.driver is not driver or snapshot(driver) != data:
                 raise OSError("The active disk changed during export")
-            return self._publish_staged_image(staged, target, "IMG", None)
+            return self._publish_staged_image(staged, target, disk_type, None)
 
     def _export_same_format(
         self, source_path: str, target_path: str, disk_type: str

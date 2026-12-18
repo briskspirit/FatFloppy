@@ -228,3 +228,69 @@ def test_h17_manual_filesystem_cannot_bypass_drive_detection():
             "test", "physical", drive_size="5.25", h17_format="h17.40.ss", **options
         )
         assert not c.driver
+
+
+@pytest.mark.parametrize("source", [_CPM, _HDOS])
+@pytest.mark.parametrize("suffix", [".h17disk", ".h17", ".h8d", ".img", ".dsk"])
+def test_export_heathkit_captures_preserves_payload_and_files(
+    mount, source, suffix, tmp_path
+):
+    recording = _recording(source)
+    # The payload is in sector ID order even if the physical slots are not.
+    recording = replace(recording, order=bytes(reversed(range(10))) * 40)
+    c = mount(recording)
+    expected = inventory(c.filesystem)
+    physical = c.driver
+    path = tmp_path / ("copy" + suffix)
+    kind = "H17" if suffix.startswith(".h17") else "IMG"
+    assert c.export_disk(str(path), kind)
+    assert not physical.initialized and c.driver.driver_type == kind
+    assert c.driver.file_path == str(path)
+    assert inventory(c.filesystem) == expected
+    if kind == "H17":
+        assert _recording(path) == recording
+    else:
+        assert path.read_bytes() == recording.data
+    assert c.open_disk(str(path))
+    assert inventory(c.filesystem) == expected
+
+
+def test_full_h17_export_of_unidentified_disk_keeps_all_headers(mount, tmp_path):
+    recording = replace(
+        _recording(_HDOS),
+        data=b"?" * 102400,
+        volumes=bytes(i % 251 for i in range(400)),
+        order=bytes([1, 3, 5, 7, 9, 2, 4, 6, 8, 0]) * 40,
+    )
+    c = mount(recording, writable=True)
+    assert not c.filesystem and not c.driver.h17_raw_export
+    for suffix, kind in ((".h8d", "IMG"), (".imd", "IMD"), (".img", "H17")):
+        path = tmp_path / ("bad" + suffix)
+        with pytest.raises(ValueError, match="H17"):
+            c.export_disk(str(path), kind)
+        assert not path.exists()
+    path = tmp_path / "full.h17disk"
+    assert c.export_disk(str(path), "H17")
+    assert _recording(path) == recording
+
+
+def test_h17_export_rejects_changed_headers_before_publication(
+    mount, tmp_path, monkeypatch
+):
+    recording = _recording(_HDOS)
+    c = mount(recording)
+    target = tmp_path / "result.h17disk"
+    target.write_bytes(b"prior")
+    assert not c.export_disk(str(target), "H17", is_cancelled=lambda: True)
+    original_save = H17Recording.save
+
+    def damaged_save(self, path):
+        # A syntactically valid file containing incorrect volume bytes.
+        original_save(replace(self, volumes=b"\x01" * 400), path)
+
+    monkeypatch.setattr(H17Recording, "save", damaged_save)
+    with pytest.raises(OSError, match="headers"):
+        c.export_disk(str(target), "H17")
+    assert target.read_bytes() == b"prior"
+    assert H17Recording.from_driver(c.driver) == recording and c.driver.initialized
+    assert list(tmp_path.iterdir()) == [target]
