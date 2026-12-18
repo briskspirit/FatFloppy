@@ -262,3 +262,49 @@ def test_stop_capture_restores_settings_and_discards_headers(monkeypatch):
         and not board.motor
     )
     assert not board.writes
+
+
+@pytest.mark.parametrize(
+    "cell,reason",
+    [
+        (12 * 16 + 1, "sync"),
+        (13 * 16 + 1, "header checksum"),
+        (34 * 16 + 1, "sync"),
+        (35 * 16 + 1, "data checksum"),
+        (36 * 16, "FM clock"),
+    ],
+)
+def test_corrupted_wire_field_is_retried_and_never_padded(monkeypatch, cell, reason):
+    driver, board, _ = _drive(monkeypatch)
+    # Toggle a single magnetic transition. The address bytes, payload,
+    # checks and clocks are otherwise identical to the good recording.
+    times = set(board._source_track(0, 0))
+    times.symmetric_difference_update([round((cell + 1) * board.ticks / 51200)])
+    board.tracks[0, 0] = sorted(times)
+    with pytest.raises(OSError, match=reason):
+        driver.initialize()
+    assert board.reads == {(0, 0): 3}  # speed measurement, initial read, retry
+    assert board.closed and not driver.image_data
+
+
+@pytest.mark.parametrize("failure", ["header", "order", "late"])
+def test_valid_checksum_cannot_hide_wrong_sector_or_slot(monkeypatch, failure):
+    driver, board, image = _drive(monkeypatch, blank=True)
+    driver.read_only = False
+    board.data = image.data
+    if failure == "order":
+        board.order = image.order[:-2] + image.order[-2:][::-1]
+    else:
+        board.volumes = image.volumes[:-1] + b"\x01"
+
+    def substitute(c, h):
+        if c == 39 and len(board.writes) == (40 if failure == "late" else 1):
+            # A different but internally valid recording with identical
+            # H8D bytes. Only the header/slot comparison can detect this.
+            board.tracks[c, h] = board._source_track(c, h)
+
+    board.before_read = substitute
+    with pytest.raises(OSError, match="verification failed"):
+        driver.write_h17_disk(image, confirm_overwrite=True)
+    assert len(board.writes) == (40 if failure == "late" else 1)
+    assert board.closed and not board.motor
