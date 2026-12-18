@@ -47,8 +47,22 @@ def can_write_mits(driver, filesystem) -> bool:
 def valid_mits_catalog(recording: MITSRecording, filesystem) -> bool:
     """A file edit also requires all unused slots and allocation metadata."""
     from .filesystems.altair_fs import AltairFilesystem
+    from .filesystems.cpm_fs import CPMFilesystem
 
     recording.validate_for_write()
+    if isinstance(filesystem, CPMFilesystem):
+        disk = filesystem.disk
+        config = bios_mits_config(disk, mits_profile(recording.format, False))
+        return (
+            not disk.driver.native_framing
+            and config is not None
+            and disk.driver.system_tracks == (4 if config.spt == 16 else 6)
+            and filesystem.dpb == config
+            and not filesystem.inferred_layouts
+            and filesystem.get_validity_score() >= filesystem.validity_threshold
+            and not filesystem.unrecognized_slots
+            and filesystem.has_consistent_file_allocations(bios_confirmed=True)
+        )
     return (
         isinstance(filesystem, AltairFilesystem)
         and filesystem.disk.driver.native_framing
@@ -63,6 +77,22 @@ def validate_mits_edit(
     if edited.format != original.format or not valid_mits_catalog(edited, filesystem):
         raise OSError("Could not validate the edited Altair allocation map")
     driver = filesystem.disk.driver
-    reserved = driver.system_tracks * MITS_FORMATS[original.format][1] * FRAME_SIZE
+    spt = MITS_FORMATS[original.format][1]
+    boot = driver.system_tracks if driver.native_framing else filesystem.dpb.off
+    reserved = boot * spt * FRAME_SIZE
     if edited.data[:reserved] != original.data[:reserved]:
         raise OSError("Altair system tracks changed during editing")
+
+    if not driver.native_framing:
+        # Bytes outside CP/M's 128-byte record and its single checksum
+        # must survive. These include load addresses and unused trailers
+        # in directory tracks 2–5 of an 8-inch disk.
+        split = driver.system_tracks * spt * FRAME_SIZE
+        for start, end, positions in (
+            (reserved, split, (0, 1, 2, 131, 133, 134, 135, 136)),
+            (split, len(original.data), (0, 1, 2, 3, 5, 6, 135, 136)),
+        ):
+            for pos in positions:
+                fields = slice(start + pos, end, FRAME_SIZE)
+                if edited.data[fields] != original.data[fields]:
+                    raise OSError("Altair CP/M frame boundaries changed during editing")

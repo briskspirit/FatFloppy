@@ -193,3 +193,67 @@ def test_boot_track_tampering_during_staging_aborts_before_writing(mount, writes
     with pytest.raises(OSError, match="system tracks"):
         c._mutate(damage)
     assert not writes and c.driver.image_data == data and not c.write_block_reason
+
+
+@pytest.mark.parametrize("name,fmt", [(LIFE, "mits.8"), (MINI, "mits.mini")])
+def test_mits_cpm_edit_with_confirmed_bios(mount, writes, name, fmt):
+    raw = (RESOURCES / name).read_bytes()
+    source = MITSRecording(fmt, raw[: len(raw) // 137 * 137])
+    c = mount(source, writable=True)
+    assert not c.write_block_reason
+    files = inventory(c.filesystem)
+    content = bytes(range(256)) * 4
+    assert c.import_file("/", "TEST.BIN", content)
+    assert c.read_stored_file("/TEST.BIN") == content
+    assert c.write_file("/TEST.BIN", content[::-1])
+    assert c.read_stored_file("/TEST.BIN") == content[::-1]
+    assert c.delete_item("/TEST.BIN")
+    assert len(writes) == 3
+    assert all(data[: 64 * 137] == raw[: 64 * 137] for data in writes)
+    assert inventory(c.filesystem) == files
+
+
+@pytest.mark.parametrize(
+    "name,fmt,xlat", [(LIFE, "mits.8", 6441), (MINI, "mits.mini", 7611)]
+)
+def test_bad_bios_mapping_or_damaged_free_frame_locks_cpm_edits(mount, name, fmt, xlat):
+    raw = (RESOURCES / name).read_bytes()
+    original = raw[: len(raw) // 137 * 137]
+    for issue in ("xlat", "address", "checksum"):
+        data = bytearray(original)
+        if issue == "xlat":
+            slot, offset = divmod(xlat, 128)
+            start = slot * 137
+            data[start + 3 + offset] ^= 1
+            data[start + 132] = (
+                sum(data[start + 3 : start + 131]) + 1 - data[start + 2]
+            ) % 256
+        elif issue == "address":
+            data[-137 + 1] ^= 1
+        else:
+            data[-137 + 4] ^= 1
+        recording = MITSRecording(fmt, bytes(data))
+        if issue == "xlat":
+            # It is a valid DSK for exact copying. Its allocation layout
+            # is insufficiently proven for in-place changes on the drive.
+            recording.validate_for_write()
+        c = mount(recording, writable=True)
+        assert c.filesystem.filesystem_type == "CPM" and c.write_block_reason
+        assert not c.driver._recording_writable
+        with pytest.raises(PermissionError):
+            c.write_file("/TEST.BIN", b"x" * 128)
+
+
+def test_cpm_preserves_unused_trailer_bytes_outside_reserved_tracks(mount, writes):
+    raw = (RESOURCES / LIFE).read_bytes()
+    recording = MITSRecording("mits.8", raw[: 77 * 32 * 137])
+    c = mount(recording, writable=True)
+
+    def alter_unused_byte(fs):
+        driver = fs.disk.driver
+        driver.image_data[64 * 137 + 136] ^= 1
+        driver.dirty = True
+
+    with pytest.raises(OSError, match="boundaries"):
+        c._mutate(alter_unused_byte)
+    assert not writes and c.driver.image_data == recording.data
