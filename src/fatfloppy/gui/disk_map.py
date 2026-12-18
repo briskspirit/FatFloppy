@@ -188,7 +188,8 @@ class ResizableGraphicsView(QGraphicsView):
             item = self._sectors.get(address)
             if item is not None:
                 bounds = self.mapFromScene(item.sceneBoundingRect()).boundingRect()
-                self.viewport().update(bounds.adjusted(-3, -3, 3, 3))
+                # The locator dot can extend beyond a narrow track.
+                self.viewport().update(bounds.adjusted(-6, -6, 6, 6))
         self.selected_lba = lba
         if notify:
             self.sectorSelected.emit(-1 if lba is None else lba)
@@ -200,12 +201,21 @@ class ResizableGraphicsView(QGraphicsView):
         if item is None:
             return
         painter.save()
+        # Cosmetic pens use device pixels. Keep their visible widths constant
+        # across both high-density screens and different map zoom levels.
+        ratio = painter.device().devicePixelRatioF()
         painter.setBrush(Qt.BrushStyle.NoBrush)
         for color, width in ((Qt.GlobalColor.black, 3), (Qt.GlobalColor.white, 1)):
-            pen = QPen(color, width)
+            pen = QPen(color, width * ratio)
             pen.setCosmetic(True)
             painter.setPen(pen)
             painter.drawPolygon(item.polygon())
+
+        center = painter.worldTransform().map(self._sector_center(self.selected_lba))
+        painter.resetTransform()
+        painter.setPen(QPen(Qt.GlobalColor.black, 1.5))
+        painter.setBrush(Qt.GlobalColor.white)
+        painter.drawEllipse(center, 3.5, 3.5)
         painter.restore()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802

@@ -11,7 +11,9 @@ from PyQt6.QtGui import (
     QColor,
     QContextMenuEvent,
     QFont,
+    QImage,
     QNativeGestureEvent,
+    QPainter,
     QPointingDevice,
     QWheelEvent,
 )
@@ -324,3 +326,36 @@ def test_wheel_pinch_and_trackpad_pan_preserve_target(disk_map):
     wheel(delta, QPoint())
     assert sector_point(disk_map, 0) == before + delta
     assert disk_map.selected_lba is None
+
+
+@pytest.mark.parametrize("ratio", [1, 2])
+@pytest.mark.parametrize("zoom", [1, 6])
+def test_sector_locator_keeps_screen_size_on_retina_and_zoom(disk_map, ratio, zoom):
+    view = disk_map.view
+    disk_map.select_sector(0)
+
+    def render_at(point):
+        image = QImage(24 * ratio, 24 * ratio, QImage.Format.Format_RGB32)
+        image.setDevicePixelRatio(ratio)
+        image.fill(QColor("gray"))
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.translate(12, 12)
+        painter.scale(zoom, zoom)
+        painter.translate(-point)
+        view.drawForeground(painter, view.sceneRect())
+        painter.end()
+        return image
+
+    dot = render_at(view._sector_center(0))
+    row = [dot.pixelColor(x, 12 * ratio).lightness() for x in range(dot.width())]
+    assert row[12 * ratio] == 255
+    assert abs(sum(value > 150 for value in row) / ratio - 5.5) <= 1
+    assert abs(sum(value < 100 for value in row) / ratio - 3) <= 1
+
+    # The first wedge starts along the horizontal radius. Measure the
+    # combined black/white outline on both sides of that boundary.
+    points = polygons(disk_map)[0].polygon()
+    edge = render_at((points[0] + points[len(points) - 1]) / 2)
+    column = [edge.pixelColor(12 * ratio, y).lightness() for y in range(edge.height())]
+    assert abs(sum(abs(value - 128) > 20 for value in column) / ratio - 3) <= 1
