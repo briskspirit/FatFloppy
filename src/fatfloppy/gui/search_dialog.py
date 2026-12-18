@@ -210,7 +210,7 @@ class SearchDialog(QDialog):
         if encoding == "Hex":
             return data.hex(" ").upper()
         text = (
-            petscii_to_unicode(data)
+            petscii_to_unicode(data) + "~a0" * (len(data) - len(data.rstrip(b"\xa0")))
             if encoding == "PETSCII"
             else data.decode(encoding, errors="replace")
         )

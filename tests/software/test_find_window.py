@@ -132,3 +132,10 @@ def test_find_next_does_not_shadow_file_list_view_shortcut(sector_window):
     assert dialog.forward.shortcut().toString() == "Ctrl+G"
     assert dialog.forward.shortcut() != sector_window.sectors.go_action.shortcut()
     assert dialog.backward.shortcut().toString() == "Ctrl+Shift+G"
+
+
+def test_petscii_preview_preserves_trailing_padding_bytes(sector_window):
+    dialog = sector_window.search
+    dialog.encoding.setCurrentText("PETSCII")
+    assert dialog._preview(b"A\xa0\xa0") == "A~a0~a0"
+    assert dialog._preview(b"\xa0") == "~a0"
