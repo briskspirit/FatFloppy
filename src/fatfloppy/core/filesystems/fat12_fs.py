@@ -3,12 +3,13 @@ import copy
 import datetime
 import re
 import struct
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any, ClassVar, Optional
 
 from ..disk import Disk
 from ..format_profile import FormatProfile
+from ..ownership import FileSpan
 from ..physical_format import PhysicalFormat
 from ..utils.logging_config import get_logger
 from .fs_base import FileInfo, Filesystem
@@ -892,6 +893,45 @@ class FATFilesystem(Filesystem):
             "first_data_sector": first_data_sector,
             "type_color_map": type_map,
         }
+
+    def iter_file_spans(self, path: str) -> Iterator[FileSpan]:
+        """Split the directory extent or FAT chain at logical sectors and EOF."""
+        if self.get_validity_score() < self.validity_threshold or not self.boot_sector:
+            raise OSError("Filesystem is not valid or not recognized as FAT.")
+        path = self._normalize_path(path)
+        entry = self._find_path(path)
+        if entry is None:
+            raise FileNotFoundError(path)
+
+        # FAT byte offsets are in the same logical sector order as _read_bytes.
+        # Only the fixed root directory lives outside a cluster chain.
+        bps = self.boot_sector.bytes_per_sector
+        if path == "/":
+            extents = [(self.root_dir_start_offset, self.root_dir_bytes)]
+        elif entry.starting_cluster < 2:
+            return
+        else:
+            extents = [
+                (self._cluster_to_offset(cluster), self.allocation_unit_size)
+                for cluster in self._get_cluster_chain(entry.starting_cluster)
+            ]
+
+        file_offset = 0
+        for start, length in extents:
+            while length:
+                lba, offset = divmod(start, bps)
+                count = min(length, bps - offset)
+                if entry.is_dir:
+                    yield FileSpan(lba, offset, count, None, "directory")
+                else:
+                    used = min(count, entry.size - file_offset)
+                    if used:
+                        yield FileSpan(lba, offset, used, file_offset)
+                        file_offset += used
+                    if used < count:
+                        yield FileSpan(lba, offset + used, count - used, None, "slack")
+                start += count
+                length -= count
 
     def get_file_allocation_units(self, path: str) -> list[int]:
         """
