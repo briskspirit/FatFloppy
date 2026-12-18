@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..core.drive_presets import timing_presets
 from ..core.drive_settings import DriveSettings
 from ..core.h17_recording import H17_FORMATS
 from ..core.northstar import is_northstar
@@ -272,19 +273,6 @@ def _populate_params_from_profile(profile: Any, widgets: dict[str, QWidget]) -> 
         logger.error(f"Error setting format parameters from profile: {e}")
 
 
-# Presets affect delays only. Pin 2 depends on the specific drive wiring.
-_TIMING_PRESETS = (
-    ("Board defaults", DriveSettings(), None),
-    ("Belt drive", DriveSettings(50000, 25000, 15, 1000), None),
-    # SA400 OEM manual, figures 3 and 4. GW waits one step plus settle.
-    ("Shugart SA400", DriveSettings(50000, 40000, 15, 1000), None),
-    # 88-MDS TP-4 and drive specs, 8800b service manual pp. 70, 112.
-    ("Altair 88-MDS", DriveSettings(50000, 45000, 5, 1000), "mits.mini"),
-    # Pertec FD400 OEM table 1-1. Allow for a cold start.
-    ("Pertec FD400", DriveSettings(50000, 10000, 20, 5000), "mits.8"),
-)
-
-
 class DriveSettingsDialog(QDialog):
     """Edit session overrides without connecting to a Greaseweazle."""
 
@@ -293,6 +281,7 @@ class DriveSettingsDialog(QDialog):
         settings: DriveSettings,
         parent: QWidget,
         *,
+        drive_size: str,
         mits_format: Optional[str] = None,
     ) -> None:
         super().__init__(parent)
@@ -306,9 +295,8 @@ class DriveSettingsDialog(QDialog):
         self.timing_preset.setToolTip(
             "Choose a preset or edit any delay below. Presets leave pin 2 unchanged."
         )
-        for name, values, recording in _TIMING_PRESETS:
-            if recording is None or recording == mits_format:
-                self.timing_preset.addItem(name, values)
+        for name, values in timing_presets(drive_size, mits_format).items():
+            self.timing_preset.addItem(name, values)
         form.addRow("Timing preset", self.timing_preset)
         self.select_us = self._delay(form, "Drive select (µs)")
         self.step_us = self._delay(form, "Step interval (µs)")
@@ -462,7 +450,10 @@ class DriveSelectionDialog(QDialog):
 
     def _edit_drive_settings(self) -> None:
         dialog = DriveSettingsDialog(
-            self.drive_settings, self, mits_format=self.mits_format
+            self.drive_settings,
+            self,
+            drive_size=self.size_combo.currentData(),
+            mits_format=self.mits_format,
         )
         if dialog.exec():
             self.set_drive_settings(dialog.get_settings())

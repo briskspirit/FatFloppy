@@ -128,7 +128,7 @@ def test_drive_settings_commit_only_when_accepted(drive_dialog):
 
 
 def test_delay_overrides_distinguish_board_default_from_zero(drive_dialog):
-    dialog = DriveSettingsDialog(DriveSettings(), drive_dialog)
+    dialog = DriveSettingsDialog(DriveSettings(), drive_dialog, drive_size="3.5")
     dialog.show()
     fields = (dialog.select_us, dialog.step_us, dialog.settle_ms, dialog.motor_ms)
     for field in fields:
@@ -250,7 +250,9 @@ def test_physical_northstar_exports_preserve_nsi_order(
 
 
 def test_sa400_step_interval_is_separate_from_belt_preset(drive_dialog):
-    dialog = DriveSettingsDialog(DriveSettings(pin2=False), drive_dialog)
+    dialog = DriveSettingsDialog(
+        DriveSettings(pin2=False), drive_dialog, drive_size="5.25"
+    )
     dialog.timing_preset.setCurrentText("Shugart SA400")
     assert dialog.get_settings() == DriveSettings(50000, 40000, 15, 1000, False)
     dialog.timing_preset.setCurrentText("Belt drive")
@@ -422,7 +424,12 @@ def test_altair_drive_presets_are_explicit_and_keep_pin2(
 ):
     d = drive_dialog
     d.size_combo.setCurrentIndex(d.size_combo.findData(size))
-    assert DriveSettingsDialog(DriveSettings(), d).timing_preset.findText(model) == -1
+    assert (
+        DriveSettingsDialog(DriveSettings(), d, drive_size=size).timing_preset.findText(
+            model
+        )
+        == -1
+    )
     d.format_combo.setCurrentIndex(d.format_combo.findData(recording))
     assert d.drive_settings == DriveSettings()
     d.set_drive_settings(DriveSettings(pin2=False))
@@ -461,7 +468,9 @@ def test_altair_tg43_is_limited_to_8_inch_writes_and_resets_on_profile_change(
     expected = DriveSettings(50000, 10000, 20, 5000, tg43=True)
     assert d.drive_settings == expected and "TG43" in d.settings_hint.text()
     assert not d.allow_writes.isChecked()
-    restored = DriveSettingsDialog(expected, d, mits_format=d.mits_format)
+    restored = DriveSettingsDialog(
+        expected, d, drive_size="8", mits_format=d.mits_format
+    )
     assert restored.pin2.currentData() == "tg43"
     restored.pin2.setCurrentIndex(restored.pin2.findData(True))
     assert restored.get_settings() == DriveSettings(50000, 10000, 20, 5000, True)
@@ -471,7 +480,9 @@ def test_altair_tg43_is_limited_to_8_inch_writes_and_resets_on_profile_change(
     assert d.drive_settings == DriveSettings(50000, 10000, 20, 5000)
     assert "TG43" not in d.settings_hint.text()
     for fmt in (None, "mits.mini", "h17.40.ss", "northstar.fm.ss"):
-        normal = DriveSettingsDialog(d.drive_settings, d, mits_format=fmt)
+        normal = DriveSettingsDialog(
+            d.drive_settings, d, drive_size="5.25", mits_format=fmt
+        )
         assert normal.pin2.findData("tg43") == -1
     d.format_combo.setCurrentIndex(d.format_combo.findData("mits.8"))
     assert not d.drive_settings.tg43
@@ -486,7 +497,9 @@ def test_altair_tg43_is_limited_to_8_inch_writes_and_resets_on_profile_change(
 
 def test_timing_dropdown_tracks_manual_edits_defaults_and_session_reload(drive_dialog):
     def settings_dialog(settings):
-        return DriveSettingsDialog(settings, drive_dialog, mits_format="mits.8")
+        return DriveSettingsDialog(
+            settings, drive_dialog, drive_size="8", mits_format="mits.8"
+        )
 
     dialog = settings_dialog(DriveSettings(tg43=True))
     dialog.show()
@@ -522,7 +535,7 @@ def test_timing_dropdown_tracks_manual_edits_defaults_and_session_reload(drive_d
 
 def test_drive_write_guard_fields_round_trip_without_changing_pin(drive_dialog):
     current = DriveSettings(min_pre_write_us=150, min_post_write_us=1200, pin2=False)
-    dialog = DriveSettingsDialog(current, drive_dialog)
+    dialog = DriveSettingsDialog(current, drive_dialog, drive_size="3.5")
     assert dialog.get_settings() == current
     assert dialog.timing_preset.currentIndex() == -1
     assert "Post-write ≥ 1200 µs" in current.summary
@@ -530,3 +543,51 @@ def test_drive_write_guard_fields_round_trip_without_changing_pin(drive_dialog):
     assert dialog.get_settings().min_pre_write_us == 500
     dialog.timing_preset.setCurrentText("Board defaults")
     assert dialog.get_settings() == DriveSettings(pin2=False)
+
+
+@pytest.mark.parametrize(
+    "size,models",
+    [
+        ("3.5", {"Sony MP-F53W", "TEAC FD-35HFN-22"}),
+        (
+            "5.25",
+            {
+                "Shugart SA400",
+                "Tandon TM100-1 / -2",
+                "TEAC FD-55A / B",
+                "TEAC FD-55E / F / G",
+                "Panasonic JU-475-2",
+            },
+        ),
+        ("8", {"Shugart SA800 / SA801", "Shugart SA850 / SA851"}),
+    ],
+)
+def test_timing_presets_follow_drive_size_and_restore_exact_choices(
+    drive_dialog, monkeypatch, size, models
+):
+    d = drive_dialog
+    d.size_combo.setCurrentIndex(d.size_combo.findData(size))
+    d.set_drive_settings(DriveSettings(pin2=False))
+
+    def choose(dialog):
+        combo = dialog.timing_preset
+        assert {combo.itemText(i) for i in range(combo.count())} == {
+            "Belt drive",
+            "Board defaults",
+            *models,
+        }
+        for name in sorted(models):
+            combo.setCurrentText(name)
+            settings = dialog.get_settings()
+            assert settings.pin2 is False and not settings.tg43
+            restored = DriveSettingsDialog(settings, d, drive_size=size)
+            assert restored.timing_preset.currentText() == name
+            assert restored.get_settings() == settings
+            assert restored.sizeHint().width() < 500
+            restored.reject()
+        return 1
+
+    monkeypatch.setattr(DriveSettingsDialog, "exec", choose)
+    d.settings_button.click()
+    assert d.drive_settings.active and d.drive_settings.pin2 is False
+    assert not d.allow_writes.isChecked()
