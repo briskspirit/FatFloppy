@@ -31,17 +31,35 @@ def sector_dump(data: bytes) -> str:
     return "\n".join(lines)
 
 
+class _InspectorPane(QWidget):
+    def minimumSizeHint(self):  # noqa: N802
+        # A dock splitter only sees the single-line minimum of a wrapped
+        # caption. Reserve its actual height before laying out the byte rows.
+        size = super().minimumSizeHint()
+        width = max(size.width(), self.width())
+        size.setHeight(max(size.height(), self.layout().minimumHeightForWidth(width)))
+        return size
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        if event.oldSize().width() != event.size().width():
+            self.updateGeometry()
+
+
 class SectorInspector(QDockWidget):
     def __init__(self, parent):
         super().__init__("Sector Inspector", parent)
         self.setObjectName("SectorInspectorDock")
-        pane = QWidget()
+        pane = _InspectorPane()
         layout = QVBoxLayout(pane)
         layout.setContentsMargins(6, 2, 6, 6)
         layout.setSpacing(4)
         self.tools = QToolBar()
         self.tools.setMovable(False)
-        self.tools.setStyleSheet("QToolBar { border: none; }")
+        self.tools.setStyleSheet(
+            "QToolBar { border: none; padding: 0; spacing: 1px; }"
+            "QToolButton { padding: 5px 3px; }"
+        )
         self.previous = self.tools.addAction("Previous")
         self.next = self.tools.addAction("Next")
         self.tools.addSeparator()
@@ -67,6 +85,19 @@ class SectorInspector(QDockWidget):
         self.setWidget(pane)
         self.sector: Optional[DecodedSector] = None
         self.clear()
+
+    def set_dump_font(self, font):
+        """Reserve six complete rows and both byte columns at the active font."""
+        self.dump.setFont(font)
+        metrics = self.dump.fontMetrics()
+        margins = int(2 * self.dump.document().documentMargin()) + 2
+        row = sector_dump(bytes(ROW_BYTES))
+        self.dump.setMinimumSize(
+            metrics.horizontalAdvance(row)
+            + self.dump.verticalScrollBar().sizeHint().width()
+            + margins,
+            6 * metrics.lineSpacing() + margins,
+        )
 
     def copy_hex(self):
         if self.sector and self.sector.data is not None:

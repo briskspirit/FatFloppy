@@ -184,3 +184,42 @@ def test_keypad_enter_opens_focused_child_of_split_hit(sector_window):
     QTest.keyClick(dialog.results, Qt.Key.Key_Enter, Qt.KeyboardModifier.KeypadModifier)
     assert not dialog.isVisible()
     assert w.disk_map.selected_lba == child.target[1].lba
+
+
+def test_narrow_find_keeps_query_wide_and_reflows_back(sector_window):
+    from PyQt6.QtWidgets import QApplication
+
+    dialog = sector_window.search
+    dialog.open_find()
+    dialog.resize(490, 290)
+    dialog.scope.setCurrentText(CONTENTS)
+    dialog.encoding.setCurrentText("Hex")
+    dialog.query.setText("FC FD FE FF 00 01 ?? 03")
+    QApplication.processEvents()
+    assert dialog.query.width() >= dialog.query.sizeHint().width()
+    assert dialog.query.geometry().top() > dialog.encoding.geometry().bottom()
+    assert not dialog.query.geometry().intersects(dialog.find.geometry())
+    dialog.resize(960, 410)
+    QApplication.processEvents()
+    assert dialog.query.geometry().center().y() in range(
+        dialog.encoding.y(), dialog.encoding.geometry().bottom() + 1
+    )
+    assert dialog.query.text() == "FC FD FE FF 00 01 ?? 03"
+
+
+def test_compact_inspector_keeps_six_complete_rows_after_wrapping(sector_window):
+    from PyQt6.QtWidgets import QApplication
+
+    w = sector_window
+    w.resize(880, 555)
+    dialog = find(w, CONTENTS, "sample")
+    dialog.navigate()
+    inspector = w.sectors.inspector
+    inspector.location.setText("File range\nSector range")
+    QApplication.processEvents()
+    dump = inspector.dump
+    assert dump.horizontalScrollBar().maximum() == 0
+    assert (
+        dump.viewport().visibleRegion().boundingRect().height()
+        >= 6 * dump.cursorRect().height()
+    )

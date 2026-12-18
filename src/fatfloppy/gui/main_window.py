@@ -1568,7 +1568,7 @@ class FileBrowserApp(QMainWindow):
         self.file_list.setFont(self.app_font)
         self.text_viewer.setFont(self.app_font)
         self.hex_viewer.setFont(self.app_font)
-        self.sectors.inspector.dump.setFont(self.app_font)
+        self.sectors.inspector.set_dump_font(self.app_font)
 
         self.logger.info(
             f"Final font in use: {self.app_font.family()}, "

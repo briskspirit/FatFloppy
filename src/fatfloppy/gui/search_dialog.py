@@ -3,6 +3,7 @@
 from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtGui import QKeySequence
 from PyQt6.QtWidgets import (
+    QBoxLayout,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -38,7 +39,10 @@ class SearchDialog(QDialog):
         self.setWindowTitle("Find on Disk")
         self.resize(720, 400)
         layout = QVBoxLayout(self)
-        inputs = QHBoxLayout()
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(6)
+        self.controls = QHBoxLayout()
+        self.controls.setSpacing(4)
         self.scope = QComboBox()
         self.scope.setAccessibleName("Search in")
         self.scope.addItems([NAMES, CONTENTS, DISK])
@@ -51,9 +55,15 @@ class SearchDialog(QDialog):
         self.case = QCheckBox("Match case")
         self.find = QPushButton("Find")
         self.find.setDefault(True)
-        for widget in (self.scope, self.query, self.encoding, self.case, self.find):
-            inputs.addWidget(widget)
-        layout.addLayout(inputs)
+        self.options = QHBoxLayout()
+        for widget in (self.scope, self.encoding, self.case):
+            self.options.addWidget(widget)
+        self.pattern = QHBoxLayout()
+        self.pattern.addWidget(self.query, 1)
+        self.pattern.addWidget(self.find)
+        self.controls.addLayout(self.options)
+        self.controls.addLayout(self.pattern, 1)
+        layout.addLayout(self.controls)
         self.hint = QLabel()
         self.hint.setWordWrap(True)
         layout.addWidget(self.hint)
@@ -62,7 +72,8 @@ class SearchDialog(QDialog):
         self.results.setHeaderLabels(["Location", "File offset", "Sector", "Bytes"])
         self.results.setUniformRowHeights(True)
         self.results.setExpandsOnDoubleClick(False)
-        self.results.setColumnWidth(0, 230)
+        self._location_width = 230
+        self.results.setColumnWidth(0, self._location_width)
         for column in (1, 2):
             self.results.header().setSectionResizeMode(
                 column, QHeaderView.ResizeMode.ResizeToContents
@@ -96,6 +107,29 @@ class SearchDialog(QDialog):
         self.query.textChanged.connect(self.clear_results)
         self.case.toggled.connect(self.clear_results)
         self._options()
+
+    def _fit_controls(self):
+        # Keep a full query field even with the encoding selector visible.
+        width = self.layout().contentsRect().width()
+        preferred = (
+            self.options.sizeHint().width()
+            + self.pattern.sizeHint().width()
+            + self.controls.spacing()
+        )
+        compact = width < preferred
+        self.controls.setDirection(
+            QBoxLayout.Direction.TopToBottom
+            if compact
+            else QBoxLayout.Direction.LeftToRight
+        )
+        # Leave room for byte previews, respecting manual column adjustments.
+        if self.results.columnWidth(0) == self._location_width:
+            self._location_width = 150 if compact else 230
+            self.results.setColumnWidth(0, self._location_width)
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        self._fit_controls()
 
     def eventFilter(self, obj, event):  # noqa: N802
         # Consume Return here before the dialog can invoke its default Find
@@ -136,6 +170,7 @@ class SearchDialog(QDialog):
         names = mode == NAMES
         is_hex = not names and self.encoding.currentText() == "Hex"
         self.encoding.setVisible(not names)
+        self._fit_controls()
         self.case.setEnabled(not is_hex)
         self.query.setPlaceholderText(
             "Name or *.COM" if names else ("41 ?? 43" if is_hex else "Text to find")
