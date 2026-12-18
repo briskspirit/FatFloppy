@@ -5,6 +5,7 @@ from dataclasses import replace
 import pytest
 from greaseweazle.tools.util import with_drive_selected
 
+from fatfloppy.core import greaseweazle_transport as transport
 from fatfloppy.core.controller import DiskController
 from fatfloppy.core.drive_presets import timing_presets
 from fatfloppy.core.drive_settings import temporary_drive_settings
@@ -194,3 +195,43 @@ def test_turnaround_can_precede_read_ready(monkeypatch, spec):
 
     _run(board, settings, reverse)
     assert board.reversals == 1
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [s for s in MODELS if s.heads > 1],
+    ids=lambda s: f"{s.preset}-{s.recording}",
+)
+def test_read_both_sides_without_stepping(monkeypatch, spec):
+    board, _, settings = _setup(monkeypatch, spec)
+
+    def switch_and_read(unit):
+        for head in (1, 0):
+            unit.seek(0, head)
+            unit.read_track(revs=1, ticks=3 * board.ticks)
+
+    _run(board, settings, switch_and_read)
+    assert board.reads == {(0, 1): 1, (0, 0): 1} and not board.steps
+
+
+def test_switch_wait_is_once_per_side_and_survives_a_repeat_seek(monkeypatch):
+    spec = next(s for s in MODELS if s.preset == "TEAC FD-35HFN-22")
+    board, _, settings = _setup(monkeypatch, spec)
+    waits = []
+
+    def wait(seconds):
+        waits.append(seconds)
+        board._sleep(seconds)
+
+    monkeypatch.setattr(transport, "sleep", wait)
+
+    def capture(unit):
+        unit.seek(0, 1)
+        unit.seek(0, 1)
+        unit.read_track(revs=1, ticks=3 * board.ticks)
+        unit.read_track(revs=1, ticks=3 * board.ticks)
+        unit.seek(1, 1)
+        unit.read_track(revs=1, ticks=3 * board.ticks)
+
+    _run(board, settings, capture)
+    assert len(waits) == 1 and board.side_changes == 1

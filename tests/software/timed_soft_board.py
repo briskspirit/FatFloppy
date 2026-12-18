@@ -9,6 +9,8 @@ from dataclasses import dataclass
 
 from greaseweazle.usb import Cmd
 
+from fatfloppy.core import greaseweazle_transport as transport
+
 from .drive_mechanics import StepperMechanism
 from .greaseweazle_board import SimulatedBoard
 
@@ -30,6 +32,7 @@ class Mechanism:
     # When no distinct turnaround is given, wait for full settling.
     reverse_us: int = 0
     post_to_head_us: int = 0
+    read_after_head_us: int = 100
 
 
 MODELS = (
@@ -62,6 +65,7 @@ MODELS = (
         post_us=650,
         reverse_us=6001,
         post_to_head_us=651,
+        read_after_head_us=101,
     ),
     # Tandon TM100-2, Fig. 3-2.
     Mechanism(
@@ -169,6 +173,10 @@ class TimedSoftBoard(StepperMechanism, SimulatedBoard):
         self.direction = 0
         self.reversals = 0
         super().__init__(monkeypatch, pf, data, rpm=spec.rpm, **kwargs)
+        monkeypatch.setattr(transport, "sleep", self._sleep)
+
+    def _sleep(self, seconds):
+        self.elapsed_us += round(seconds * 1_000_000)
 
     def write(self, data):
         if self._writing:
@@ -198,6 +206,12 @@ class TimedSoftBoard(StepperMechanism, SimulatedBoard):
         if change:
             self.side_changed = self.elapsed_us
             self.side_changes += 1
+        if (
+            command == Cmd.ReadFlux
+            and self.side_changed is not None
+            and self.elapsed_us - self.side_changed < self.spec.read_after_head_us
+        ):
+            raise OSError(f"{self.model} read before head switch settled")
         if command == Cmd.WriteFlux and self.side_changed is not None:
             self.elapsed_us = max(self.elapsed_us, self.side_changed + self.delays[5])
             if self.elapsed_us - self.side_changed < self.spec.pre_us:

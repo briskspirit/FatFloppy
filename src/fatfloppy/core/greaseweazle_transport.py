@@ -1,5 +1,6 @@
 """Open a board without the command-line client's exits or unbounded reads."""
 
+from time import sleep
 from typing import Optional
 
 from greaseweazle import usb
@@ -28,7 +29,23 @@ class DrivePort(Serial):
 class DriveUnit(usb.Unit):
     """Bound index-counted reads even when the USB stream never goes quiet."""
 
+    _selected_head: Optional[int] = None
+    _wait_for_read = False
+
+    def seek(self, cyl: int, head: int) -> None:
+        if self._selected_head != head:
+            self._wait_for_read = True
+        super().seek(cyl, head)
+        self._selected_head = head
+
     def read_track(self, revs: int, ticks: int = 0, nr_retries: int = 5):
+        # Firmware 1.6 delays only writes on CMD_HEAD. The JU-475-2
+        # (§2.2.7) and FD-35HFN-22 (§8.3.7) also need time before
+        # reading, even with no cylinder motion. Allow >100 µs without
+        # relying on USB latency. Same-side retries need no extra wait.
+        if self._wait_for_read:
+            sleep(0.000150)
+            self._wait_for_read = False
         if ticks or not revs:
             # Explicitly timed captures have their own completion rules.
             return super().read_track(revs, ticks, nr_retries)
