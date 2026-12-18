@@ -3,7 +3,6 @@ import copy
 import shutil
 import tempfile
 from collections.abc import Callable
-from contextlib import nullcontext
 from contextvars import ContextVar
 from dataclasses import replace
 from hashlib import sha256
@@ -456,6 +455,9 @@ class DiskController:
         """
         Formats disk media using a specified format profile.
 
+        On a mounted physical floppy this only resets the filesystem on a
+        confirmed recording layout. It cannot low-level format blank tracks.
+
         Args:
             format_name: Name of the format profile to use.
             volume_label: Volume label to apply to the formatted disk.
@@ -474,8 +476,10 @@ class DiskController:
             return self._format_new_image(
                 file_path, format_name, volume_label, disk_type
             )
-        else:
-            return self._format_existing_disk(format_name, volume_label)
+        if file_path is not None and self.driver.driver_category == "physical":
+            self.logger.error("Cannot create an image by formatting a mounted drive")
+            return False
+        return self._format_existing_disk(format_name, volume_label)
 
     def get_allocated_units(self) -> list[int]:
         """
@@ -1518,14 +1522,10 @@ class DiskController:
             else:
                 filesystem_handler = fs_class(self.disk)
 
-            scope = (
-                self.driver.formatting()
-                if self.driver.driver_category == "physical"
-                else nullcontext()
-            )
-            with scope:
-                filesystem_handler.format_fs(profile, volume_label=volume_label)
-                self.flush()
+            # Filesystem formatters only replace metadata. Keep the normal
+            # preflight and disk-swap checks even on fully populated tracks.
+            filesystem_handler.format_fs(profile, volume_label=volume_label)
+            self.flush()
             self.filesystem = filesystem_handler
             self.physical_format = self.disk.physical_format
             self.active_filesystem_config = profile.filesystem_config
@@ -1654,6 +1654,9 @@ class DiskController:
         Returns:
             True if formatting succeeded, False otherwise.
         """
+        if not self.disk or not self.driver:
+            self.logger.error("No disk opened to format")
+            return False
         if getattr(self.driver, "read_only", False) is True:
             self.logger.error("Cannot format read-only media")
             return False
@@ -1665,11 +1668,33 @@ class DiskController:
             )
             return False
 
-        if not self.disk or not self.driver:
-            self.logger.error("No disk opened to format")
-            return False
-
-        profile = self._resolve_format_profile(format_name)
+        if self.driver.driver_category == "physical":
+            # Never infer a destructive request from a typo or change geometry
+            # while there are buffered edits to the currently mounted disk.
+            profile = self.get_format_by_name(format_name)
+            compatible, error = self.driver.prepare_for_format_application(
+                {"format_name": format_name}
+            )
+            if not compatible or not profile:
+                self.logger.error("Invalid physical format request: %s", error)
+                return False
+            geometry = profile.physical_format
+            if (
+                self.driver.dirty
+                or self.write_block_reason
+                or not self.driver.verify_writes
+                or not self.driver.using_custom_diskdef
+                or self.driver.measured_rpm != geometry.rpm
+                or self.disk.physical_format != geometry
+                or self.driver.physical_format != geometry
+            ):
+                self.logger.error(
+                    "Physical filesystem formatting requires a clean, writable "
+                    "disk with matching geometry, speed and write verification"
+                )
+                return False
+        else:
+            profile = self._resolve_format_profile(format_name)
         if not profile:
             return False
 
