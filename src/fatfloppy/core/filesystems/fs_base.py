@@ -1,12 +1,13 @@
 import datetime
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any, ClassVar, Optional
 
 from ..disk import Disk
 from ..format_profile import FormatProfile
+from ..ownership import FileSpan
 from ..physical_format import PhysicalFormat
 from ..utils.logging_config import get_logger
 
@@ -317,6 +318,14 @@ class Filesystem(ABC):
             Returns an empty list if the file doesn't exist or has no allocated units.
         """
         raise NotImplementedError
+
+    def iter_file_spans(self, _path: str) -> Iterator[FileSpan]:
+        """Yield exact stored-byte mappings in file order when available.
+
+        Plugins without this capability retain filename and raw sector search.
+        An absent mapping must never be guessed from allocation unit numbers.
+        """
+        return iter(())
 
     @abstractmethod
     def get_free_space(self) -> tuple[int, int]:
