@@ -1317,7 +1317,9 @@ class H17ImageDriver(DiskIODriver):
 
                     # NOTE: This is the physical position in the file, NOT the logical sector number
                     file_position = data[offset + 1]
-                    error_status = struct.unpack(">I", data[offset + 2 : offset + 6])[0]
+                    # Draft subheaders contain a one-byte error field. The
+                    # following two bytes give the physical record length.
+                    error_status = data[offset + 2]
 
                     # Calculate sector data size from track length
                     bytes_per_sector = track_length // H17_SECTORS_PER_TRACK
