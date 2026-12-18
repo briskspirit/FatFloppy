@@ -51,12 +51,7 @@ class HardSectorWriteDialog(DriveSelectionDialog):
         self.ok_button.setText("Review write…")
         self.ok_button.setEnabled(False)
         self.allow_writes.toggled.connect(self.ok_button.setEnabled)
-        self.drive_combo.currentIndexChanged.connect(self._reset_consent)
-        self.device.textChanged.connect(self._reset_consent)
         self.adjustSize()
-
-    def _reset_consent(self):
-        self.allow_writes.setChecked(False)
 
     def _update_access_hint(self):
         self.access_hint.setText(

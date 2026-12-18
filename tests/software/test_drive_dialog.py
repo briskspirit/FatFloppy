@@ -157,19 +157,25 @@ def test_drive_overrides_never_follow_a_different_port_or_drive(drive_dialog):
     restored = DriveSettings(motor_ms=1500, pin2=True)
     d.device.setText("COM4")
     d.set_drive_settings(restored)
+    d.allow_writes.setChecked(True)
     d.size_combo.setCurrentIndex(d.size_combo.findData("5.25"))
+    assert not d.drive_settings.active and not d.allow_writes.isChecked()
+    d.set_drive_settings(restored)
     d.format_combo.setCurrentIndex(d.format_combo.findData("ibm_5.25_360k"))
     d.double_step.setChecked(True)
     assert d.drive_settings == restored
     assert d.settings_hint.text() == restored.summary
 
+    d.double_step.setChecked(False)
     for drive in ("B", "0", "3", "A"):
+        d.allow_writes.setChecked(True)
         d.drive_combo.setCurrentIndex(d.drive_combo.findData(drive))
-        assert not d.drive_settings.active
+        assert not d.drive_settings.active and not d.allow_writes.isChecked()
         assert d.settings_hint.text() == DriveSettings().summary
         d.set_drive_settings(restored)
+    d.allow_writes.setChecked(True)
     d.device.setText("COM7")
-    assert not d.drive_settings.active
+    assert not d.drive_settings.active and not d.allow_writes.isChecked()
     d.set_drive_settings(restored)
     d.device.clear()
     assert not d.drive_settings.active
@@ -470,8 +476,9 @@ def test_altair_tg43_is_limited_to_8_inch_writes_and_resets_on_profile_change(
     d.format_combo.setCurrentIndex(d.format_combo.findData("mits.8"))
     assert not d.drive_settings.tg43
     d.set_drive_settings(expected)
+    d.allow_writes.setChecked(True)
     d.device.setText("COM7")
-    assert not d.drive_settings.active
+    assert not d.drive_settings.active and not d.allow_writes.isChecked()
     d.set_drive_settings(expected)
     d.size_combo.setCurrentIndex(d.size_combo.findData("5.25"))
     assert not d.drive_settings.tg43

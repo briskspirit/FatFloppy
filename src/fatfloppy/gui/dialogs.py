@@ -445,7 +445,9 @@ class DriveSelectionDialog(QDialog):
         self.settings_hint.setText(settings.summary)
         self.adjustSize()
 
-    def _clear_drive_settings(self) -> None:
+    def _reset_drive_target(self) -> None:
+        """The new mechanism may have different timing and pin 2 wiring."""
+        self.allow_writes.setChecked(False)
         if self.drive_settings.active:
             self.set_drive_settings(DriveSettings())
 
@@ -572,8 +574,6 @@ class DriveSelectionDialog(QDialog):
         self.settings_hint.setWordWrap(True)
         settings.addWidget(self.settings_hint, 1)
         layout.addLayout(settings)
-        self.device.textChanged.connect(self._clear_drive_settings)
-        self.drive_combo.currentIndexChanged.connect(self._clear_drive_settings)
 
     def _init_ui(self) -> None:
         """Keep the drive selection and buttons visible on smaller screens."""
@@ -597,6 +597,9 @@ class DriveSelectionDialog(QDialog):
         self.access_hint.setWordWrap(True)
         main_layout.addWidget(self.access_hint)
         self.allow_writes.toggled.connect(self._update_access_hint)
+        self.device.textChanged.connect(self._reset_drive_target)
+        self.drive_combo.currentIndexChanged.connect(self._reset_drive_target)
+        self.size_combo.currentIndexChanged.connect(self._reset_drive_target)
         self._update_access_hint()
         self._create_buttons(main_layout)
         self.ok_button.setText("Open")
