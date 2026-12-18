@@ -5,9 +5,12 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QDialogButtonBox
 
-from fatfloppy.gui.dialogs import DriveSelectionDialog
+from fatfloppy.core.drive_settings import DriveSettings
+from fatfloppy.gui.dialogs import DriveSelectionDialog, DriveSettingsDialog
 
 
 @pytest.fixture
@@ -83,3 +86,83 @@ def test_custom_geometry_scrolls_and_the_access_warning_matches_the_session(
     assert d.params_area.verticalScrollBar().maximum() > 0
     d.format_combo.setCurrentIndex(0)
     assert d.params_area.isHidden()
+
+
+def test_drive_settings_commit_only_when_accepted(drive_dialog):
+    d = drive_dialog
+    d.show()
+    assert d.drive_settings == DriveSettings()
+    assert d.settings_hint.text() == d.drive_settings.summary
+    initial = DriveSettings(step_us=8000, pin2=False)
+    d.set_drive_settings(initial)
+    loaded = []
+
+    def edit(button):
+        dialog = QApplication.activeModalWidget()
+        loaded.append(dialog.get_settings())
+        dialog.belt_button.click()
+        dialog.findChild(QDialogButtonBox).button(button).click()
+
+    QTimer.singleShot(0, lambda: edit(QDialogButtonBox.StandardButton.Cancel))
+    d.settings_button.click()
+    assert d.drive_settings == initial
+    assert d.settings_hint.text() == initial.summary
+
+    QTimer.singleShot(0, lambda: edit(QDialogButtonBox.StandardButton.Ok))
+    d.settings_button.click()
+    assert loaded == [initial, initial]
+    assert d.drive_settings == DriveSettings(
+        select_us=50000, step_us=25000, settle_ms=15, motor_ms=1000, pin2=False
+    )
+    assert d.settings_hint.isVisible()
+    assert d.settings_hint.text() == d.drive_settings.summary
+    assert not d.allow_writes.isChecked()
+    assert d.get_selection() == ("A", "3.5", {})
+
+
+def test_delay_overrides_distinguish_board_default_from_zero(drive_dialog):
+    dialog = DriveSettingsDialog(DriveSettings(), drive_dialog)
+    dialog.show()
+    fields = (dialog.select_us, dialog.step_us, dialog.settle_ms, dialog.motor_ms)
+    for field in fields:
+        assert (field.minimum(), field.maximum()) == (-1, 65535)
+        assert field.text() == "Board default"
+    dialog.belt_button.click()
+    assert dialog.get_settings().pin2 is None
+    dialog.select_us.setValue(0)
+    dialog.step_us.setValue(65535)
+    dialog.motor_ms.selectAll()
+    QTest.keyClick(dialog.motor_ms, Qt.Key.Key_Backspace)
+    dialog.pin2.setCurrentIndex(dialog.pin2.findText("High (H)"))
+    assert dialog.get_settings() == DriveSettings(
+        select_us=0, step_us=65535, settle_ms=15, motor_ms=None, pin2=True
+    )
+    dialog.pin2.setCurrentIndex(dialog.pin2.findText("Low (L)"))
+    assert dialog.get_settings().pin2 is False
+    dialog.reset_button.click()
+    assert dialog.get_settings() == DriveSettings()
+    assert dialog.pin2.currentText() == "Unchanged"
+    dialog.reject()
+
+
+def test_drive_overrides_never_follow_a_different_port_or_drive(drive_dialog):
+    d = drive_dialog
+    restored = DriveSettings(motor_ms=1500, pin2=True)
+    d.device.setText("COM4")
+    d.set_drive_settings(restored)
+    d.size_combo.setCurrentIndex(d.size_combo.findData("5.25"))
+    d.format_combo.setCurrentIndex(d.format_combo.findData("ibm_5.25_360k"))
+    d.double_step.setChecked(True)
+    assert d.drive_settings == restored
+    assert d.settings_hint.text() == restored.summary
+
+    for drive in ("B", "0", "3", "A"):
+        d.drive_combo.setCurrentIndex(d.drive_combo.findData(drive))
+        assert not d.drive_settings.active
+        assert d.settings_hint.text() == DriveSettings().summary
+        d.set_drive_settings(restored)
+    d.device.setText("COM7")
+    assert not d.drive_settings.active
+    d.set_drive_settings(restored)
+    d.device.clear()
+    assert not d.drive_settings.active

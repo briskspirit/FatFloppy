@@ -22,6 +22,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..core.drive_settings import DriveSettings
+
 logger = logging.getLogger(__name__)
 
 
@@ -224,6 +226,99 @@ def _populate_params_from_profile(profile: Any, widgets: dict[str, QWidget]) -> 
         logger.error(f"Error setting format parameters from profile: {e}")
 
 
+class DriveSettingsDialog(QDialog):
+    """Edit session overrides without connecting to a Greaseweazle."""
+
+    def __init__(self, settings: DriveSettings, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Drive settings")
+        self.setMinimumWidth(380)
+        layout = QVBoxLayout(self)
+        timing = QGroupBox("Drive timing")
+        form = QFormLayout(timing)
+        self.select_us = self._delay(form, "Drive select (µs)")
+        self.step_us = self._delay(form, "Step interval (µs)")
+        self.settle_ms = self._delay(form, "Head settle (ms)")
+        self.motor_ms = self._delay(form, "Motor spin-up (ms)")
+        self.belt_button = QPushButton("Belt drive preset")
+        self.belt_button.setAutoDefault(False)
+        self.belt_button.clicked.connect(self._belt_preset)
+        form.addRow(self.belt_button)
+        layout.addWidget(timing)
+
+        pin_form = QFormLayout()
+        self.pin2 = QComboBox()
+        self.pin2.addItem("Unchanged", None)
+        self.pin2.addItem("High (H)", True)
+        self.pin2.addItem("Low (L)", False)
+        pin_form.addRow("Pin 2", self.pin2)
+        layout.addLayout(pin_form)
+        hint = QLabel(
+            "Pin 2 behavior varies by drive. Check the drive manual before changing it."
+        )
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        self.reset_button = buttons.addButton(
+            "Use board defaults", QDialogButtonBox.ButtonRole.ResetRole
+        )
+        self.reset_button.setAutoDefault(False)
+        self.reset_button.clicked.connect(lambda: self._load(DriveSettings()))
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self._load(settings)
+
+    @staticmethod
+    def _delay(form: QFormLayout, label: str) -> QSpinBox:
+        spin = QSpinBox()
+        spin.setRange(-1, 65535)
+        spin.setSpecialValueText("Board default")
+        spin.setToolTip(
+            "Clear the field to use the board setting. Zero means no delay."
+        )
+
+        def clear_if_empty(text):
+            if not text:
+                spin.setValue(-1)
+                spin.selectAll()
+
+        spin.lineEdit().textEdited.connect(clear_if_empty)
+        form.addRow(label, spin)
+        return spin
+
+    def _load(self, settings: DriveSettings) -> None:
+        for spin, delay in (
+            (self.select_us, settings.select_us),
+            (self.step_us, settings.step_us),
+            (self.settle_ms, settings.settle_ms),
+            (self.motor_ms, settings.motor_ms),
+        ):
+            spin.setValue(-1 if delay is None else delay)
+        self.pin2.setCurrentIndex(self.pin2.findData(settings.pin2))
+
+    def _belt_preset(self) -> None:
+        self.select_us.setValue(50000)
+        self.step_us.setValue(25000)
+        self.settle_ms.setValue(15)
+        self.motor_ms.setValue(1000)
+
+    def get_settings(self) -> DriveSettings:
+        def delay(spin):
+            return None if spin.value() == -1 else spin.value()
+
+        return DriveSettings(
+            select_us=delay(self.select_us),
+            step_us=delay(self.step_us),
+            settle_ms=delay(self.settle_ms),
+            motor_ms=delay(self.motor_ms),
+            pin2=self.pin2.currentData(),
+        )
+
+
 class DriveSelectionDialog(QDialog):
     """A dialog for selecting a floppy drive and its format parameters."""
 
@@ -237,10 +332,27 @@ class DriveSelectionDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Open Physical Floppy")
         self.resize(480, 320)
+        self.drive_settings = DriveSettings()
 
         self.format_params_group: QGroupBox
         self.format_widgets: dict[str, QWidget]
         self._init_ui()
+
+    def set_drive_settings(self, settings: DriveSettings) -> None:
+        """Restore explicit choices only after selecting the target port and drive."""
+        self.drive_settings = settings
+        self.settings_hint.setText(settings.summary)
+        self.adjustSize()
+
+    def _clear_drive_settings(self) -> None:
+        if self.drive_settings.active:
+            self.set_drive_settings(DriveSettings())
+
+    def _edit_drive_settings(self) -> None:
+        dialog = DriveSettingsDialog(self.drive_settings, self)
+        if dialog.exec():
+            self.set_drive_settings(dialog.get_settings())
+        dialog.deleteLater()
 
     def get_selection(self) -> tuple[str, str, dict[str, Any]]:
         """
@@ -323,6 +435,17 @@ class DriveSelectionDialog(QDialog):
         )
         self.double_step.toggled.connect(self._update_format_list)
         layout.addWidget(self.double_step)
+        settings = QHBoxLayout()
+        self.settings_button = QPushButton("Drive settings…")
+        self.settings_button.setAutoDefault(False)
+        self.settings_button.clicked.connect(self._edit_drive_settings)
+        settings.addWidget(self.settings_button)
+        self.settings_hint = QLabel(self.drive_settings.summary)
+        self.settings_hint.setWordWrap(True)
+        settings.addWidget(self.settings_hint, 1)
+        layout.addLayout(settings)
+        self.device.textChanged.connect(self._clear_drive_settings)
+        self.drive_combo.currentIndexChanged.connect(self._clear_drive_settings)
 
     def _init_ui(self) -> None:
         """Keep the drive selection and buttons visible on smaller screens."""
