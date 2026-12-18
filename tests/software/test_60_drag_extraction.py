@@ -187,7 +187,7 @@ def test_recursive_extraction_sanitizes_each_level_and_preserves_source_names(
 
     assert sentinel.read_bytes() == b"valuable host data"
     outputs = {
-        str(path.relative_to(destination)): path.read_bytes()
+        path.relative_to(destination).as_posix(): path.read_bytes()
         for path in destination.rglob("*")
         if path.is_file()
     }
@@ -255,7 +255,7 @@ def test_drag_keeps_case_and_file_directory_collisions_separate(browser):
 
     assert len(drag.setMimeData.call_args.args[0].urls()) == 4
     outputs = {
-        str(path.relative_to(destination)): path.read_bytes()
+        path.relative_to(destination).as_posix(): path.read_bytes()
         for path in destination.rglob("*")
         if path.is_file()
     }

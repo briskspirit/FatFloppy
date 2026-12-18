@@ -308,7 +308,7 @@ def test_gui_extraction_uses_exact_sources_and_readable_host_names(
     else:
         w.file_manager._extract_directory("/", str(output))
         assert {
-            str(p.relative_to(output)): p.read_bytes()
+            p.relative_to(output).as_posix(): p.read_bytes()
             for p in output.rglob("*")
             if p.is_file()
         } == {"A_B": ROOT_DATA, "A/B": INNER_DATA}
