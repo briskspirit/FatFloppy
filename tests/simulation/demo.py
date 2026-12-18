@@ -4,6 +4,8 @@ From the checkout with FatFloppy and pytest installed:
     python -m tests.simulation.demo
     python -m tests.simulation.demo --northstar
     python -m tests.simulation.demo --h17
+    python -m tests.simulation.demo --altair
+    python -m tests.simulation.demo --altair-mini
 
 Only Greaseweazle I/O is simulated. Save As, extraction and editing host
 images still affect real files. Quit to discard the simulated floppy.
@@ -21,12 +23,14 @@ from pytest import MonkeyPatch
 
 from fatfloppy.core.filesystem_registry import FilesystemRegistry
 from fatfloppy.core.h17_recording import h17_geometry
+from fatfloppy.core.mits_recording import mits_geometry
 from fatfloppy.core.northstar import northstar_geometry
-from fatfloppy.gui import dialogs, h17_write, main_window, northstar_write
+from fatfloppy.gui import dialogs, h17_write, main_window, mits_write, northstar_write
 from fatfloppy.gui.main_window import FileBrowserApp
 from fatfloppy.gui.managers import settings_manager
 from tests.software.greaseweazle_board import SimulatedBoard
 from tests.software.h17_board import SiemensBoard
+from tests.software.mits_board import FD400Board, MiniDiskBoard
 from tests.software.sa400_board import SA400Board
 
 
@@ -41,11 +45,12 @@ class DemoPicker(dialogs.DriveSelectionDialog):
     """Make the single virtual endpoint explicit on every open."""
 
     recording = None
+    drive_inches = "5.25"
 
     def __init__(self, parent):
         super().__init__(parent)
         _select_virtual_drive(self)
-        self.size_combo.setCurrentIndex(self.size_combo.findData("5.25"))
+        self.size_combo.setCurrentIndex(self.size_combo.findData(self.drive_inches))
         self.size_combo.setEnabled(False)
         if self.recording:
             self.format_combo.setCurrentIndex(
@@ -63,6 +68,15 @@ class H17Picker(DemoPicker):
     recording = "h17.40.ss"
 
 
+class AltairPicker(DemoPicker):
+    recording = "mits.8"
+    drive_inches = "8"
+
+
+class MiniDiskPicker(DemoPicker):
+    recording = "mits.mini"
+
+
 class DemoTarget(northstar_write.NorthStarWriteDialog):
     """Keep write confirmations pointed at the same simulated endpoint."""
 
@@ -77,7 +91,21 @@ class H17Target(h17_write.H17WriteDialog):
         _select_virtual_drive(self)
 
 
-def create_demo(patch, directory: Path, northstar=False, h17=False):
+class MITSTarget(mits_write.MITSWriteDialog):
+    def __init__(self, recording, parent):
+        super().__init__(recording, parent)
+        _select_virtual_drive(self)
+
+
+def create_demo(
+    patch,
+    directory: Path,
+    northstar=False,
+    h17=False,
+    *,
+    altair=False,
+    altair_mini=False,
+):
     prefs = QtCore.QSettings(
         str(directory / "demo.ini"), QtCore.QSettings.Format.IniFormat
     )
@@ -85,7 +113,19 @@ def create_demo(patch, directory: Path, northstar=False, h17=False):
     patch.setattr(QtCore, "QSettings", lambda *_: prefs)
     patch.setattr(settings_manager, "QSettings", lambda *_: prefs)
     resources = Path(__file__).parents[1] / "resources"
-    if h17:
+    if altair:
+        picker = AltairPicker
+        data = (resources / "mits" / "lifeboat_cpm22_8inch.dsk").read_bytes()
+        board = FD400Board(
+            patch, mits_geometry(picker.recording, native=False), data, cold=True
+        )
+        board.delays = (50000, 10000, 20, 5000, *board.delays[4:])
+    elif altair_mini:
+        picker = MiniDiskPicker
+        data = (resources / "mits" / "synthetic_altair_mini.dsk").read_bytes()
+        board = MiniDiskBoard(patch, mits_geometry(picker.recording), data)
+        board.delays = (50000, 45000, 5, 1000, *board.delays[4:])
+    elif h17:
         picker = H17Picker
         data = (resources / "HDOS" / "HDOS_2-0_TEST.h8d").read_bytes()
         board = SiemensBoard(
@@ -111,6 +151,7 @@ def create_demo(patch, directory: Path, northstar=False, h17=False):
     patch.setattr(dialogs, "DriveSelectionDialog", picker)
     patch.setattr(northstar_write, "NorthStarWriteDialog", DemoTarget)
     patch.setattr(h17_write, "H17WriteDialog", H17Target)
+    patch.setattr(mits_write, "MITSWriteDialog", MITSTarget)
     image_recording = main_window.image_recording
 
     def matching_recording(controller):
@@ -141,11 +182,28 @@ def main():
         action="store_true",
         help="Use a 40-track Heathkit H17 drive loaded with HDOS 2.0 Software Tools.",
     )
+    medium.add_argument(
+        "--altair",
+        action="store_true",
+        help="Use an 8-inch Altair drive loaded with Lifeboat CP/M.",
+    )
+    medium.add_argument(
+        "--altair-mini",
+        action="store_true",
+        help="Use an Altair Mini Disk drive loaded with a synthetic DOS disk.",
+    )
     args, qt_args = parser.parse_known_args()
     app = QApplication([sys.argv[0], *qt_args])
     app.setApplicationName("FatFloppy drive simulation")
     with TemporaryDirectory() as tmp, MonkeyPatch.context() as patch:
-        window = create_demo(patch, Path(tmp), args.northstar, args.h17)
+        window = create_demo(
+            patch,
+            Path(tmp),
+            args.northstar,
+            args.h17,
+            altair=args.altair,
+            altair_mini=args.altair_mini,
+        )
         window.show()
         QtCore.QTimer.singleShot(0, window.open_physical_floppy)
         return app.exec()
