@@ -654,6 +654,13 @@ class DiskController:
             self.close_disk()
 
         try:
+            # A driver buffers the image during construction. Never pair that
+            # buffer with the version of a replacement that arrived mid-open.
+            opening_version = (
+                DiskIODriver._version(source)
+                if source and (disk_type or "").upper() != "PHYSICAL"
+                else None
+            )
             self.driver = DriverFactory.create(
                 disk_type,
                 source=source,
@@ -691,6 +698,13 @@ class DiskController:
 
             if getattr(self.driver, "file_path", None):
                 self.driver.remember_image()
+                if (
+                    opening_version is None
+                    or self.driver._mounted_version != opening_version
+                ):
+                    self.logger.error("Disk image changed while opening: %s", source)
+                    self.driver = None
+                    return False
             self.disk = Disk(self.driver)
             success = self._handle_format(format_info, drive_size)
 
