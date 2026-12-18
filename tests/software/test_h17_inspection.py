@@ -5,7 +5,7 @@ import pytest
 from fatfloppy.core.disk import Disk
 from fatfloppy.core.drivers.h17 import H17ImageDriver
 
-from .h17_fixtures import ORDER, blocks, make_draft, make_v2
+from .h17_fixtures import ORDER, blocks, checksum, make_draft, make_v2
 
 
 def _open(tmp_path, image):
@@ -89,3 +89,67 @@ def test_absent_draft_data_sync_cannot_expose_filler_bytes(tmp_path):
     assert "unreadable" in result.info.flags
     assert result.data is None
     assert disk.read_sector(0, 0, 0) == bytes(256)
+
+
+def _shorten_record(raw, position, length):
+    """Transfer bytes from one draft record to the next record's trailing gap."""
+    first = raw.index(bytes([0x12, position, 0, 0x01, 0x5E]))
+    second = first + 5 + 350
+    image = raw[: first + 3] + length.to_bytes(2, "big")
+    image += raw[first + 5 : first + 5 + length]
+    image += raw[second : second + 3] + (700 - length).to_bytes(2, "big")
+    image += raw[second + 5 : second + 355] + bytes(350 - length) + raw[second + 355 :]
+    return image
+
+
+def test_short_draft_sector_cannot_borrow_the_next_record(tmp_path):
+    raw, offsets = make_draft()
+    image = _shorten_record(raw, 0, 200)  # Only 180 payload bytes remain.
+    disk = _open(tmp_path, image)
+    assert disk.inspect_sector(0).data is None
+    with pytest.raises(OSError, match="no valid data location"):
+        disk.driver.write_sector(0, 0, 0, bytes(256))
+    for sector in (5, 1, 9):
+        original = offsets[(0, 0, sector)]
+        assert disk.inspect_sector(sector).data == raw[original : original + 256]
+
+    # A later edit still updates exactly the relocated payload and checksum.
+    replacement = bytes(range(256))
+    disk.driver.write_sector(0, 0, 5, replacement)
+    disk.flush()
+    position = offsets[(0, 0, 5)] - 150
+    expected = bytearray(image)
+    expected[position : position + 257] = replacement + bytes([checksum(replacement)])
+    assert (tmp_path / "inspect.h17disk").read_bytes() == expected
+
+
+def test_empty_draft_record_does_not_hide_an_earlier_interleaved_sector(tmp_path):
+    raw, offsets = make_draft()
+    disk = _open(tmp_path, _shorten_record(raw, 5, 0))
+    # Position 1 contained logical ID 5. The empty record would have held ID 7.
+    assert disk.inspect_sector(7).data is None
+    for sector in (5, 3):
+        original = offsets[(0, 0, sector)]
+        assert disk.inspect_sector(sector).data == raw[original : original + 256]
+
+
+def test_draft_header_sync_can_start_at_the_first_record_byte(tmp_path):
+    raw, offsets = make_draft()
+    start = raw.index(b"\x12\x00\x00\x01\x5e") + 5
+    # Move the eight-byte leading gap to the end of this physical record.
+    end = start + 350
+    image = raw[:start] + raw[start + 8 : end] + bytes(8) + raw[end:]
+    disk = _open(tmp_path, image)
+    original = offsets[(0, 0, 0)]
+    assert disk.inspect_sector(0).data == raw[original : original + 256]
+
+
+def test_oversize_draft_record_stops_at_track_boundary(tmp_path):
+    raw, offsets = make_draft()
+    image = bytearray(raw)
+    last = raw.index(b"\x12\x09\x00\x01\x5e")
+    image[last + 3 : last + 5] = (351).to_bytes(2, "big")
+    disk = _open(tmp_path, image)
+    assert disk.inspect_sector(9).data is None
+    original = offsets[(1, 0, 0)]
+    assert disk.inspect_sector(10).data == raw[original : original + 256]

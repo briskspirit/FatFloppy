@@ -1296,7 +1296,7 @@ class H17ImageDriver(DiskIODriver):
 
         Draft format structure:
         - Track Sub-block (0x11): ID, head, track, length[2]
-        - Sector Sub-block (0x12): ID, sector#, error_status[4], length[2], data[variable]
+        - Sector Sub-block (0x12): ID, position, error_status, length[2], data[variable]
 
         The sector data contains raw physical sector with variable-length gaps and timing bytes.
         We must dynamically search for sync bytes (0xFD) rather than using fixed offsets.
@@ -1334,11 +1334,9 @@ class H17ImageDriver(DiskIODriver):
                 )
 
                 offset += 5
-                track_offset = 0
-
-                # Parse sectors in this track
-                while track_offset < track_length and offset < len(data):
-                    if offset + 8 > len(data):
+                track_end = min(offset + track_length, len(data))
+                while offset < track_end:
+                    if offset + 5 > track_end:
                         self.logger.warning(
                             f"Incomplete sector header at offset {offset}"
                         )
@@ -1354,36 +1352,20 @@ class H17ImageDriver(DiskIODriver):
 
                     # NOTE: This is the physical position in the file, NOT the logical sector number
                     file_position = data[offset + 1]
-                    # Draft subheaders contain a one-byte error field. The
-                    # following two bytes give the physical record length.
                     error_status = data[offset + 2]
-
-                    # Calculate sector data size from track length
-                    bytes_per_sector = track_length // H17_SECTORS_PER_TRACK
-                    sector_length = bytes_per_sector - 6  # Subtract header bytes
-
-                    # A crafted track_length of 1..9 yields a non-positive
-                    # sector_length; without this guard the loop makes no forward
-                    # progress and hangs (audit h17.py:1188/1311).
-                    if sector_length <= 0:
-                        self.logger.error(
-                            f"Invalid track_length {track_length} (sector_length="
-                            f"{sector_length}); aborting track parse"
-                        )
-                        break
+                    sector_length = struct.unpack_from(">H", data, offset + 3)[0]
 
                     self.logger.debug(
                         f"Sector sub-block: file_position={file_position} status=0x{error_status:08X} "
                         f"data_length={sector_length} at offset {offset}"
                     )
 
-                    offset += 6
-                    track_offset += 6
-
-                    # Read sector data (variable length in draft format)
-                    if offset + sector_length > len(data):
+                    # Physical records vary in length. Limit sync searches,
+                    # payload and checksum offsets to this record alone.
+                    offset += 5
+                    if offset + sector_length > track_end:
                         self.logger.error(
-                            f"Sector data extends beyond block boundary at offset {offset}"
+                            f"Sector data extends beyond track at offset {offset}"
                         )
                         break
 
@@ -1391,6 +1373,7 @@ class H17ImageDriver(DiskIODriver):
 
                     # Calculate absolute file offset for this sector's raw data
                     sector_data_file_offset = data_offset + offset
+                    offset += sector_length
 
                     # The sector data in draft format contains the raw physical sector
                     # We need to dynamically find the header sync and data sync bytes
@@ -1400,7 +1383,7 @@ class H17ImageDriver(DiskIODriver):
                     header_sync_pos = sector_data.find(b"\xfd")
                     checksum_offset = None
 
-                    if header_sync_pos >= 0 and header_sync_pos + 5 < sector_length:
+                    if header_sync_pos >= 0 and header_sync_pos + 5 <= sector_length:
                         # Extract header information
                         header_sync = sector_data[header_sync_pos]
                         volume = sector_data[header_sync_pos + 1]
@@ -1462,6 +1445,10 @@ class H17ImageDriver(DiskIODriver):
                             f"No header sync found for file_position {file_position} on T:{track} H:{head} "
                             f"- sector unreadable"
                         )
+                        # On interleaved tracks this fallback position can
+                        # coincide with an earlier, fully identified sector.
+                        if (track, head, file_position) in self.sector_metadata:
+                            continue
                         user_data_file_offset = H17_NO_DATA_OFFSET
                         header_sync = H17_HEADER_SYNC
                         volume = 0
@@ -1508,9 +1495,10 @@ class H17ImageDriver(DiskIODriver):
                         f"at file offset {user_data_file_offset}"
                     )
 
-                    offset += sector_length
-                    track_offset += sector_length
                     sector_count += 1
+
+                # A malformed sector ends recovery on its own track only.
+                offset = track_end
 
             else:
                 self.logger.warning(
