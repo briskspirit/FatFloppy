@@ -2,7 +2,12 @@ import copy
 from pathlib import Path
 from typing import Any, ClassVar, Optional
 
-from ..northstar import NSI_SIZES, is_northstar, northstar_geometry
+from ..northstar import (
+    NSI_SIZES,
+    is_northstar,
+    northstar_geometry,
+    northstar_track_detail,
+)
 from ..physical_format import PhysicalFormat
 from ..sectors import SectorMetadata
 from ..utils.atomic_io import atomic_write
@@ -311,11 +316,11 @@ class IMGImageDriver(DiskIODriver):
                 f"Only {available} bytes in the raw image",
             )
         if is_northstar(self.physical_format):
-            side = 1 if cylinder < 35 else 2
-            physical = cylinder if side == 1 else 69 - cylinder
             return SectorMetadata(
                 sector_id,
-                detail=f"North Star side {side} · physical cylinder {physical}",
+                detail=northstar_track_detail(
+                    cylinder, self.physical_format.logical_view_sides
+                ),
             )
         return SectorMetadata(sector_id)
 

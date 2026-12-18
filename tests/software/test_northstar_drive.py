@@ -69,6 +69,15 @@ def test_capture_snapshot(monkeypatch, recording, rpm, step):
         == data[-pf.bytes_per_sector :]
     )
     assert driver.describe_sector(0, 0, 0).sector_id == 0
+    if pf.cylinders == 70:
+        assert (
+            driver.describe_sector(35, 0, 0).detail
+            == "North Star side 2 · physical cylinder 34"
+        )
+        assert (
+            driver.describe_sector(69, 0, 9).detail
+            == "North Star side 2 · physical cylinder 0"
+        )
     with pytest.raises(ValueError):
         driver.read_sector(0, 0, 10)
     driver.read_only = False

@@ -26,6 +26,11 @@ def northstar_ch(logical_track: int, sides: int) -> tuple[int, int]:
     return (logical_track, 0) if logical_track < 35 else (69 - logical_track, 1)
 
 
+def northstar_track_detail(logical_track: int, sides: int) -> str:
+    cylinder, head = northstar_ch(logical_track, sides)
+    return f"North Star side {head + 1} · physical cylinder {cylinder}"
+
+
 def northstar_geometry(size: int) -> PhysicalFormat:
     if size not in NSI_SIZES:
         raise ValueError("Unsupported North Star disk size")

@@ -9,7 +9,12 @@ from ..drive_activity import drive_activity
 from ..drive_settings import DriveSettings, DriveSettingsError, temporary_drive_settings
 from ..drivers.base_driver import DiskIODriver
 from ..format_profile import FormatProfile
-from ..northstar import NORTHSTAR_FORMATS, is_northstar, northstar_geometry
+from ..northstar import (
+    NORTHSTAR_FORMATS,
+    is_northstar,
+    northstar_geometry,
+    northstar_track_detail,
+)
 from ..northstar_drive import NorthStarDrive
 from ..northstar_mount import can_write_northstar, capture_bytes
 from ..physical_format import PhysicalFormat, TrackFormat
@@ -983,6 +988,17 @@ class GreaseweazleDriver(DiskIODriver):
     def describe_sector(self, cylinder: int, head: int, sector: int) -> SectorMetadata:
         """Resolve the ID without starting the drive or assuming cache misses are holes."""
         sector_id = self._physical_sector_id(cylinder, head, sector)
+        if self.northstar_format and self.physical_format:
+            if not self.image_data:
+                return SectorMetadata(
+                    sector_id, frozenset({"unreadable"}), "Reopen the North Star disk"
+                )
+            return SectorMetadata(
+                sector_id,
+                detail=northstar_track_detail(
+                    cylinder, self.physical_format.logical_view_sides
+                ),
+            )
         track = (cylinder, head)
         flags = set()
         if sector_id in self.dirty_sectors.get(track, {}):
