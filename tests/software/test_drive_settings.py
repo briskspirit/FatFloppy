@@ -146,3 +146,15 @@ def test_partial_application_rolls_back_and_restore_errors_are_reported(
 def test_reject_invalid_device_options(params):
     with pytest.raises(ValueError):
         DriveSettings(**params)
+
+
+def test_tg43_never_overrides_static_pin_settings(monkeypatch, tmp_path):
+    for pin in (False, True):
+        with pytest.raises(ValueError, match="TG43"):
+            DriveSettings(pin2=pin, tg43=True)
+    settings = DriveSettings(tg43=True)
+    assert settings.active and "TG43" in settings.summary
+    board = media(monkeypatch, tmp_path)
+    with temporary_drive_settings(board.connect(None), settings):
+        assert not board.pin2_writes
+    assert not board.pin2_writes

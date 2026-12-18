@@ -20,6 +20,9 @@ class DriveSettings:
     settle_ms: Optional[int] = None
     motor_ms: Optional[int] = None
     pin2: Optional[bool] = None
+    # A dynamic write-current signal is applied only at the track being
+    # written, separately from the static settings for the whole motor run.
+    tg43: bool = False
 
     def __post_init__(self) -> None:
         for field, _, name, _unit in _TIMERS:
@@ -31,9 +34,12 @@ class DriveSettings:
         if self.pin2 is not None and not isinstance(self.pin2, bool):
             raise ValueError("Pin 2 must be High, Low or unchanged")
 
+        if not isinstance(self.tg43, bool) or (self.tg43 and self.pin2 is not None):
+            raise ValueError("TG43 requires exclusive control of pin 2")
+
     @property
     def active(self) -> bool:
-        return self.pin2 is not None or bool(self.timers)
+        return self.tg43 or self.pin2 is not None or bool(self.timers)
 
     @property
     def timers(self) -> dict[str, int]:
@@ -52,6 +58,8 @@ class DriveSettings:
         ]
         if self.pin2 is not None:
             items.append("Pin 2 high" if self.pin2 else "Pin 2 low")
+        if self.tg43:
+            items.append("TG43 · pin 2 low on writes from track 43")
         return " · ".join(items) or "Use current board settings"
 
 
@@ -71,7 +79,7 @@ def _restore(name, operation, *args):
 @contextmanager
 def temporary_drive_settings(unit, settings: DriveSettings):
     """Change only selected settings for one motor run, including verification."""
-    if not settings.active:
+    if not settings.timers and settings.pin2 is None:
         yield
         return
 
