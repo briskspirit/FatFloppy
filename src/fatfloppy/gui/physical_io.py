@@ -1,0 +1,36 @@
+"""Keep filesystem calls which may seek a floppy off the GUI thread."""
+
+from typing import Callable, TypeVar
+
+from PyQt6.QtCore import QCoreApplication, QThread
+
+T = TypeVar("T")
+
+
+def run_physical_io(window, title: str, operation: Callable[[], T]) -> T:
+    """Run pure disk work and return its result on the caller's thread.
+
+    Images and calls inside a batch worker take the direct path. The modal
+    runner keeps the same drive exclusively in use until the worker finishes.
+    """
+    driver = getattr(getattr(window, "controller", None), "driver", None)
+    if getattr(driver, "driver_category", None) != "physical":
+        return operation()
+    app = QCoreApplication.instance()
+    if app is None or QThread.currentThread() != app.thread():
+        return operation()
+
+    results = []
+    errors = []
+    window._run_threaded_operation(
+        operation,
+        title,
+        on_success=results.append,
+        on_error=errors.append,
+        progress_delay_ms=40,
+    )
+    if errors:
+        raise errors[0]
+    if not results:
+        raise OSError(f"{title} did not finish")
+    return results[0]

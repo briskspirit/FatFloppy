@@ -1405,6 +1405,7 @@ class FileBrowserApp(QMainWindow):
 
         worker = DiskOperationWorker(operation, *args, **kwargs)
         worker.progress.connect(progress.update_progress)
+        worker.drive_activity.connect(progress.update_drive_activity)
 
         # Connect before start so completion cannot race the modal event loop.
         worker.finished.connect(progress.accept)

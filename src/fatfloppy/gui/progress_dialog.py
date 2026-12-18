@@ -5,7 +5,7 @@ Progress dialog for long-running operations.
 
 from typing import Optional
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import QElapsedTimer, Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QDialog,
     QLabel,
@@ -66,22 +66,33 @@ class ProgressDialog(QDialog):
         layout = QVBoxLayout()
 
         self.message_label = QLabel(message)
+        self.message_label.setTextFormat(Qt.TextFormat.PlainText)
         self.message_label.setWordWrap(True)
         layout.addWidget(self.message_label)
 
         self.progress_bar = QProgressBar()
-        self.progress_bar.setMinimum(0)
-        self.progress_bar.setMaximum(PROGRESS_MAX)
-        self.progress_bar.setValue(0)
+        # A USB command may take seconds before we know the amount of work.
+        self.progress_bar.setRange(0, 0)
         layout.addWidget(self.progress_bar)
 
         self.detail_label = QLabel("")
+        self.detail_label.setTextFormat(Qt.TextFormat.PlainText)
         self.detail_label.setWordWrap(True)
         self.detail_label.setStyleSheet(
             f"QLabel {{ color: gray; font-size: {DETAIL_LABEL_FONT_SIZE}; }}"
         )
         self.detail_label.hide()
         layout.addWidget(self.detail_label)
+
+        self.drive_label = QLabel()
+        self.drive_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.drive_label.setWordWrap(True)
+        self.drive_label.hide()
+        layout.addWidget(self.drive_label)
+        self._started = QElapsedTimer()
+        self._started.start()
+        self._clock = QTimer(self)
+        self._clock.timeout.connect(self._show_activity)
 
         if cancelable:
             self.cancel_button = QPushButton("Cancel")
@@ -91,6 +102,18 @@ class ProgressDialog(QDialog):
             self.cancel_button = None
 
         self.setLayout(layout)
+
+    def update_drive_activity(self, message: str) -> None:
+        """Keep low-level drive activity separate from overall file progress."""
+        self._activity = message
+        if not self._clock.isActive():
+            self._clock.start(1000)
+        self._show_activity()
+        self.drive_label.show()
+
+    def _show_activity(self) -> None:
+        minutes, seconds = divmod(self._started.elapsed() // 1000, 60)
+        self.drive_label.setText(f"{self._activity}  ·  {minutes}:{seconds:02d}")
 
     def set_message(self, message: str) -> None:
         """

@@ -9,6 +9,8 @@ from typing import Callable
 
 from PyQt6.QtCore import QThread, pyqtSignal
 
+from ..core.drive_activity import report_drive_activity
+
 
 class DiskOperationWorker(QThread):
     """
@@ -20,6 +22,7 @@ class DiskOperationWorker(QThread):
     """
 
     progress = pyqtSignal(int, int, str)
+    drive_activity = pyqtSignal(str)
 
     def __init__(self, operation: Callable, *args, **kwargs):
         """
@@ -62,6 +65,7 @@ class DiskOperationWorker(QThread):
                     inspect.Parameter.VAR_KEYWORD,
                 ):
                     call.arguments.setdefault(name, callback)
-            self.result = self.operation(*call.args, **call.kwargs)
+            with report_drive_activity(self.drive_activity.emit):
+                self.result = self.operation(*call.args, **call.kwargs)
         except Exception as exc:
             self.error = exc
