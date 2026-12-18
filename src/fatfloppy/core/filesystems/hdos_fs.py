@@ -159,6 +159,39 @@ class HDOSFilesystem(Filesystem):
         self._cached_validity_score: Optional[int] = None
         self._data_base_lba_cache: Optional[int] = None
         self._num_groups_on_disk: int = 0
+        self._label_sector: Optional[bytes] = None
+
+    def h37_write_block_reason(self) -> Optional[str]:
+        """Confirm a 40- or 80-track recording from the already-read label."""
+        pf = self.disk.physical_format
+        if pf.cylinders not in (40, 80):
+            return None
+        # HDOS 3.02 Reference Manual, Appendix 13-E, pp. 13-129–130 and
+        # 13-132. Both double-sided single-density H37 layouts have 200
+        # groups. Neither a plausible directory nor group count proves TPI.
+        data = self._label_sector
+        if not self._init_completed or not data or len(data) != HDOS_BYTES_PER_SECTOR:
+            return "Could not verify the H37 volume label and directory"
+        rgt, sectors, sector_size, flags = struct.unpack_from("<HHHB", data, 10)
+        # LAB.VFL bit 0 indicates two sides, bit 1 indicates 96 TPI.
+        # LAB.RGT must agree with the fixed RGT location this writer uses.
+        if (
+            pf.heads != 2
+            or pf.get_sectors_per_track(0, 0) != HDOS_SECTORS_PER_TRACK
+            or pf.bytes_per_sector != HDOS_BYTES_PER_SECTOR
+            or flags != (0x03 if pf.cylinders == 80 else 0x01)
+            or self.label.cluster_factor != (8 if pf.cylinders == 80 else 4)
+            or data[8] not in (0, 1)
+            or rgt != HDOS_RGT_SECTOR_LBA
+            or sectors != pf.total_sectors
+            or sector_size != HDOS_BYTES_PER_SECTOR
+            or data[79] != HDOS_SECTORS_PER_TRACK
+        ):
+            return (
+                f"The H37 label does not confirm the selected {pf.cylinders}-track "
+                "double-sided layout"
+            )
+        return None
 
     @classmethod
     def get_format_definitions(cls) -> dict[str, FormatProfile]:
@@ -1608,6 +1641,7 @@ class HDOSFilesystem(Filesystem):
             return
 
         label_data = self._read_lba(HDOS_LABEL_SECTOR_LBA)
+        self._label_sector = label_data
         self.label = HDOSLabelRecord.from_bytes(label_data)
         if not self.label.is_valid(self.disk.physical_format.total_sectors):
             raise ValueError(

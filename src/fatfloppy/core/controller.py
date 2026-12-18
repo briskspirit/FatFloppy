@@ -765,6 +765,18 @@ class DiskController:
                 )
                 self.active_filesystem_config = None
 
+            if (
+                self.driver.driver_category == "physical"
+                and not getattr(self.driver, "write_block_reason", None)
+                and self.filesystem
+            ):
+                from .filesystems.hdos_fs import HDOSFilesystem
+
+                if isinstance(self.filesystem, HDOSFilesystem):
+                    self.driver.write_block_reason = (
+                        self.filesystem.h37_write_block_reason()
+                    )
+
             self.logger.info(
                 f"Disk '{source}' opened successfully. Type: {disk_type}. "
                 f"Final Geometry: {self.physical_format}"
@@ -1711,6 +1723,16 @@ class DiskController:
                 self.logger.error("Invalid physical format request: %s", error)
                 return False
             geometry = profile.physical_format
+            if profile.get_filesystem_type() == "HDOS" and geometry.cylinders in (
+                40,
+                80,
+            ):
+                # The image formatter emits a minimal label without H37
+                # volume geometry. A reset would remove the write evidence.
+                self.logger.error(
+                    "Cannot recreate a complete physical H37 volume label"
+                )
+                return False
             if (
                 self.driver.dirty
                 or self.write_block_reason
