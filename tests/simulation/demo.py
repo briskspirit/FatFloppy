@@ -24,7 +24,7 @@ from fatfloppy.gui import dialogs, main_window, northstar_write
 from fatfloppy.gui.main_window import FileBrowserApp
 from fatfloppy.gui.managers import settings_manager
 from tests.software.greaseweazle_board import SimulatedBoard
-from tests.software.northstar_board import NorthStarBoard
+from tests.software.sa400_board import SA400Board
 
 
 class DemoPicker(dialogs.DriveSelectionDialog):
@@ -75,9 +75,11 @@ def create_demo(patch, directory: Path, northstar=False):
     if northstar:
         patch.setattr(dialogs, "DriveSelectionDialog", NorthStarPicker)
         data = (resources / "northstar" / "synthetic_horizon.nsi").read_bytes()
-        board = NorthStarBoard(
+        board = SA400Board(
             patch, northstar_geometry(len(data)), data, drive="2", rpm=297
         )
+        # The virtual board's defaults meet the SA400 operating envelope.
+        board.delays = (50000, 40000, 15, 1000, *board.delays[4:])
     else:
         patch.setattr(dialogs, "DriveSelectionDialog", DemoPicker)
         geometry = FilesystemRegistry.get_all_formats()["ibm_5.25_360k"].physical_format

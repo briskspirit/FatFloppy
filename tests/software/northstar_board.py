@@ -184,6 +184,8 @@ class NorthStarBoard(SimulatedBoard):
             if len(pulses) == indices:
                 break
 
+        self.capture_ticks = stop - start
+
         # Place the index events between real transitions. A marker is a
         # delay from the last flux reversal and must not split its interval.
         transitions = [
