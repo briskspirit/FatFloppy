@@ -1,36 +1,49 @@
 # FatFloppy
 
-FatFloppy is a PyQt6-based graphical utility for browsing and managing vintage floppy disk images and physical disks via Greaseweazle hardware. It supports FAT12, CP/M, native Altair DOS and Disk BASIC, North Star DOS, HDOS, Commodore CBM DOS, DEC RT-11, and Apollo DOMAIN filesystems (wbak backups and native AEGIS volumes) across multiple disk image formats (IMG, IMD, H17, MITS DSK, NSI, D64/D71/D81, Apollo floppy, and Teledisk TD0 archives). This is an **alpha version**, with core features working but more to come.
+FatFloppy opens vintage floppy disk images and shows how the files fit on
+the disk. Follow a file down to its sectors, search the stored bytes, and
+extract what you find. You can also create and edit supported images or
+read physical disks with a Greaseweazle.
 
 [![License: Unlicense](https://img.shields.io/badge/License-Unlicense-yellow.svg)](https://unlicense.org)
 
-![FatFloppy browsing a Heathkit H17 CP/M disk image, with MOVCPM17.COM selected and its blocks highlighted in green on the logical disk map.](assets/screenshots/fatfloppy-disk-map.png)
+[Downloads](https://github.com/briskspirit/FatFloppy/releases) ·
+[Changelog](CHANGELOG.md) · [Supported formats](#whats-supported) ·
+[Installation](#installation) · [Using the disk map](#inspecting-a-disk) ·
+[Building from source](#building-from-source)
 
-*A CP/M disk in a Heathkit H17 image: files and disk information on the left,
-with a color-coded logical disk map on the right.*
+![A North Star DOS disk in dark mode. PUZZLE is selected, its sectors are bright green and the inspector highlights a search match in sector 350.](assets/screenshots/north-star-search.png)
 
-## Key Features
+*An 11-byte search match in `PUZZLE` on a North Star Horizon disk. The
+inspector shows the same bytes in hex and ASCII, their position in the file,
+and the original side and cylinder.*
 
-- **Multiple Filesystems**: FAT12, CP/M, Altair DOS and Disk BASIC, North Star DOS,
-  HDOS, CBM DOS, DEC RT-11, and
-  Apollo DOMAIN wbak and AEGIS (read-only) support, including many
-  non-standard vintage layouts (no-BPB DOS, DEC Rainbow, 86-DOS,
-  hard-sectored Heath H17 / MITS Altair CP/M, and more)
-- **Multiple Formats**: IMG, IMD, H17, MITS DSK, NSI, Commodore D64/D71/D81,
-  Apollo DOMAIN floppy, and Teledisk TD0 archives (read-only, including
-  "advanced"-compressed files); error-byte D64/D71 variants preserved;
-  42-track D64 images open read-only
-- **Physical Disk Access**: Greaseweazle hardware integration
-- **File Operations**: Read, write, delete files, and create directories
-- **Create & Format**: Make new blank images and format them to a chosen profile
-- **Drag and Drop**: Extract files to your OS or add files to the disk
-- **Interactive disk map** with sector inspection, export and links to owning files
-- **Find** by filename, stored file contents or decoded disk bytes
-- **Format Detection**: Content-based auto-detection picks the right driver and
-  format from the file's contents (not just its extension), or allows custom
-  parameters
+## Try it with a sample disk
+
+1. Download the small [North Star DOS sample](tests/resources/northstar/synthetic_horizon.nsi?raw=true)
+   or open it from a checkout. Choose **Open Image** and select
+   `synthetic_horizon.nsi`.
+2. Press **Ctrl+F** or **⌘F**, choose **File names**, and search for `HELLO`.
+   Double-click the result. The bright green sector belongs to that file.
+3. Press **F3** to read the greeting. Return to **Disk Map** and double-click
+   the highlighted sector to inspect its bytes. **Extract** saves the file
+   to your computer.
+
+The [MITS Mini-Disk sample](tests/resources/mits/synthetic_altair_mini.dsk?raw=true)
+also contains a file named `HELLO`. Both samples are synthetic. For details
+on original disks, see [MITS Altair](#mits-altair-dos-and-disk-basic) and
+[North Star](#north-star-horizon).
+
+**FatFloppy is alpha software.** Preserve an untouched copy of each capture.
+A successful edit on a writable image updates that image immediately.
+Check the write status above the browser before changing a file.
 
 ## What's Supported
+
+FatFloppy examines the image contents to identify the disk layout. You
+can create a blank disk with **Create Image** or work on a copy of an
+existing disk. On writable filesystems, drag files into the browser to
+add them. Drag files out or use **Extract** to copy them to the host.
 
 | Filesystem | Read | Write | Image formats | Notes |
 |---|:-:|:-:|---|---|
@@ -45,7 +58,8 @@ with a color-coded logical disk map on the right.*
 | **Apollo DOMAIN wbak** backups | ✓ | — | Apollo IMG | split backup sets reassembled across volumes ("insert next floppy") |
 | **Apollo AEGIS** native (SR9) | ✓ | — | Apollo IMG | boot/utility floppies; SR10 recognized but not claimed |
 
-**The container can limit writes.** TD0 is read-only. An H17 image marked
+**The container can limit writes.** Teledisk TD0 archives, including those
+with advanced compression, open read-only. An H17 image marked
 read-only or an IMD archive with repeated sector or track identities also
 opens for inspection. Keep the original capture when converting an archive.
 A sector image may omit timing, comments and other capture metadata.
@@ -54,82 +68,70 @@ A sector image may omit timing, comments and other capture metadata.
 soft-sectored FM/MFM media. The physical drive dialog offers experimental
 writes for the current session. Keep the same disk inserted throughout.
 Comparing previously read sectors can miss a swap between similar disks.
-Use expendable media only. An interrupted or
-failed track write can leave a disk partly changed even when verification
-reports an error. Keep the original disk write-protected and work on an image.
+Use expendable media only. A failed write can leave some tracks changed
+even when verification reports an error. Keep the original disk write-protected and work on an image.
 
 Use image files for hard-sectored Heath H17, MITS Altair and North Star
 disks, Commodore 5.25" GCR media, Apollo floppies and RT-11 volumes.
 
 ## Installation
 
+Get the package for your system from [Releases](https://github.com/briskspirit/FatFloppy/releases).
+The filenames below use 0.3.0 as an example. For a release with a
+`SHA256SUMS` file, compare the checksum for your download before opening it.
+
 ### Windows
 
-Download the latest installer from [Releases](https://github.com/briskspirit/FatFloppy/releases):
-
-1. Run `FatFloppy-{version}-Windows-Setup.exe`
-2. Follow the installation wizard
-3. Launch from Start Menu or desktop shortcut
-
-**Requirements**: Windows 10 or later (64-bit)
+On 64-bit Windows 10 or later, run `FatFloppy-0.3.0-Windows-Setup.exe`.
+The installer offers optional **Open with** entries for `.img`, `.ima` and
+`.imd` files. To run without installing, extract
+`FatFloppy-0.3.0-Windows-Portable.zip` and open `FatFloppy.exe` inside the
+extracted folder. Keep the adjacent `_internal` directory with the executable.
 
 ### macOS
 
-Download the latest DMG from [Releases](https://github.com/briskspirit/FatFloppy/releases):
+Choose `FatFloppy-0.3.0-macOS-arm64.dmg` for Apple silicon or
+`FatFloppy-0.3.0-macOS-x86_64.dmg` for Intel. Open the disk image and drag
+**FatFloppy** to **Applications**.
 
-1. Open the DMG and drag FatFloppy.app to Applications folder
-
-The local 0.3.0 builds with Qt 6.12 require macOS 14.4 or newer. Each app
-declares the minimum system version required by its bundled libraries.
-The builds use ad-hoc signing and have no Apple notarization.
+The Qt 6.12 builds require macOS 14.4 or newer. FatFloppy records the
+minimum macOS version required by each bundle. The builds are signed
+ad hoc and lack Apple notarization, so macOS may block the first launch.
 
 ### Linux
 
-Download the latest AppImage from [Releases](https://github.com/briskspirit/FatFloppy/releases):
+For a 64-bit Intel or AMD machine, open a terminal in the download
+directory and run
 
-1. Make the AppImage executable:
-   ```bash
-   chmod +x FatFloppy-{version}-x86_64.AppImage
-   ```
-2. Run it:
-   ```bash
-   ./FatFloppy-{version}-x86_64.AppImage
-   ```
-
-**Double-click to run**: On Ubuntu 24.04+, you may need to enable executable text files to run on double-click:
-- Open Files (Nautilus) → Preferences → Behavior
-- Under "Executable Text Files", select "Run them" or "Ask what to do"
-
-**FUSE requirement**: If you get a FUSE error, either install FUSE2 or run:
 ```bash
-./FatFloppy-{version}-x86_64.AppImage --appimage-extract-and-run
+chmod +x FatFloppy-0.3.0-x86_64.AppImage
+./FatFloppy-0.3.0-x86_64.AppImage
 ```
 
-**Greaseweazle USB access**: To use physical floppy drives with Greaseweazle, install the udev rule:
-```bash
-# Download the rule (or extract from AppImage at usr/share/doc/fatfloppy/)
-wget https://raw.githubusercontent.com/keirf/greaseweazle/master/scripts/49-greaseweazle.rules
+If FUSE is unavailable, use the AppImage extraction mode.
 
-# Install it
-sudo cp 49-greaseweazle.rules /etc/udev/rules.d/
+```bash
+./FatFloppy-0.3.0-x86_64.AppImage --appimage-extract-and-run
+```
+
+For Greaseweazle USB access, review the [udev rule](packaging/linux/49-greaseweazle.rules)
+and install it from the project root. Reconnect the device afterward.
+You can skip this step when working with image files.
+
+```bash
+sudo install -m 644 packaging/linux/49-greaseweazle.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules
-sudo udevadm trigger
-
-# Physically unplug and reconnect your Greaseweazle
 ```
 
-### From Source
+### From source
 
-**Requirements:**
-- Python 3.9+
-- PyQt6
-- Greaseweazle (for physical disk access)
+Use Python 3.9 or newer, Git and a virtual environment. The installation
+includes PyQt6 and the pinned Greaseweazle library.
 
-**Install:**
 ```bash
 git clone https://github.com/briskspirit/FatFloppy.git
 cd FatFloppy
-pip install -e ".[dev]"
+python -m pip install -e ".[dev]"
 ```
 
 ## Usage
@@ -141,9 +143,8 @@ fatfloppy "path/to/disk image.img"
 
 Open a disk with **File > Open Disk Image File** or **File > Open Physical
 Floppy**. Check the image name, filesystem, layout and write status above
-the browser. **Saving, adding and deleting update the open image immediately.**
-To work on a copy, use **File > Save As…** before editing. After a successful
-export FatFloppy opens the new image.
+the browser. To work on a copy, use **File > Save As…** before editing.
+After a successful export FatFloppy opens the new image.
 
 - If several CP/M layouts fit, the disk opens read-only. Use **File > Reopen
   with profile…** to select a layout you can confirm from the original system
@@ -162,6 +163,8 @@ export FatFloppy opens the new image.
   writes a single file to the host and keeps the editor changes pending.
 
 ### Inspecting a disk
+
+[See a Heathkit H17 disk with a selected CP/M file](assets/screenshots/fatfloppy-disk-map.png).
 
 Click a sector to place the cursor. The outline and dot follow the cursor
 while the green fill continues to show the selected file. Crosshatching
@@ -328,8 +331,10 @@ two 175 KiB layouts. For 175 KiB data disks with two erased system
 tracks, the Lifeboat default must be the only consistent match across
 the two block sizes and nine sector steps. Ambiguous images stay in sector
 view. Keep the `.nsi` extension on unidentified or manually selected images
-so that a fresh open retains the read-only layout. **Reopen with profile** allows manual selection when you know which
-layout the original system used. Double-density CP/M uses sector order
+so a fresh open retains the read-only layout. **Save As** restricts the
+suffix when the layout depends on it. Use **Reopen with profile** to
+select a layout you can confirm from the original system.
+Double-density CP/M uses sector order
 `0 5 1 6 2 7 3 8 4 9`. The sector inspector still shows the controller order.
 See the [Lifeboat CP/M supplement](https://deramp.com/downloads/north_star/software/manuals/Lifeboat%20CPM%2022.pdf#page=22)
 and [single-density BIOS source](https://deramp.com/downloads/north_star/horizon/single_density_controller/disk_images/cpm/BIOS.ASM).
@@ -397,23 +402,20 @@ characters illegal on the host are sanitized (e.g. CBM `COPY/ALL` becomes
 
 ## Building from Source
 
-See [packaging/macos/](packaging/macos/) for macOS, [packaging/windows/](packaging/windows/) for Windows, and [packaging/linux/](packaging/linux/) for Linux build instructions.
+Start with the [source installation](#from-source) and run
+`python -m pip install pyinstaller` in the same environment. Each build
+script recreates the project's `build/` and `dist/` directories.
 
-```bash
-# macOS
-pip install -e ".[dev]"
-make dmg  # Creates DMG installer
+| Platform | Build command | Additional requirements | Output |
+|---|---|---|---|
+| [macOS](packaging/macos/README.md) | `make dmg` | Native Python for the target architecture | App and DMG in `dist/` |
+| [Windows](packaging/windows/README.md) | `.\packaging\windows\build_windows.ps1` | PowerShell, Pillow and Inno Setup 6 | App folder and installer in `dist/` |
+| [Linux](packaging/linux/build_appimage.sh) | `make appimage` | ImageMagick and `linuxdeploy` on the executable path | AppImage in the project root |
 
-# Windows PowerShell
-pip install -e ".[dev]"
-pip install pyinstaller pillow
-.\packaging\windows\build_windows.ps1  # Creates installer
-
-# Linux
-pip install -e ".[dev]"
-pip install pyinstaller
-make appimage  # Creates AppImage (requires linuxdeploy and ImageMagick)
-```
+For a manual build in GitHub Actions, **Build Release** produces downloadable
+artifacts. A matching version tag triggers the draft step after every target
+builds and passes its bundle check. The draft includes the version's changelog
+entry and SHA-256 checksums.
 
 ### Verification and diagnostics
 
@@ -451,7 +453,7 @@ This is a hobby project, and contributions are welcome! Please:
 
 ## License
 
-[Unlicense License](https://unlicense.org).
+FatFloppy is released under the [Unlicense](https://unlicense.org).
 
 ## Acknowledgements
 
