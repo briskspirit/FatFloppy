@@ -159,11 +159,10 @@ def valid_h17_catalog(recording: H17Recording, filesystem) -> bool:
         if not confirmed_hdos(recording.data, geometry):
             return False
         filesystem._prepare_mutation()
-        # H17 cylinder zero uses volume zero. A distribution disk may use
-        # zero everywhere, including the HDOS label itself.
-        first = geometry.heads * 10
-        return recording.volumes == bytes(first) + bytes(
-            [filesystem.label.volume_number]
-        ) * (len(recording.volumes) - first)
+        # DKH17V3, p. 7. Double-sided logical tracks alternate heads.
+        # Only track zero has volume zero. This also preserves older images
+        # that recorded the cylinder number on both heads.
+        volume = filesystem.label.volume_number
+        return recording.volumes == bytes(volume if t else 0 for t in recording.tracks)
     except (OSError, ValueError):
         return False

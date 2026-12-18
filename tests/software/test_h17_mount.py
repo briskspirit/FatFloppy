@@ -120,9 +120,9 @@ def _double_sided(tmp_path, tracks):
     return H17Recording(
         f"h17.{tracks}.ds",
         bytes(data),
-        bytes(20) + b"\x01" * (tracks * 20 - 20),
+        bytes(10) + b"\x01" * (tracks * 20 - 10),
         bytes(range(10)) * (tracks * 2),
-        bytes(i // 20 for i in range(tracks * 20)),
+        bytes(i // 10 for i in range(tracks * 20)),
     )
 
 
@@ -191,6 +191,7 @@ def test_double_sided_hdos_retains_exact_head_mapping(mount, tracks, tmp_path):
     assert not c.write_block_reason
     assert c.read_file("/KEEP.TXT").startswith(b"preserve")
     assert _payload(c) == recording.data
+    assert recording.tracks[10] == recording.volumes[10] == 1
     c.driver.h17_volumes = bytes(len(recording.volumes))
     assert not can_write_h17(c.driver, c.filesystem)
     image = tmp_path / "two.h17disk"
@@ -198,6 +199,22 @@ def test_double_sided_hdos_retains_exact_head_mapping(mount, tracks, tmp_path):
     assert c.open_disk(str(image))
     assert c.filesystem.filesystem_type == "HDOS"
     assert c.read_file("/KEEP.TXT").startswith(b"preserve")
+
+
+def test_hdos_header_volume_must_agree_with_recorded_track_zero(mount, tmp_path):
+    logical = _double_sided(tmp_path, 40)
+    legacy = replace(
+        logical,
+        tracks=bytes(i // 20 for i in range(800)),
+        volumes=bytes(20) + b"\x01" * 780,
+    )
+    assert not mount(legacy, writable=True).write_block_reason
+    for wrong in (
+        replace(logical, volumes=legacy.volumes),
+        replace(legacy, volumes=logical.volumes),
+    ):
+        c = mount(wrong, writable=True)
+        assert c.write_block_reason and c.read_file("/KEEP.TXT").startswith(b"preserve")
 
 
 @pytest.mark.parametrize("defect", ["volumes", "label", "free_chain", "bios"])
