@@ -1167,7 +1167,10 @@ class FileBrowserApp(QMainWindow):
             bool(driver) and c.pending_physical_writes is not True
         )
         self.close_disk_action.setEnabled(bool(driver))
-        self.choose_profile_action.setEnabled(bool(self.disk_manager.profile_choices()))
+        self.choose_profile_action.setEnabled(
+            bool(driver and driver.driver_category == "physical")
+            or bool(self.disk_manager.profile_choices())
+        )
         if not driver:
             self.media_label.setText("Open a disk image or create a blank disk")
             self.media_label.setToolTip("")
@@ -1185,9 +1188,12 @@ class FileBrowserApp(QMainWindow):
         source = Path(path).name if path else f"Drive {getattr(driver, 'drive', '')}"
         layout = c._cached_format_name or "Inferred layout"
         self.setWindowTitle(f"{source} — FatFloppy")
-        self.media_label.setText(
-            f"{source}  ·  {driver.driver_type}  ·  {fs_name}  ·  {layout}"
-        )
+        medium = driver.driver_type
+        if driver.driver_category == "physical":
+            medium = "Greaseweazle"
+            if getattr(driver, "double_step", False) is True:
+                medium += " · Double step"
+        self.media_label.setText(f"{source}  ·  {medium}  ·  {fs_name}  ·  {layout}")
         self.media_label.setToolTip(str(path or source) + "\n" + layout)
         if reason:
             access = (

@@ -259,3 +259,39 @@ def test_sector_inspection_map_and_search_on_read_only_drive(
             assert w.sectors.inspector.sector.data.startswith(b"ample")
     assert main not in reads
     assert not board.writes and not board.selected and not board.motor
+
+
+def test_reopen_with_profile_keeps_connection_but_never_inherits_writes(
+    sector_window, tmp_path, monkeypatch
+):
+    w = sector_window
+    board = mount_drive(w, tmp_path, monkeypatch, writable=True)
+    original = w.controller
+    assert w.choose_profile_action.isEnabled()
+    assert "Shugart 1" in w.detected_format_info.text()
+    assert "Drive speed: 300 RPM" in w.detected_format_info.text()
+    picks = []
+
+    def choose_profile(dialog):
+        picks.append(
+            (
+                dialog.get_selection(),
+                dialog.device.text(),
+                dialog.allow_writes.isChecked(),
+            )
+        )
+        if len(picks) == 1:
+            return 0
+        dialog.format_combo.setCurrentIndex(
+            dialog.format_combo.findData("ibm_5.25_360k")
+        )
+        return 1
+
+    monkeypatch.setattr(DriveSelectionDialog, "exec", choose_profile)
+    w.choose_profile_action.trigger()
+    assert w.controller is original and not board.closed
+    w.choose_profile_action.trigger()
+    assert picks == [(("1", "5.25", {}), "test-port", False)] * 2
+    assert w.controller is not original and w.controller.driver.read_only
+    assert w.controller.read_file("/FIRST.TXT") == b"Text on the disk.\n"
+    assert not board.writes

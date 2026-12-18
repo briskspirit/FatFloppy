@@ -237,6 +237,15 @@ class DiskManager(QObject):
     def choose_profile(self):
         from PyQt6.QtWidgets import QInputDialog
 
+        controller = self.parent.controller
+        if (
+            controller
+            and controller.driver
+            and controller.driver.driver_category == "physical"
+        ):
+            self.open_physical_floppy(reopen=True)
+            return
+
         choices = self.profile_choices()
         if not choices:
             return
@@ -331,7 +340,7 @@ class DiskManager(QObject):
 
         self.open_disk_image_by_path(file_path)
 
-    def open_physical_floppy(self) -> None:
+    def open_physical_floppy(self, *, reopen: bool = False) -> None:
         """Opens a physical floppy drive using Greaseweazle."""
         from ..dialogs import DriveSelectionDialog
 
@@ -341,6 +350,20 @@ class DiskManager(QObject):
 
         try:
             dialog = DriveSelectionDialog(self.parent)
+            if reopen:
+                # Carry over only the connection and seek pitch. Never turn an
+                # inferred profile into user confirmation or inherit writes.
+                driver = self.parent.controller.driver
+                dialog.setWindowTitle("Reopen Physical Floppy")
+                dialog.device.setText(driver.device_name or "")
+                dialog.drive_combo.setCurrentIndex(
+                    dialog.drive_combo.findData(driver.drive)
+                )
+                dialog.size_combo.setCurrentIndex(
+                    dialog.size_combo.findData(driver.drive_size)
+                )
+                dialog.double_step.setChecked(driver.double_step)
+                dialog.format_combo.setFocus()
             if not dialog.exec():
                 self.logger.debug("Drive Selection dialog cancelled.")
                 return
@@ -585,9 +608,26 @@ class DiskManager(QObject):
         driver = controller.driver
         driver_type = getattr(driver, "driver_type", "?")
         driver_desc = getattr(driver, "driver_description", "")
-        lines = [
-            f"Container: {driver_type}" + (f" — {driver_desc}" if driver_desc else "")
-        ]
+        if driver_type == "physical":
+            selector = (
+                f"PC {driver.drive}"
+                if driver.drive.isalpha()
+                else f"Shugart {driver.drive}"
+            )
+            lines = [f'Greaseweazle · {selector} · {driver.drive_size}"']
+            if driver.double_step:
+                lines.append("Double stepping · read-only")
+            rpm = driver.measured_rpm
+            lines.append(
+                f"Drive speed: {rpm} RPM" if rpm else "Drive speed unconfirmed"
+            )
+            if driver.write_block_reason and not driver.double_step:
+                lines.append(driver.write_block_reason)
+        else:
+            lines = [
+                f"Container: {driver_type}"
+                + (f" — {driver_desc}" if driver_desc else "")
+            ]
 
         format_name = getattr(controller, "_cached_format_name", None)
         if format_name:
@@ -643,9 +683,15 @@ class DiskManager(QObject):
                 f"Logical Tracks: {geometry.cylinders}\n"
             )
         else:
+            speed = (
+                "Layout speed"
+                if getattr(self.parent.controller.driver, "driver_type", None)
+                == "physical"
+                else "Rotation Speed"
+            )
             details = (
                 f"Data Rate: {values('rate')} kbps\n"
-                f"Rotation Speed: {geometry.rpm} RPM\n"
+                f"{speed}: {geometry.rpm} RPM\n"
                 f"Number of Heads: {geometry.heads}\n"
                 f"Number of Cylinders: {geometry.cylinders}\n"
             )
