@@ -81,3 +81,8 @@ def test_result_budget_also_limits_parts_on_tiny_variable_records(monkeypatch):
     report = search_disk(disk, compile_pattern("XXXX"))
     assert report.limited and len(report.matches) == 2
     assert all(len(m.parts) == 4 for m in report.matches)
+
+
+@pytest.mark.parametrize("rows", [[None, b"AB"], [b"AB", None, None]])
+def test_unformatted_prefix_and_suffix_are_both_reported(rows):
+    assert search_disk(media(rows), compile_pattern("A")).gaps == 1

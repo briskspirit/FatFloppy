@@ -157,6 +157,9 @@ def search_disk(
         last_track = track
         if not scanner.feed(sector, 0, info.size):
             break
+    else:
+        if last_track + 1 < geometry.cylinders * geometry.heads:
+            report.gaps += 1
     return report
 
 
