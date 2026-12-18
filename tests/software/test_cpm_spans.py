@@ -117,7 +117,9 @@ def test_allocation_block_may_share_a_sector_with_the_directory(tmp_path):
 
 
 @pytest.mark.parametrize("fault", ["gap", "pointer", "out_of_range", "sector_size"])
-def test_inconsistent_extent_has_no_invented_offsets(controller, tmp_path, fault):
+def test_inconsistent_extent_has_no_invented_offsets(
+    controller, tmp_path, fault, monkeypatch
+):
     image = tmp_path / "damaged.img"
     assert controller.format_disk_media("cpm_5.25_100k", file_path=str(image))
     assert controller.write_file("/FILE.BIN", b"A" * 4096)
@@ -129,7 +131,9 @@ def test_inconsistent_extent_has_no_invented_offsets(controller, tmp_path, fault
         entry.blks[0] = 0
     elif fault == "sector_size":
         # A track descriptor can change after the initial DPB validation.
-        controller.physical_format.track_formats[0].bytes_per_sector = 300
+        monkeypatch.setattr(
+            controller.physical_format.track_formats[0], "bytes_per_sector", 300
+        )
     else:
         entry.blks[0] = fs.dpb.dsm + 1
     with pytest.raises(OSError, match="CP/M"):
