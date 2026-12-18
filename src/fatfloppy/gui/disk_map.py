@@ -444,7 +444,12 @@ class DiskMapView:
             label_font = self.view.font()
             top = self._draw_legend(layout_info, label_font, text_color)
             bottom = self._draw_stats(
-                current_head, free_space, total_space, label_font, text_color
+                current_head,
+                free_space,
+                total_space,
+                label_font,
+                text_color,
+                all_tracks=bool(geometry.logical_view_sides),
             )
             self._draw_sectors(controller, current_head, layout_info, top, bottom)
             self.view.select_sector(self.selected_lba, reveal=resized)
@@ -820,9 +825,11 @@ class DiskMapView:
         total_space: int,
         font: QFont,
         color: QColor,
+        *,
+        all_tracks: bool = False,
     ) -> float:
         """Fit the disk statistics and address hint below the sector plot."""
-        head = f"Head {current_head}"
+        head = "All tracks" if all_tracks else f"Head {current_head}"
         lines = [head]
         metrics = QFontMetricsF(font)
         available = self.view.width() - 2 * LEGEND_X

@@ -199,6 +199,8 @@ class PhysicalFormat:
         heads_inverted: Whether the head numbering is physically inverted.
         bytes_per_sector: The default size of a sector in bytes.
         track_formats: A list of TrackFormat objects describing the disk's layout.
+        logical_view_sides: For a single logical track sequence such as CBM,
+            how many physical sides it represents. Display only, never used for I/O.
     """
 
     cylinders: int
@@ -207,6 +209,7 @@ class PhysicalFormat:
     heads_inverted: bool
     bytes_per_sector: int
     track_formats: list[TrackFormat]
+    logical_view_sides: Optional[int] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         """

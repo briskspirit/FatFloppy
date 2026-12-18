@@ -505,3 +505,36 @@ def test_map_footer_wraps_each_hint_at_the_current_font_width(window):
     labels = {item.text(): item.sceneBoundingRect() for item in view.scene.items()}
     for hint in hints:
         assert labels[hint].left() >= LEGEND_X
+
+
+@pytest.mark.parametrize(
+    "image,tracks,sides,capacity,free",
+    [
+        ("c128_tutorial.d64", 35, 1, 664, 17),
+        ("1571_demo.d71", 70, 2, 1328, 643),
+        ("1581_demo.d81", 80, 2, 3160, 2077),
+    ],
+)
+def test_cbm_logical_map_and_physical_sides(
+    window, image, tracks, sides, capacity, free
+):
+    path = Path(__file__).parents[1] / "resources" / "CBM" / image
+    controller = window.controller = DiskController()
+    assert controller.open_disk(str(path))
+    window._on_disk_opened(str(path))
+    assert f"{capacity} usable blocks" in window.detected_format_info.text()
+    assert f"Blocks Free: {free}" in window.filesystem_info.text()
+    assert f"Physical Sides: {sides}" in window.physical_format_info.text()
+    assert f"Logical Tracks: {tracks}" in window.physical_format_info.text()
+    assert "Number of Heads" not in window.physical_format_info.text()
+    assert not window.head_action.isEnabled()
+    assert window.head_action.text() == f"{tracks} logical tracks"
+    assert controller.physical_format.heads == 1
+    assert (
+        len(window.disk_map.view._sectors) == controller.physical_format.total_sectors
+    )
+    assert any(
+        isinstance(item, QGraphicsSimpleTextItem)
+        and item.text().startswith("All tracks")
+        for item in window.disk_map.scene.items()
+    )

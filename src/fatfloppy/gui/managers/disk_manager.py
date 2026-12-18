@@ -486,9 +486,9 @@ class DiskManager(QObject):
             QMessageBox.information(
                 self.parent,
                 "Info",
-                "Head switching is not available for this disk (single-sided).",
+                "All tracks are already shown in one view.",
             )
-            self.logger.info("Attempted to switch head on a single-sided disk.")
+            self.logger.info("Head switching unavailable for this view.")
 
     def update_file_selection(
         self, file_path: Optional[str], *, redraw: bool = True
@@ -580,15 +580,26 @@ class DiskManager(QObject):
             distinct = {getattr(track, field) for track in geometry.track_formats}
             return " / ".join(str(value) for value in sorted(distinct)) or "N/A"
 
+        if geometry.logical_view_sides:
+            # Image tracks are a logical sequence. The I/O geometry's head
+            # count, rate and RPM do not describe the original drive.
+            details = (
+                f"Physical Sides: {geometry.logical_view_sides}\n"
+                f"Logical Tracks: {geometry.cylinders}\n"
+            )
+        else:
+            details = (
+                f"Data Rate: {values('rate')} kbps\n"
+                f"Rotation Speed: {geometry.rpm} RPM\n"
+                f"Number of Heads: {geometry.heads}\n"
+                f"Number of Cylinders: {geometry.cylinders}\n"
+            )
         info = (
             f"{imd_comment}"
             f"Encoding: {values('encoding')}\n"
-            f"Data Rate: {values('rate')} kbps\n"
-            f"Rotation Speed: {geometry.rpm} RPM\n"
+            f"{details}"
             f"Bytes per Sector: {values('bytes_per_sector')}\n"
             f"Sectors per Track: {values('sectors_per_track')}\n"
-            f"Number of Heads: {geometry.heads}\n"
-            f"Number of Cylinders: {geometry.cylinders}\n"
             f"{totals}"
         )
         self.parent.physical_format_info.setText(info)

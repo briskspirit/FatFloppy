@@ -210,4 +210,5 @@ def build_physical_format(family: str, tracks: int) -> PhysicalFormat:
         heads_inverted=False,
         bytes_per_sector=CBM_BYTES_PER_SECTOR,
         track_formats=track_formats,
+        logical_view_sides=1 if family == "D64" else 2,
     )

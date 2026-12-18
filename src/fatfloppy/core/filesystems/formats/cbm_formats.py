@@ -8,7 +8,7 @@ CBM_FORMATS: dict[str, FormatProfile] = {
         name="cbm_1541_d64",
         media_sizes=("5.25",),
         description=(
-            '5.25" Commodore 1541 D64 (35 tracks, 683 sectors, 664 blocks free)'
+            '5.25" Commodore 1541 D64 (35 logical tracks, 683 sectors, 664 usable blocks)'
         ),
         physical_format=build_physical_format("D64", 35),
         filesystem_config=layout_for_variant("D64", 35),
@@ -17,7 +17,7 @@ CBM_FORMATS: dict[str, FormatProfile] = {
     "cbm_1541_d64_40track": FormatProfile(
         name="cbm_1541_d64_40track",
         media_sizes=("5.25",),
-        description='5.25" Commodore 1541 D64 extended (40 tracks, 768 sectors)',
+        description='5.25" Commodore 1541 D64 extended (40 logical tracks, 768 sectors)',
         physical_format=build_physical_format("D64", 40),
         filesystem_config=layout_for_variant("D64", 40),
         notes="Dolphin/Speed DOS extension; tracks 36-40 BAM not written.",
@@ -26,7 +26,7 @@ CBM_FORMATS: dict[str, FormatProfile] = {
         name="cbm_1571_d71",
         media_sizes=("5.25",),
         description=(
-            '5.25" Commodore 1571 D71 (70 tracks, 1366 sectors, 1328 blocks free)'
+            '5.25" Commodore 1571 D71 (70 logical tracks, 1366 sectors, 1328 usable blocks)'
         ),
         physical_format=build_physical_format("D71", 70),
         filesystem_config=layout_for_variant("D71", 70),
@@ -35,7 +35,7 @@ CBM_FORMATS: dict[str, FormatProfile] = {
         name="cbm_1581_d81",
         media_sizes=("3.5",),
         description=(
-            '3.5" Commodore 1581 D81 (80 tracks, 3200 sectors, 3160 blocks free)'
+            '3.5" Commodore 1581 D81 (80 logical tracks, 3200 sectors, 3160 usable blocks)'
         ),
         physical_format=build_physical_format("D81", 80),
         filesystem_config=layout_for_variant("D81", 80),

@@ -146,7 +146,10 @@ export FatFloppy opens the new image.
   a file and **Alt+Up** or **Backspace** to go up. Toggle the date, size and
   attributes under **View > File Columns**.
 - The disk map shows logical order. Hover over a sector for its recorded ID.
-  Use **Switch Head** to inspect the other side of a double-sided disk.
+  Use **Switch Head** when a double-sided disk displays one side at a time.
+  Commodore images show all logical tracks in one view, including both sides
+  of D71 and D81 disks. The format profile lists usable capacity. The
+  **Filesystem** panel shows the actual free blocks from the allocation map.
 - If another program or window changed the open image, save pending text
   using **File > Save Edited File to Computer…** before reopening. This
   writes a single file to the host and keeps the editor changes pending.

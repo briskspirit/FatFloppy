@@ -736,7 +736,7 @@ class FileBrowserApp(QMainWindow):
         detected_format_layout.addWidget(self.detected_format_info)
         self.detected_format_group.setLayout(detected_format_layout)
 
-        self.physical_format_group = QGroupBox("Physical Geometry")
+        self.physical_format_group = QGroupBox("Disk Geometry")
         self.physical_format_info = QLabel("No disk image loaded")
         self.physical_format_info.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
@@ -795,7 +795,7 @@ class FileBrowserApp(QMainWindow):
         disk_map_toolbar.setStyleSheet("QToolBar { border: none; }")
 
         self.head_action = QAction("Switch Head", self)
-        self.head_action.setToolTip("Switch between disk heads (sides)")
+        self.head_action.setToolTip("Switch sides when the map shows one at a time")
         self.head_action.triggered.connect(self.toggle_head)
         self.head_action.setEnabled(False)
 
@@ -1240,7 +1240,12 @@ class FileBrowserApp(QMainWindow):
                 )
             else:
                 self.head_action.setEnabled(False)
-                self.head_action.setText("Single-sided disk")
+                geometry = self.controller.physical_format
+                self.head_action.setText(
+                    f"{geometry.cylinders} logical tracks"
+                    if geometry.logical_view_sides
+                    else "Single-sided disk"
+                )
 
         if Path(source_identifier).exists():
             self.settings_manager.add_to_recent_files(source_identifier)
