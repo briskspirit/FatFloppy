@@ -28,13 +28,18 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ProjectRoot = (Get-Item "$ScriptDir\..\..").FullName
 Set-Location $ProjectRoot
 
-# Read version from _version.py
-$VersionFile = Get-Content "src\fatfloppy\_version.py" -Raw
-if ($VersionFile -match '__version__\s*=\s*"([^"]+)"') {
-    $Version = $Matches[1]
-} else {
+# Read the same value as the PyInstaller spec.
+$Version = python -c "from runpy import run_path; print(run_path('src/fatfloppy/_version.py')['__version__'])"
+if ($LASTEXITCODE -ne 0 -or -not $Version) {
     Write-Error "Could not read version from _version.py"
     exit 1
+}
+
+function Assert-FatFloppyVersion([string]$Path) {
+    $Info = (Get-Item -LiteralPath $Path).VersionInfo
+    if ($Info.FileVersion -ne $Version -or $Info.ProductVersion -ne $Version) {
+        throw "Expected $Version in $Path, found file $($Info.FileVersion) and product $($Info.ProductVersion)"
+    }
 }
 
 $AppName = "FatFloppy"
@@ -85,11 +90,7 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
-# Verify build succeeded
-if (-not (Test-Path "dist\$AppName\$AppName.exe")) {
-    Write-Error "PyInstaller build failed - $AppName.exe not found"
-    exit 1
-}
+Assert-FatFloppyVersion "dist\$AppName\$AppName.exe"
 
 Write-Host ""
 Write-Host "PyInstaller build complete!"
@@ -124,7 +125,7 @@ if (-not $SkipInstaller) {
         Write-Warning "Skipping installer creation."
     } else {
         # Run Inno Setup
-        & $Iscc "packaging\windows\installer.iss" /DMyAppVersion=$Version
+        & $Iscc "/DMyAppVersion=$Version" "packaging\windows\installer.iss"
 
         if ($LASTEXITCODE -ne 0) {
             Write-Error "Inno Setup failed"
@@ -133,18 +134,17 @@ if (-not $SkipInstaller) {
 
         # Get installer size
         $InstallerPath = "dist\$AppName-$Version-Windows-Setup.exe"
-        if (Test-Path $InstallerPath) {
-            $InstallerSize = "{0:N2} MB" -f ((Get-Item $InstallerPath).Length / 1MB)
-            Write-Host ""
-            Write-Host "========================================"
-            Write-Host "Build complete!"
-            Write-Host "========================================"
-            Write-Host "Installer: $InstallerPath ($InstallerSize)"
-            Write-Host "Bundle:    dist\$AppName\ ($BundleSize)"
-            Write-Host ""
-            Write-Host "The installer supports Windows 10+ (64-bit)."
-            Write-Host "========================================"
-        }
+        Assert-FatFloppyVersion $InstallerPath
+        $InstallerSize = "{0:N2} MB" -f ((Get-Item $InstallerPath).Length / 1MB)
+        Write-Host ""
+        Write-Host "========================================"
+        Write-Host "Build complete!"
+        Write-Host "========================================"
+        Write-Host "Installer: $InstallerPath ($InstallerSize)"
+        Write-Host "Bundle:    dist\$AppName\ ($BundleSize)"
+        Write-Host ""
+        Write-Host "The installer supports Windows 10+ (64-bit)."
+        Write-Host "========================================"
     }
 } else {
     Write-Host ""

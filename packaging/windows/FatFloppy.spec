@@ -5,16 +5,44 @@ Uses onedir mode for efficient distribution with Inno Setup installer.
 """
 
 from pathlib import Path
+from runpy import run_path
 
 # Get project root (spec is in packaging/windows/, project root is ../..)
 project_root = Path(SPECPATH).parent.parent
 version_file = project_root / "src" / "fatfloppy" / "_version.py"
 
 # Read version
-version_dict = {}
-with open(version_file) as f:
-    exec(f.read(), version_dict)
-VERSION = version_dict["__version__"]
+VERSION = run_path(str(version_file))["__version__"]
+
+
+def windows_version_info(version):
+    from PyInstaller.utils.win32 import versioninfo
+
+    # Windows stores four 16-bit integers alongside the displayed strings.
+    parts = version.split(".")
+    if len(parts) > 4 or any(not part.isdecimal() or int(part) > 65535 for part in parts):
+        raise ValueError(f"Invalid Windows version: {version}")
+    numeric = tuple(map(int, parts)) + (0,) * (4 - len(parts))
+    strings = [
+        versioninfo.StringStruct("CompanyName", "FatFloppy"),
+        versioninfo.StringStruct("FileDescription", "FatFloppy"),
+        versioninfo.StringStruct("FileVersion", version),
+        versioninfo.StringStruct("InternalName", "FatFloppy"),
+        versioninfo.StringStruct("OriginalFilename", "FatFloppy.exe"),
+        versioninfo.StringStruct("ProductName", "FatFloppy"),
+        versioninfo.StringStruct("ProductVersion", version),
+    ]
+    # US English (0409), Unicode (04B0).
+    return versioninfo.VSVersionInfo(
+        ffi=versioninfo.FixedFileInfo(filevers=numeric, prodvers=numeric),
+        kids=[
+            versioninfo.StringFileInfo([versioninfo.StringTable("040904B0", strings)]),
+            versioninfo.VarFileInfo(
+                [versioninfo.VarStruct("Translation", [0x0409, 0x04B0])]
+            ),
+        ],
+    )
+
 
 # Path to Windows icon
 icon_path = str(project_root / "assets" / "icons" / "fatfloppy_icon.ico")
@@ -180,6 +208,7 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=icon_path,
+    version=windows_version_info(VERSION),
 )
 
 coll = COLLECT(
