@@ -47,6 +47,7 @@ from typing import ClassVar, Optional
 import crcmod.predefined
 
 from ..physical_format import PhysicalFormat, TrackFormat
+from ..sectors import SectorMetadata
 from ..td0_compression import lzhuf_decompress
 from ..utils.logging_config import get_logger
 from .base_driver import DiskIODriver
@@ -116,6 +117,11 @@ class TD0TrackInfo:
         self.sector_data: dict[int, bytes] = {}
         self.sector_sizes: dict[int, int] = {}
         self.sector_flags: dict[int, int] = {}
+        # Preserve evidence lost when normalizing the retained sector's bytes.
+        self.compressed_ids: set[int] = set()
+        self.short_ids: set[int] = set()
+        self.crc_mismatches: set[int] = set()
+        self.duplicate_ids: set[int] = set()
 
     @property
     def sector_count(self) -> int:
@@ -238,6 +244,40 @@ class TD0ImageDriver(DiskIODriver):
             cylinder, head
         ).logical_to_physical_sector(sector)
         return track.sector_sizes.get(sector_id) if track else None
+
+    def describe_sector(self, cylinder: int, head: int, sector: int) -> SectorMetadata:
+        """Report the first occurrence of each ID, matching read_sector."""
+        if not self.physical_format:
+            raise ValueError("No physical format available")
+        track_format = self.physical_format.get_track_format(cylinder, head)
+        sector_id = track_format.logical_to_physical_sector(sector)
+        track = self.tracks.get((cylinder, head))
+        if track is None or sector_id not in track.sector_data:
+            return SectorMetadata(sector_id, frozenset({"missing"}), "No TD0 record")
+
+        recorded = track.sector_flags[sector_id]
+        flags = set()
+        details = []
+        if recorded & TD0_FLAG_NO_DATA_MASK:
+            flags.add("missing")
+            details.append("TD0 omitted the sector data")
+        elif self.advanced_compression or sector_id in track.compressed_ids:
+            flags.add("compressed")
+        if sector_id in track.short_ids:
+            flags.add("truncated")
+            details.append("Incomplete TD0 sector decode")
+        if recorded & TD0_FLAG_CRC_ERROR:
+            flags.add("damaged")
+            details.append("TD0 reported a disk CRC error")
+        if sector_id in track.crc_mismatches:
+            flags.add("damaged")
+            details.append("TD0 archive CRC mismatch")
+        if recorded & TD0_FLAG_DELETED_DAM:
+            flags.add("deleted")
+        if recorded & TD0_FLAG_DUPLICATE or sector_id in track.duplicate_ids:
+            flags.add("duplicate")
+            details.append("Showing the first TD0 record")
+        return SectorMetadata(sector_id, frozenset(flags), " · ".join(details))
 
     def read_sector(self, cylinder: int, head: int, sector: int) -> bytes:
         """Reads a single sector.
@@ -553,6 +593,7 @@ class TD0ImageDriver(DiskIODriver):
                 f"C:{track_info.cylinder} H:{track_info.head} ID:{sector_id}"
             )
         size = 128 << size_code
+        duplicate = sector_id in track_info.sector_data
 
         if flags & TD0_FLAG_NO_DATA_MASK:
             # No data block follows (td0notes 6.5): DOS-allocation skip or
@@ -572,11 +613,20 @@ class TD0ImageDriver(DiskIODriver):
             block = body[offset : offset + block_len]
             offset += block_len
             data = self._decode_sector_data(method, block, size, track_info, sector_id)
+            if not duplicate and method != TD0_METHOD_RAW:
+                track_info.compressed_ids.add(sector_id)
+            if len(data) < size:
+                if not duplicate:
+                    track_info.short_ids.add(sector_id)
+                data = data.ljust(size, b"\0")
 
             # Sector CRC: low byte over the fully-DECODED data only
             # (td0notes' prose is wrong here; all implementations and the
             # whole corpus agree).  Mismatch warns once per disk.
-            if (_crc16(data) & 0xFF) != stored_scrc and not self._sector_crc_warned:
+            mismatch = (_crc16(data) & 0xFF) != stored_scrc
+            if mismatch and not duplicate:
+                track_info.crc_mismatches.add(sector_id)
+            if mismatch and not self._sector_crc_warned:
                 self.logger.warning(
                     f"TD0 sector data CRC mismatch at C:{track_info.cylinder} "
                     f"H:{track_info.head} ID:{sector_id} (further mismatches "
@@ -589,11 +639,12 @@ class TD0ImageDriver(DiskIODriver):
         if flags & TD0_FLAG_DELETED_DAM:
             self.deleted_dam_sector_count += 1
 
-        if sector_id in track_info.sector_data:
+        if duplicate:
             # Duplicate sector ID within a track: first valid occurrence
             # wins; the rest are counted as anomalies (matches the flattened
             # oracle over MSDOS20T.TD0, which contains 10 of these).
             self.duplicate_sector_count += 1
+            track_info.duplicate_ids.add(sector_id)
             return offset
 
         track_info.sector_order.append(sector_id)
@@ -612,8 +663,8 @@ class TD0ImageDriver(DiskIODriver):
     ) -> bytes:
         """Decodes one sector data block (methods 0/1/2, td0notes section 7).
 
-        Returns exactly `size` bytes (short decodes are zero-padded with a
-        warning, mirroring the IMD driver's padding of short records).
+        Returns up to `size` bytes. The caller records short decodes before
+        padding them for compatibility with filesystem reads.
 
         Raises:
             ValueError: On an unknown encoding method.
@@ -664,7 +715,6 @@ class TD0ImageDriver(DiskIODriver):
                 f"C:{track_info.cylinder} H:{track_info.head} ID:{sector_id}, "
                 "zero-padding"
             )
-            data = data.ljust(size, b"\0")
         return data[:size]
 
     # ------------------------------------------------------------------
