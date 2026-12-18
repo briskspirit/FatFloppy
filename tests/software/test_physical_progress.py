@@ -68,3 +68,39 @@ def test_unknown_work_starts_busy_then_switches_to_a_percentage(sector_window):
     dialog.update_progress(3, 8, "Reading")
     assert dialog.progress_bar.maximum() == 100
     assert dialog.progress_bar.value() == 37
+
+
+def test_browser_reads_allocation_once_off_the_gui_thread(sector_window, monkeypatch):
+    w = sector_window
+    main = get_ident()
+    calls = []
+    controller = w.controller
+    monkeypatch.setattr(controller.driver, "driver_category", "physical")
+
+    def watch(obj, name):
+        read = getattr(obj, name)
+
+        def check(*args, **kwargs):
+            calls.append((name, get_ident()))
+            return read(*args, **kwargs)
+
+        monkeypatch.setattr(obj, name, check)
+
+    for method in (
+        "list_directory",
+        "get_free_space",
+        "get_allocated_units",
+        "get_file_map_units",
+    ):
+        watch(controller, method)
+    watch(controller.filesystem, "get_display_info")
+    w.refresh_filesystem_ui()
+    w.disk_manager.update_file_selection("/FIRST.TXT")
+    assert all(thread != main for _, thread in calls)
+    assert sorted(name for name, _ in calls) == [
+        "get_allocated_units",
+        "get_display_info",
+        "get_file_map_units",
+        "get_free_space",
+        "list_directory",
+    ]

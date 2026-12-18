@@ -57,6 +57,7 @@ from .hex_viewer import HexViewer
 from .managers import DiskManager, EditorManager, FileManager, SettingsManager
 from .managers.file_manager import _node_source_path
 from .models import FileSystemNode
+from .physical_io import run_physical_io
 from .search_dialog import SearchDialog
 from .sector_browser import SectorBrowser
 from .themes import get_dark_theme, get_light_theme
@@ -304,7 +305,13 @@ class FileBrowserApp(QMainWindow):
         self.logger.info(f"Refreshing filesystem UI (preserve_path: {preserve_path}).")
         self.sectors.locations.reset()
         self.sectors.clear()
-        self.root_node = self._build_fs_tree()
+
+        def read_browser_data():
+            return self._build_fs_tree(), self.disk_manager.read_summary()
+
+        self.root_node, summary = run_physical_io(
+            self, "Reading folders and disk allocation", read_browser_data
+        )
         with QSignalBlocker(self.tree_widget):
             self._populate_tree_widget()
 
@@ -318,10 +325,10 @@ class FileBrowserApp(QMainWindow):
 
         self._update_media_actions()
         self.search.invalidate()
-        self.disk_manager.update_space_info()
+        self.disk_manager.update_space_info(summary)
         self.disk_manager.update_detected_format_info()
         self.disk_manager.update_geometry_info()
-        self.disk_manager.update_filesystem_info()
+        self.disk_manager.update_filesystem_info(summary)
         # A saved file may have moved or changed size. Model refresh restores
         # surviving rows with selection signals blocked, so re-resolve the
         # accepted selection against the committed allocation table here.

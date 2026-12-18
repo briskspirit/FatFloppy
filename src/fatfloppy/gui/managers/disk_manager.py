@@ -5,6 +5,7 @@ Manages disk-related operations including opening, creating, and visualizing dis
 
 import copy
 import logging
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
@@ -14,6 +15,15 @@ from PyQt6.QtWidgets import QMainWindow, QMessageBox
 from ...core.controller import DiskController
 from ...core.filesystem_registry import FilesystemRegistry
 from ..dialogs import SaveAsDialog
+from ..physical_io import run_physical_io
+
+
+@dataclass
+class FilesystemSummary:
+    display: dict[str, Any]
+    space: Optional[tuple[int, int]]
+    units: list[int]
+    unit_size: int
 
 
 class DiskManager(QObject):
@@ -511,8 +521,11 @@ class DiskManager(QObject):
         self.selected_control_units = []
 
         if file_path and self.parent.controller:
-            units, self.selected_control_units = (
-                self.parent.controller.get_file_map_units(file_path)
+            controller = self.parent.controller
+            units, self.selected_control_units = run_physical_io(
+                self.parent,
+                "Locating file on disk",
+                lambda: controller.get_file_map_units(file_path),
             )
             if units:
                 self.selected_file_units = units
@@ -614,14 +627,36 @@ class DiskManager(QObject):
         self.parent.physical_format_info.setText(info)
         self.logger.debug("Physical geometry info updated.")
 
-    def update_filesystem_info(self) -> None:
+    def read_summary(self) -> FilesystemSummary:
+        """Read one consistent set of allocation data for the map and sidebar."""
+        c = self.parent.controller
+        if not c or not c.filesystem:
+            return FilesystemSummary({}, None, [], 512)
+        try:
+            return FilesystemSummary(
+                dict(c.filesystem.get_display_info()),
+                c.get_free_space(),
+                c.get_allocated_units(),
+                c.filesystem.allocation_unit_size or 512,
+            )
+        except Exception:
+            self.logger.exception("Could not read filesystem information")
+            return FilesystemSummary({}, None, [], 512)
+
+    def update_filesystem_info(
+        self, summary: Optional[FilesystemSummary] = None
+    ) -> None:
         """Updates the filesystem information display."""
         if not self.parent.controller:
             self.parent.filesystem_info.setText("No disk loaded")
             return
 
         if self.parent.controller.filesystem:
-            fs_info_dict = self.parent.controller.filesystem.get_display_info()
+            if summary is None:
+                summary = run_physical_io(
+                    self.parent, "Reading disk information", self.read_summary
+                )
+            fs_info_dict = summary.display.copy()
             fs_info_lines: list[str] = []
 
             if "Filesystem Type" in fs_info_dict:
@@ -638,7 +673,7 @@ class DiskManager(QObject):
 
             fs_details = "\n".join(fs_info_lines)
 
-            space_info = self.parent.controller.get_free_space()
+            space_info = summary.space
             if space_info:
                 free_bytes, total_bytes = space_info
                 free_kb = free_bytes / 1024
@@ -663,85 +698,26 @@ class DiskManager(QObject):
             self.parent.filesystem_info.setText("No filesystem detected")
             self.logger.debug("No filesystem detected, display updated accordingly.")
 
-    def update_space_info(self) -> None:
-        """Retrieves allocated units and updates free/total space information."""
-        if not self.parent.controller:
-            self.busy_units = []
-            self.free_space = 0
-            self.total_space = 0
-            self.logger.debug("No controller, busy units and space reset.")
-            return
-
-        try:
-            self.busy_units = self.parent.controller.get_allocated_units()
-            allocation_unit_size_bytes = 512
-
-            if self.parent.controller.filesystem:
-                if self.parent.controller.filesystem.allocation_unit_size > 0:
-                    allocation_unit_size_bytes = (
-                        self.parent.controller.filesystem.allocation_unit_size
-                    )
-                else:
-                    self.logger.warning(
-                        "Filesystem reported zero allocation unit size. "
-                        "Using default 512 bytes."
-                    )
-
-                space_info = self.parent.controller.get_free_space()
-                if space_info:
-                    free_bytes, total_bytes = space_info
-                    if allocation_unit_size_bytes > 0:
-                        self.free_space = free_bytes // allocation_unit_size_bytes
-                        self.total_space = total_bytes // allocation_unit_size_bytes
-                    else:
-                        self.logger.warning(
-                            "Cannot calculate space in units "
-                            "(allocation unit size is zero)."
-                        )
-                        self.free_space = 0
-                        self.total_space = 0
-                else:
-                    self.logger.warning(
-                        "Could not retrieve free space information from filesystem."
-                    )
-                    self.free_space = 0
-                    if (
-                        allocation_unit_size_bytes > 0
-                        and self.parent.controller.physical_format
-                    ):
-                        total_data_bytes_geom = (
-                            self.parent.controller.physical_format.total_bytes
-                        )
-                        self.total_space = (
-                            total_data_bytes_geom // allocation_unit_size_bytes
-                        )
-                        self.free_space = max(
-                            0, self.total_space - len(self.busy_units)
-                        )
-                    else:
-                        self.total_space = len(self.busy_units)
-                        self.free_space = 0
-            else:
-                self.logger.warning(
-                    "No filesystem detected, cannot calculate accurate "
-                    "free/total space."
-                )
-                self.busy_units = []
-                self.free_space = 0
-                self.total_space = 0
-
-            self.logger.debug(
-                f"Busy units: {len(self.busy_units)}, Free units: "
-                f"{self.free_space}, Total units: {self.total_space}"
+    def update_space_info(self, summary: Optional[FilesystemSummary] = None) -> None:
+        """Display allocation counts using the same snapshot as the sidebar."""
+        if summary is None:
+            summary = run_physical_io(
+                self.parent, "Reading disk allocation", self.read_summary
             )
-
-        except Exception as e:
-            self.logger.error(
-                f"Error getting busy units/space info: {e}", exc_info=True
+        self.busy_units = summary.units
+        self.free_space = self.total_space = 0
+        if summary.space:
+            free, total = summary.space
+            self.free_space = free // summary.unit_size
+            self.total_space = total // summary.unit_size
+        elif summary.units:
+            geometry = self.parent.controller.physical_format
+            self.total_space = (
+                geometry.total_bytes // summary.unit_size
+                if geometry
+                else len(summary.units)
             )
-            self.busy_units = []
-            self.free_space = 0
-            self.total_space = 0
+            self.free_space = max(0, self.total_space - len(summary.units))
 
     def _finalize_disk_open(
         self,

@@ -34,6 +34,7 @@ from PyQt6.QtWidgets import (
 from fatfloppy.core.sectors import SectorInfo
 
 from .managers.file_manager import _source_display_name
+from .physical_io import run_physical_io
 
 logger = logging.getLogger(__name__)
 
@@ -456,7 +457,11 @@ class DiskMapView:
                 self._scene_key is not None and self._scene_key[4] != self.view.size()
             )
             self._clear_items()
-            layout_info = self._get_layout_info(controller.filesystem)
+            layout_info = run_physical_io(
+                self.parent,
+                "Reading disk layout",
+                lambda: self._get_layout_info(controller.filesystem),
+            )
             # Match the dock controls and respect the system font size.
             label_font = self.view.font()
             top = self._draw_legend(layout_info, label_font, text_color)
