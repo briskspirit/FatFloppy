@@ -162,6 +162,10 @@ class ResizableGraphicsView(QGraphicsView):
         self._sectors[lba] = item
         self._tracks.setdefault(cylinder, []).append(lba)
 
+    def sector_description(self, lba: int) -> str:
+        item = self._sectors.get(lba)
+        return (item.data(1) or "") if item is not None else ""
+
     def _sector_at(self, point: QPoint) -> Optional[int]:
         # Grid lines can sit above a polygon. Test the fill, excluding the
         # pen that overlaps the neighbouring track on densely packed disks.
@@ -529,7 +533,7 @@ class DiskMapView:
         physical_sector_id: int,
         info: Optional[SectorInfo],
         layout_info: dict[str, Any],
-    ) -> tuple[Optional[int], QBrush, str]:
+    ) -> tuple[Optional[int], QBrush, str, str]:
         """Resolve the base appearance once, independently of the selection."""
         color = DEFAULT_COLOR
         description = "Unknown"
@@ -568,7 +572,7 @@ class DiskMapView:
         if unit is not None:
             tooltip += f"\nUnit: {unit}"
         brush = self._damage_brush(color) if damaged else QBrush(QColor(color))
-        return unit, brush, tooltip
+        return unit, brush, tooltip, description
 
     def _draw_legend(
         self, layout_info: dict[str, Any], font: QFont, color: QColor
@@ -774,7 +778,7 @@ class DiskMapView:
             else:
                 physical_sector_id = info.sector_id
 
-            unit, brush, tooltip = self._sector_appearance(
+            unit, brush, tooltip, description = self._sector_appearance(
                 lba, c, h, logical_index, physical_sector_id, info, layout_info
             )
 
@@ -792,6 +796,7 @@ class DiskMapView:
             polygon.setBrush(brush)
             polygon.setPen(QPen(Qt.GlobalColor.black, 0.5))
             polygon.setToolTip(tooltip)
+            polygon.setData(1, description)
             self.scene.addItem(polygon)
             self.view.register_sector(polygon, lba, c)
             if unit is not None:
@@ -832,11 +837,11 @@ class DiskMapView:
                     f"{head} · {total_space:,} units",
                     f"{used:,} used · {free_space:,} free",
                 ]
-        hint = "Logical order · Hover for physical IDs"
+        hint = "Logical order · Hover for IDs · Double-click to inspect"
         if metrics.horizontalAdvance(hint) <= available:
             lines.append(hint)
         else:
-            lines.extend(["Logical order", "Hover for physical IDs"])
+            lines.extend(["Logical order · Hover for IDs", "Double-click to inspect"])
         y = self.view.height() - 8
         for line in reversed(lines):
             item = self.scene.addSimpleText(line, font)

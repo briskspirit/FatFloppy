@@ -1,0 +1,94 @@
+"""Bidirectional map navigation reuses the browser's exact selection rules."""
+
+from unittest.mock import Mock
+
+from PyQt6.QtWidgets import QMessageBox
+
+from fatfloppy.core.ownership import Entry
+from fatfloppy.gui.file_locations import browser_entries
+from fatfloppy.gui.models import FileSystemNode
+
+from .sector_fixtures import make_sector_window  # noqa: F401
+
+
+def test_opaque_paths_are_distinct_from_labels_and_parent_directories():
+    root = FileSystemNode("root", is_dir=True)
+    folder = FileSystemNode("PART", is_dir=True, path="/hidden")
+    root.appendChild(folder)
+    folder.appendChild(FileSystemNode("A/B", path="/opaque"))
+    folder.appendChild(FileSystemNode("A/B", path="/other"))
+    assert list(browser_entries(root)) == [
+        Entry("/hidden", "PART", "/", True),
+        Entry("/opaque", "A/B", "/PART"),
+        Entry("/other", "A/B", "/PART"),
+    ]
+
+
+def test_round_trip_to_nested_name_and_back_after_reallocation(sector_window):
+    w = sector_window
+    c = w.controller
+    assert c.create_directory("/DEMO")
+    assert c.write_file("/DEMO/FIRST.TXT", b"inside")
+    w.refresh_filesystem_ui()
+    locations = w.sectors.locations
+    assert locations.index is None
+    locations.show_on_disk("/DEMO/FIRST.TXT")
+    dock = w.sectors.inspector
+    assert dock.sector.data.startswith(b"inside")
+    assert "/DEMO/FIRST.TXT" in dock.location.text() and dock.owner.isVisible()
+    index = locations.index
+    lba = dock.sector.info.lba
+    assert len(index.owners(lba)) == 2  # payload + tail slack
+    dock.owner.trigger()
+    assert w.current_path == "/DEMO"
+    assert w._selected_map_path() == "/DEMO/FIRST.TXT"
+    assert w.disk_map.view._sectors[lba].brush().color().name() == "#00ff00"
+    assert c.write_file("/DEMO/FIRST.TXT", b"other" * 400)
+    w.refresh_filesystem_ui(preserve_path="/DEMO")
+    assert locations.index is None and dock.sector is None
+    locations.show_on_disk("/DEMO/FIRST.TXT")
+    assert locations.index is not index
+    assert dock.sector.data.startswith(b"other")
+
+
+def test_show_owner_honours_canceled_selection(sector_window, monkeypatch):
+    w = sector_window
+    w.file_list.setCurrentItem(w.file_list.topLevelItem(0))
+    old = w._selected_map_path()
+    other = "/SECOND.BIN" if old == "/FIRST.TXT" else "/FIRST.TXT"
+    w.editor_manager._load_text_editor(old, old[1:], b"old")
+    w.text_viewer.setPlainText("unsaved")
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Cancel
+    )
+    w.sectors.locations.show_on_disk(other)
+    w.sectors.inspector.owner.trigger()
+    assert w._selected_map_path() == old
+    assert w.text_viewer.toPlainText() == "unsaved"
+    assert w.editor_manager.has_unsaved_changes()
+
+
+def test_no_per_sector_rescan_or_background_drive_lookup(sector_window, monkeypatch):
+    w = sector_window
+    c = w.controller
+    spy = Mock(wraps=c.filesystem.iter_file_spans)
+    monkeypatch.setattr(c.filesystem, "iter_file_spans", spy)
+    w.sectors.jump(0)
+    assert not spy.call_count
+    w.sectors.inspect(0)
+    assert spy.call_count == 2
+    w.sectors.inspect(1)
+    assert spy.call_count == 2
+    w.sectors.locations.reset()
+    monkeypatch.setattr(c.driver, "driver_category", "physical")
+    assert w.sectors.locations.owners(0) == {}
+    assert spy.call_count == 2
+
+
+def test_unknown_layout_inspection_needs_no_filesystem(sector_window, monkeypatch):
+    w = sector_window
+    monkeypatch.setattr(w.controller, "filesystem", None)
+    w.refresh_filesystem_ui()
+    w.sectors.inspect(3)
+    assert len(w.sectors.inspector.sector.data) == 512
+    assert not w.sectors.inspector.owner.isVisible()

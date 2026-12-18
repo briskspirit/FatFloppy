@@ -45,10 +45,12 @@ class SectorInspector(QDockWidget):
         self.copy = self.tools.addAction("Copy Hex")
         self.copy.triggered.connect(self.copy_hex)
         self.export = self.tools.addAction("Export…")
+        self.owner = self.tools.addAction("Show File")
         layout.addWidget(self.tools)
         self.address = QLabel()
         self.health = QLabel()
-        for label in (self.address, self.health):
+        self.location = QLabel()
+        for label in (self.address, self.location, self.health):
             label.setTextFormat(Qt.TextFormat.PlainText)
             label.setWordWrap(True)
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -75,6 +77,10 @@ class SectorInspector(QDockWidget):
         self.sector = None
         self.address.setText("Double-click a sector on the map to inspect it.")
         self.health.clear()
+        self.location.clear()
+        self.location.setToolTip("")
+        self.location.hide()
+        self.owner.setVisible(False)
         self.dump.clear()
         self.dump.setPlaceholderText("")
         self.export.setEnabled(False)

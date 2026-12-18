@@ -296,6 +296,7 @@ class FileBrowserApp(QMainWindow):
             preserve_path: Path to navigate to after refresh, or None for root.
         """
         self.logger.info(f"Refreshing filesystem UI (preserve_path: {preserve_path}).")
+        self.sectors.locations.reset()
         self.sectors.clear()
         self.root_node = self._build_fs_tree()
         self._populate_tree_widget()
@@ -341,6 +342,7 @@ class FileBrowserApp(QMainWindow):
                 return False
             self.logger.debug("Closed existing disk controller.")
         self.controller = None
+        self.sectors.locations.reset()
         self.sectors.clear()
         self._update_media_actions()
         self.root_node = None

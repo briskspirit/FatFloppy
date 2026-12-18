@@ -7,6 +7,7 @@ from PyQt6.QtWidgets import QApplication, QDialog, QFileDialog, QMenu, QMessageB
 from fatfloppy.core.sectors import SectorInfo
 
 from .extraction import Extraction
+from .file_locations import FileLocations
 from .sector_address import SectorAddressDialog
 from .sector_inspector import SectorInspector
 
@@ -29,7 +30,9 @@ class SectorBrowser:
         self.go_action.setToolTip("Go to a sector by LBA or logical position")
         self.go_action.triggered.connect(self.go_to_sector)
         toolbar.addAction(self.go_action)
+        self.locations = FileLocations(window)
         self.inspector = SectorInspector(window)
+        self.inspector.owner.triggered.connect(self.locations.show_owners)
         self.inspect_action = window.view_menu.addAction("Inspect Sector")
         self.inspect_action.setShortcut("Ctrl+I")
         self.inspect_action.setIconText("Inspect")
@@ -125,6 +128,8 @@ class SectorBrowser:
         self.inspect(lba if lba is not None else 0)
 
     def inspect(self, lba: int):
+        self.window.disk_map_dock.show()
+        self.window.disk_map_dock.raise_()
         if self.map.selected_lba != lba:
             self.jump(lba)
             if self.inspector.isVisible() and self.inspector.sector is not None:
@@ -143,6 +148,7 @@ class SectorBrowser:
 
         def display(result):
             self.inspector.display(result, describe_address(result.info), count)
+            self.locations.describe(self.inspector, lba)
 
         if disk.driver.driver_category == "physical":
             self.window._run_threaded_operation(
@@ -194,6 +200,7 @@ class SectorBrowser:
         menu.addAction(
             "Export Sector…", lambda: self._apply_to_sector(lba, self.inspector.export)
         ).setEnabled(info.readable)
+        self.locations.add_actions(menu, lba)
         menu.addSeparator()
         menu.addAction(self.go_action)
         menu.exec(position)

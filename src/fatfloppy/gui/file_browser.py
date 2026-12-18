@@ -280,6 +280,11 @@ class DragDropTreeWidget(QTreeWidget):
             menu.addAction(view_action)
             menu.addSeparator()
 
+        sectors = getattr(self.parent_widget, "sectors", None)
+        if sectors is not None:
+            path = _node_source_path(self.parent_widget.current_path, node)
+            menu.addAction("Show on Disk", lambda: sectors.locations.show_on_disk(path))
+
         extract_action = QAction("Extract", self)
         extract_action.triggered.connect(lambda: self._context_extract())
         menu.addAction(extract_action)
