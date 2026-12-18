@@ -28,3 +28,17 @@ def test_search_reports_truncation_only_when_needed():
     assert not search_names(files[:-1], "*").limited
     report = search_names(files, "*")
     assert report.limited and len(report.matches) == RESULT_LIMIT
+
+
+def test_cp_m_results_distinguish_same_name_without_exposing_opaque_paths():
+    entries = [
+        Entry("/U0:FILE.COM", "FILE.COM", "/"),
+        Entry("/U7:FILE.COM", "FILE.COM", "/"),
+        Entry("/opaque:address", "FILE.COM", "/PART"),
+    ]
+    matches = search_names(entries, "file.com").matches
+    assert [m.entry.display_path for m in matches] == [
+        "/U0/FILE.COM",
+        "/U7/FILE.COM",
+        "/PART/FILE.COM",
+    ]

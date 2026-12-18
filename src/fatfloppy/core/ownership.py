@@ -39,6 +39,16 @@ class Entry:
 
     @property
     def display_path(self) -> str:
+        # CP/M exposes different user areas in one flat browser listing.
+        # Retain that distinction without showing opaque container addresses.
+        prefix, separator, filename = self.path.partition(":")
+        if (
+            separator
+            and prefix.startswith("/U")
+            and prefix[2:].isdigit()
+            and filename == self.name
+        ):
+            return f"{prefix}/{self.name}"
         return self.directory.rstrip("/") + "/" + self.name
 
 
