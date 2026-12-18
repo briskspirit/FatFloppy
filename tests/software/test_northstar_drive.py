@@ -169,3 +169,46 @@ def test_write_failure_stops_at_first_problem(monkeypatch, failure):
     expected = {"lost_track": 1, "overwrite": 35}.get(failure, 0)
     assert len(board.writes) == expected
     assert board.closed and not board.motor and not board.selected
+
+
+@pytest.mark.parametrize("swap", [True, False], ids=["new disk", "bad write"])
+def test_failed_update_locks_drive_and_forgets_snapshot(monkeypatch, swap):
+    from fatfloppy.core.controller import DiskController
+
+    from .test_nsdos_fs import image
+
+    raw = bytes(image(256))
+    board = NorthStarBoard(monkeypatch, northstar_geometry(len(raw)), raw)
+    controller = DiskController()
+    assert controller.open_disk(
+        "simulated",
+        "PHYSICAL",
+        drive_size="5.25",
+        northstar_format="northstar.fm.ss",
+        allow_physical_writes=True,
+    )
+    driver = controller.driver
+    assert not controller.write_block_reason
+    driver.apply_northstar_image(raw)
+    assert board.motor_starts == 1
+    if swap:
+        # A different disk with *identical directory and boot sectors*.
+        board.data = raw[:-1] + bytes([raw[-1] ^ 255])
+        board.tracks.clear()
+    else:
+
+        def drop_track(c, h):
+            if board.writes:
+                board.tracks[c, h] = ()
+
+        board.before_read = drop_track
+    with pytest.raises(OSError, match="Disk changed" if swap else "No recorded flux"):
+        driver.apply_northstar_image(raw[:6000] + b"X" + raw[6001:])
+    assert len(board.writes) == (0 if swap else 1)
+    assert not driver.image_data and driver.read_only and not driver.dirty
+    with pytest.raises(OSError, match="Reopen"):
+        driver.read_sector(0, 0, 0)
+    with pytest.raises(PermissionError):
+        driver.apply_northstar_image(raw)
+    controller.close_disk()
+    assert board.closed and board.motor_starts == 2

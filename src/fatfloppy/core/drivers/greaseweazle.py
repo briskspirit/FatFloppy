@@ -11,6 +11,7 @@ from ..drivers.base_driver import DiskIODriver
 from ..format_profile import FormatProfile
 from ..northstar import NORTHSTAR_FORMATS, is_northstar, northstar_geometry
 from ..northstar_drive import NorthStarDrive
+from ..northstar_mount import can_write_northstar, capture_bytes
 from ..physical_format import PhysicalFormat, TrackFormat
 from ..sectors import SectorMetadata
 from ..utils.logging_config import get_logger
@@ -335,6 +336,7 @@ class GreaseweazleDriver(DiskIODriver):
         self.drive_settings = drive_settings or DriveSettings()
         self.physical_format: Optional[PhysicalFormat] = None
         self.northstar_format = northstar_format
+        self._northstar_writable = False
         if northstar_format is not None:
             if (
                 drive_size != DRIVE_SIZE_5_25
@@ -379,6 +381,7 @@ class GreaseweazleDriver(DiskIODriver):
                 self.logger.warning(f"Error closing USB connection: {e}")
             finally:
                 self.usb = None
+                self._northstar_writable = False
                 self.initialized = False
 
     @property
@@ -780,6 +783,41 @@ class GreaseweazleDriver(DiskIODriver):
             drive_activity(f"Drive {self.drive} · {self.measured_rpm} RPM")
         self.initialized = True
         self.logger.info(f"Driver initialized for drive {self.drive}")
+
+    def enable_filesystem_writes(self, filesystem) -> None:
+        if self.northstar_format and self.initialized and not self.read_only:
+            self._northstar_writable = can_write_northstar(self, filesystem)
+            if self._northstar_writable:
+                self.write_block_reason = None
+
+    def apply_northstar_image(self, replacement: bytes) -> None:
+        """Commit a verified filesystem edit to the same mounted medium."""
+        if (
+            not self.initialized
+            or self.read_only
+            or self.write_block_reason
+            or not self._northstar_writable
+        ):
+            raise PermissionError(
+                "Open a verified North Star filesystem with writes enabled"
+            )
+        original = capture_bytes(self)
+        if not isinstance(replacement, bytes) or len(replacement) != len(original):
+            raise ValueError("Invalid North Star replacement image")
+        if original == replacement:
+            return
+        drive = NorthStarDrive(self.usb, self.northstar_format, self.double_step)
+        try:
+            self._run_selected(lambda: drive.apply_changes(original, replacement))
+        except Exception as error:
+            # Never replay a partial change on close or export stale bytes as
+            # a fresh disk. A new capture is the only safe recovery.
+            self._northstar_writable = False
+            self.read_only = True
+            self.image_data = b""
+            self.write_block_reason = f"{error} North Star update incomplete. Reopen the disk to check its contents."
+            raise OSError(self.write_block_reason) from error
+        self.image_data = replacement
 
     def write_northstar_disk(
         self, data: bytes, *, confirm_overwrite: bool = False

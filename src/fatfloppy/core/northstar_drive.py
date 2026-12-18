@@ -133,11 +133,10 @@ class NorthStarDrive:
             hard_sector_ticks=int(self.ticks / 10),
         )
 
-    def _record(self, data, tracks):
+    def _record(self, data, tracks, *, completed=0):
         # Verify at the head before moving on. A second pass after *all*
         # writes also catches a missed step or two heads selecting one side.
-        total = 2 * len(tracks) + self.geometry.cylinders
-        completed = 0
+        total = completed + 2 * len(tracks) + self.geometry.cylinders
         for logical in tracks:
             cylinder, head = northstar_ch(logical, self.geometry.logical_view_sides)
             location = f"cylinder {cylinder}, head {head}"
@@ -164,3 +163,34 @@ class NorthStarDrive:
         self.measure()
         # Put the boot track on last.
         self._record(data, range(self.geometry.cylinders - 1, -1, -1))
+
+    def apply_changes(self, original: bytes, replacement: bytes):
+        """Recheck every sector, then replace only tracks changed by the filesystem."""
+        if (
+            self.double_step
+            or len(original) != self.geometry.total_bytes
+            or len(replacement) != len(original)
+        ):
+            raise ValueError("Invalid North Star recording for this drive")
+        count = self.geometry.cylinders
+        # Each supported filesystem starts its directory at or before the
+        # first file. Change data tracks before publishing new directory entries.
+        changed = [
+            n
+            for n in reversed(range(count))
+            if self._track_data(original, n) != self._track_data(replacement, n)
+        ]
+        if not changed:
+            return
+        self.measure()
+        # These media have no unique serial or sector addresses. A boot or
+        # directory match alone cannot identify two different copies.
+        total = 2 * (count + len(changed))
+        for n in range(count):
+            c, h = northstar_ch(n, self.geometry.logical_view_sides)
+            drive_activity(f"Checking original cylinder {c}, head {h}", n, total)
+            if self.read_track(n) != self._track_data(original, n):
+                raise OSError(
+                    f"Disk changed on cylinder {c}, head {h}. No tracks written."
+                )
+        self._record(replacement, changed, completed=count)
