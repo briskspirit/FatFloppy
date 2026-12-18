@@ -24,6 +24,7 @@ from fatfloppy.core.northstar import is_northstar
 
 from .extraction import Extraction, Output, _host_extraction_path
 from .managers.file_manager import _node_source_path
+from .physical_io import run_physical_io
 
 DRAG_TEMP_DIR_PREFIX = "fatfloppy_drag_"
 DRAG_HIGHLIGHT_STYLE = (
@@ -147,7 +148,7 @@ class DragDropTreeWidget(QTreeWidget):
 
         self._drag_dirs.add(self._temp_extraction_dir)
         extraction = Extraction(self.parent_widget.controller)
-        temp_file_paths = []
+        outputs = []
         used_names: set[str] = set()
         filesystem = getattr(
             getattr(self.parent_widget, "controller", None), "filesystem", None
@@ -167,18 +168,39 @@ class DragDropTreeWidget(QTreeWidget):
                     )
                 continue
 
+            outputs.append(Output(source_path, Path(local_path), node.is_dir))
+
+        if not outputs:
+            return
+
+        # Snapshot Qt selection before entering the worker. A failure for
+        # one item must not prevent dragging other successfully read files.
+        def prepare_drag(progress_callback=None):
+            if len(outputs) == 1:
+                return [extraction.run(outputs, progress_callback)]
+            results = []
+            for index, output in enumerate(outputs):
+                if progress_callback:
+                    progress_callback(index, len(outputs), f"Reading {output.source}…")
+                results.append(extraction.run([output]))
+            if progress_callback:
+                progress_callback(len(outputs), len(outputs))
+            return results
+
+        results = run_physical_io(
+            self.parent_widget, "Preparing files for drag", prepare_drag
+        )
+        temp_file_paths = []
+        for output, result in zip(outputs, results):
             # Dragging cannot open a modal next-volume prompt. Allow an
             # available prefix while exposing its partial status to the user.
-            result = extraction.run(
-                [Output(source_path, Path(local_path), node.is_dir)]
-            )
             if result.errors or result.partial:
                 if hasattr(self.parent_widget, "logger"):
                     self.parent_widget.logger.warning(result.summary())
                 if hasattr(self.parent_widget, "statusBar"):
                     self.parent_widget.statusBar().showMessage(result.summary())
             if not result.errors:
-                temp_file_paths.append(local_path)
+                temp_file_paths.append(str(output.path))
 
         if not temp_file_paths:
             return
