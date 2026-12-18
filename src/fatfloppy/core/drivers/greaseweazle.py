@@ -10,7 +10,7 @@ from ..drive_settings import DriveSettings, DriveSettingsError, temporary_drive_
 from ..drivers.base_driver import DiskIODriver
 from ..format_profile import FormatProfile
 from ..h17_drive import H17Drive
-from ..h17_recording import H17_FORMATS, h17_geometry
+from ..h17_recording import H17_FORMATS, H17Recording, h17_geometry
 from ..northstar import (
     NORTHSTAR_FORMATS,
     is_northstar,
@@ -817,11 +817,11 @@ class GreaseweazleDriver(DiskIODriver):
             return H17Drive(self.usb, self.h17_format, self.double_step)
         return NorthStarDrive(self.usb, self.northstar_format, self.double_step)
 
-    def _northstar_firmware_error(self) -> Optional[str]:
+    def _hard_sector_firmware_error(self) -> Optional[str]:
         if (self.usb.major, self.usb.minor) < (1, 6):
             return (
                 f"Greaseweazle firmware {self.usb.major}.{self.usb.minor} can only read "
-                "North Star disks. Writing requires firmware 1.6 or newer."
+                f"{self._family} disks. Writing requires firmware 1.6 or newer."
             )
         return None
 
@@ -830,7 +830,7 @@ class GreaseweazleDriver(DiskIODriver):
             self._northstar_writable = False
             if can_write_northstar(self, filesystem):
                 # A valid catalog and permission to write are separate facts.
-                self.write_block_reason = self._northstar_firmware_error()
+                self.write_block_reason = self._hard_sector_firmware_error()
                 self._northstar_writable = (
                     not self.read_only and not self.write_block_reason
                 )
@@ -868,22 +868,38 @@ class GreaseweazleDriver(DiskIODriver):
         self, data: bytes, *, confirm_overwrite: bool = False
     ) -> None:
         """Replace a deliberately selected disk, including unrecorded media."""
-        if not self.northstar_format or self.initialized or self.usb is not None:
-            raise ValueError("Use a separate North Star target drive")
-        if self.read_only or self.write_block_reason or confirm_overwrite is not True:
-            raise PermissionError(
-                "Confirm the North Star disk overwrite before writing"
-            )
         if (
-            not isinstance(data, bytes)
+            not self.northstar_format
+            or not isinstance(data, bytes)
             or len(data) != NORTHSTAR_FORMATS[self.northstar_format]
         ):
             raise ValueError("Source image does not match the North Star recording")
+        self._replace_recording(data, confirm_overwrite)
+
+    def write_h17_disk(
+        self, data: H17Recording, *, confirm_overwrite: bool = False
+    ) -> None:
+        """Write a complete H17 image to explicitly selected punched media."""
+        if (
+            not self.h17_format
+            or not isinstance(data, H17Recording)
+            or data.format != self.h17_format
+        ):
+            raise ValueError("Source image does not match the H17 recording")
+        self._replace_recording(data, confirm_overwrite)
+
+    def _replace_recording(self, data, confirm_overwrite):
+        if self.initialized or self.usb is not None:
+            raise ValueError(f"Use a separate {self._family} target drive")
+        if self.read_only or self.write_block_reason or confirm_overwrite is not True:
+            raise PermissionError(
+                f"Confirm the {self._family} disk overwrite before writing"
+            )
         try:
             self._connect()
-            if reason := self._northstar_firmware_error():
+            if reason := self._hard_sector_firmware_error():
                 raise PermissionError(reason)
-            drive = NorthStarDrive(self.usb, self.northstar_format, self.double_step)
+            drive = self._recording_drive()
             try:
                 self._run_selected(lambda: drive.write_disk(data))
             except Exception as error:
@@ -893,7 +909,7 @@ class GreaseweazleDriver(DiskIODriver):
                     else "No tracks written."
                 )
                 raise OSError(
-                    f"North Star write did not complete. {message} {error}"
+                    f"{self._family} write did not complete. {message} {error}"
                 ) from error
         finally:
             self.close()

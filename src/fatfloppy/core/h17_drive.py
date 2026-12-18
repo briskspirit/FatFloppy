@@ -106,6 +106,12 @@ def decode_track(flux, cylinder, *, verify_timing=False):
     return track
 
 
+def _encode_field(data):
+    from .drivers.h17 import _data_checksum
+
+    return b"\xfd" + data + bytes([_data_checksum(data)])
+
+
 class H17Drive(HardSectorDrive):
     name = "Heathkit H17"
 
@@ -151,5 +157,22 @@ class H17Drive(HardSectorDrive):
                     raise OSError(f"{error} on {location}") from error
                 drive_activity(f"Retrying {location}")
 
-    def _make_master(self, _cylinder, _head, _data):
-        raise PermissionError("H17 writing is disabled")
+    def _make_master(self, cylinder, _head, data):
+        from bitarray import bitarray
+        from greaseweazle.track import MasterTrack
+
+        image = bytearray(_SLOT * 10 // 16)
+        for i, sector in enumerate(data.order):
+            start = i * _SLOT // 16
+            address = bytes([data.volumes[sector], cylinder, sector])
+            payload = data.data[sector * 256 : (sector + 1) * 256]
+            image[start + _HEADER : start + _HEADER + 5] = _encode_field(address)
+            image[start + _DATA : start + _DATA + 258] = _encode_field(payload)
+        bits = bitarray()
+        bits.frombytes(image.translate(_REVERSE))
+        cells = bitarray(2 * len(bits))
+        cells[::2] = True
+        cells[1::2] = bits
+        return MasterTrack(
+            bits=cells, time_per_rev=_REV, hardsector_bits=[_SLOT] * 10
+        ), (_DATA + 258 + 8) * 16

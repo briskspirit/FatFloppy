@@ -119,3 +119,69 @@ def test_invalid_media_never_partially_mounted(monkeypatch, failure):
     with pytest.raises(OSError):
         d.initialize()
     assert not d.initialized and d.usb is None and not d.image_data and not b.writes
+
+
+def test_overwrite_requires_confirmation_separate_drive_and_correct_firmware(
+    monkeypatch,
+):
+    d, b, image = _drive(monkeypatch)
+    with pytest.raises(PermissionError):
+        d.write_h17_disk(image, confirm_overwrite=True)
+    d.read_only = False
+    with pytest.raises(PermissionError):
+        d.write_h17_disk(image)
+    with pytest.raises(ValueError):
+        d.write_h17_disk(image.data, confirm_overwrite=True)
+    b.firmware = (1, 5)
+    with pytest.raises(PermissionError, match="firmware 1.6"):
+        d.write_h17_disk(image, confirm_overwrite=True)
+    assert b.closed and not b.motor_starts
+    d.initialize()
+    assert d.image_data == image.data
+    with pytest.raises(ValueError, match="separate"):
+        d.write_h17_disk(image, confirm_overwrite=True)
+    assert not b.writes
+    d.close()
+
+
+def test_write_nonuniform_punched_blank_and_read_back(monkeypatch):
+    d, b, image = _drive(monkeypatch, blank=True, rpm=297)
+    d.read_only = False
+    d.verify_writes = False
+    # Nonuniform sector spacing. The record starts must follow the holes.
+    b.holes = tuple(
+        t + (b.ticks // 800 if i in (1, 3, 4, 6, 7) else 0)
+        for i, t in enumerate(b.holes)
+    )
+    d.write_h17_disk(image, confirm_overwrite=True)
+    assert b.closed and not b.motor and not b.selected
+    assert b.hard_sector_ticks == [int(b.ticks / 10)] * 40
+    assert list(b.writes) == [(i, 0) for i in reversed(range(40))]
+    assert sum(b.reads.values()) == 1 + 3 * 40
+    assert b"".join(b.recorded_track(c, 0) for c in range(40)) == image.data
+    for c in range(40):
+        assert b.recorded_headers(c, 0) == tuple(
+            bytes([image.volumes[c * 10 + s], c, s])
+            for s in image.order[c * 10 : c * 10 + 10]
+        )
+    d.initialize()
+    assert H17Recording.from_driver(d) == image
+    d.close()
+
+
+@pytest.mark.parametrize("failure", ["soft", "rpm", "slip", "protected"])
+def test_bad_destination_or_unstable_speed(monkeypatch, failure):
+    d, b, image = _drive(monkeypatch, blank=True, rpm=360 if failure == "rpm" else 300)
+    d.read_only = False
+    if failure == "soft":
+        b.holes = (0,)
+    elif failure == "slip":
+        b.passive_writes = True
+        b.before_write = lambda *_: b.set_rpm(298.35)
+    elif failure == "protected":
+        b.write_protected = True
+    with pytest.raises(
+        OSError, match="sync timing" if failure == "slip" else "write did not complete"
+    ):
+        d.write_h17_disk(image, confirm_overwrite=True)
+    assert b.closed and len(b.writes) == (1 if failure == "slip" else 0)
