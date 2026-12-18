@@ -1,0 +1,102 @@
+"""Opening sector bytes should never replace an edit or silently read hardware."""
+
+from pathlib import Path
+from unittest.mock import Mock
+
+from PyQt6.QtCore import Qt, QThread
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication
+
+from fatfloppy.core.sectors import SectorMetadata
+from fatfloppy.gui.sector_inspector import sector_dump
+
+from .sector_fixtures import make_sector_window  # noqa: F401
+
+
+def test_exact_dump_with_partial_ascii_row():
+    assert sector_dump(b"01234567\x00\xff~") == (
+        "0000  30 31 32 33 34 35 36 37  01234567\n0008  00 FF 7E                 ..~"
+    )
+
+
+def test_inspection_preserves_file_edit_and_crosses_sides(sector_window):
+    w = sector_window
+    source = Path(w.controller.driver.file_path)
+    before = source.read_bytes()
+    dock = w.sectors.inspector
+    assert dock.isHidden()
+    w.editor_manager._load_text_editor("/FIRST.TXT", "FIRST.TXT", b"Text")
+    w.text_viewer.setPlainText("important changes")
+    w.sectors.jump(8)
+    QTest.keyClick(w.disk_map.view, Qt.Key.Key_Return)
+    assert dock.isVisible() and dock.dump.isReadOnly()
+    assert dock.sector.data == before[8 * 512 : 9 * 512]
+    assert dock.dump.toPlainText() == sector_dump(dock.sector.data)
+    dock.next.trigger()
+    assert w.disk_manager.current_head == 1 and w.disk_map.selected_lba == 9
+    assert dock.sector.info.lba == 9
+    dock.previous.trigger()
+    assert dock.sector.info.lba == 8 and w.disk_manager.current_head == 0
+    w.sectors.inspect(0)
+    assert not dock.previous.isEnabled()
+    w.sectors.inspect(w.controller.physical_format.sector_count - 1)
+    assert not dock.next.isEnabled()
+    assert w.text_viewer.toPlainText() == "important changes"
+    assert w.editor_manager.has_unsaved_changes()
+    assert source.read_bytes() == before
+    w.reset_ui(confirm_changes=False)
+    assert dock.sector is None and not dock.dump.toPlainText()
+
+
+def test_missing_and_failed_reads_clear_bytes_and_refresh_invalidates(
+    sector_window, monkeypatch
+):
+    w = sector_window
+    w.sectors.inspect(0)
+    inspector = w.sectors.inspector
+    assert inspector.dump.toPlainText()
+    driver = w.controller.driver
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            driver,
+            "describe_sector",
+            lambda *_: SectorMetadata(flags=frozenset({"missing"})),
+        )
+        read = Mock(side_effect=OSError("lost media"))
+        patch.setattr(driver, "read_sector", read)
+        w.sectors.inspect(1)
+        assert "missing" in inspector.health.text()
+        assert not inspector.dump.toPlainText()
+        read.assert_not_called()
+    with monkeypatch.context() as patch:
+        patch.setattr(driver, "read_sector", read)
+        w.sectors.inspect(2)
+        assert "lost media" in inspector.health.text()
+        assert not inspector.dump.toPlainText()
+        read.assert_called_once()
+    w.sectors.inspect(3)
+    w.refresh_filesystem_ui()
+    assert inspector.sector is None and not inspector.dump.toPlainText()
+
+
+def test_drive_read_requires_activation_and_runs_off_ui_thread(
+    sector_window, monkeypatch
+):
+    w = sector_window
+    driver = w.controller.driver
+    monkeypatch.setattr(driver, "driver_category", "physical")
+    calls = []
+
+    def read(*_):
+        calls.append(QThread.currentThread())
+        return bytes(512)
+
+    monkeypatch.setattr(driver, "read_sector", read)
+    w.sectors.jump(0)
+    assert not calls
+    w.sectors.inspect_current()
+    w.sectors.jump(1)
+    assert w.sectors.inspector.sector is None
+    assert len(calls) == 1 and calls[0] != QApplication.instance().thread()
+    w.sectors.inspect_current()
+    assert len(calls) == 2

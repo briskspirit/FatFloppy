@@ -1,10 +1,11 @@
 """Keep the map cursor independent of the file editor and file selection."""
 
-from PyQt6.QtWidgets import QDialog
+from PyQt6.QtWidgets import QDialog, QMenu
 
 from fatfloppy.core.sectors import SectorInfo
 
 from .sector_address import SectorAddressDialog
+from .sector_inspector import SectorInspector
 
 
 def describe_address(info: SectorInfo) -> str:
@@ -25,6 +26,16 @@ class SectorBrowser:
         self.go_action.setToolTip("Go to a sector by LBA or logical position")
         self.go_action.triggered.connect(self.go_to_sector)
         toolbar.addAction(self.go_action)
+        self.inspector = SectorInspector(window)
+        self.inspect_action = window.view_menu.addAction("Inspect Sector")
+        self.inspect_action.setShortcut("Ctrl+I")
+        self.inspect_action.setIconText("Inspect")
+        self.inspect_action.triggered.connect(self.inspect_current)
+        toolbar.addAction(self.inspect_action)
+        self.map.view.sectorActivated.connect(self.inspect)
+        self.map.view.sectorContextRequested.connect(self.context_menu)
+        self.inspector.previous.triggered.connect(lambda: self.step(-1))
+        self.inspector.next.triggered.connect(lambda: self.step(1))
         toolbar.addSeparator()
         self.zoom_actions = []
         for label, hint, callback in (
@@ -46,7 +57,7 @@ class SectorBrowser:
             )
         )
 
-        for action in self.zoom_actions:
+        for action in (self.inspect_action, *self.zoom_actions):
             action.setEnabled(self.go_action.isEnabled())
 
     def go_to_sector(self):
@@ -74,12 +85,74 @@ class SectorBrowser:
 
     def selected(self, lba: int):
         if lba < 0 or not self.disk:
+            self.inspector.clear()
             self.window.statusBar().clearMessage()
             return
         info = self.disk.sector_info(lba)
         self.window.statusBar().showMessage(
             f"{describe_address(info)}  ·  {info.status}"
         )
+
+        if self.inspector.isVisible():
+            if self.disk.driver.driver_category == "physical":
+                self.inspector.clear()
+                self.inspector.address.setText(describe_address(info))
+                self.inspector.health.setText(
+                    "Choose Inspect to read this sector from the drive."
+                )
+            else:
+                self._read(lba)
+
+    def step(self, delta: int):
+        if self.inspector.sector is not None:
+            self.inspect(self.inspector.sector.info.lba + delta)
+
+    def inspect_current(self):
+        lba = self.map.selected_lba
+        if lba is None:
+            geometry = self.disk.physical_format
+            head = self.window.disk_manager.current_head
+            for cylinder in range(geometry.cylinders):
+                try:
+                    lba = geometry.sector_lba(cylinder, head, 0)
+                    break
+                except ValueError:
+                    continue
+        self.inspect(lba if lba is not None else 0)
+
+    def inspect(self, lba: int):
+        if self.map.selected_lba != lba:
+            self.jump(lba)
+            if self.inspector.isVisible() and self.inspector.sector is not None:
+                return
+        self.inspector.show()
+        self.inspector.raise_()
+        self._read(lba)
+
+    def _read(self, lba):
+        sector = self.inspector.sector
+        if sector is not None and sector.info.lba == lba and sector.data is not None:
+            return
+        self.inspector.clear()
+        disk = self.disk
+        count = disk.physical_format.sector_count
+
+        def display(result):
+            self.inspector.display(result, describe_address(result.info), count)
+
+        if disk.driver.driver_category == "physical":
+            self.window._run_threaded_operation(
+                lambda: disk.inspect_sector(lba), "Reading sector", on_success=display
+            )
+        else:
+            display(disk.inspect_sector(lba))
+
+    def context_menu(self, lba, position):
+        menu = QMenu(self.window)
+        menu.addAction("Inspect Sector", lambda: self.inspect(lba))
+        menu.addAction(self.go_action)
+        menu.exec(position)
+        menu.deleteLater()
 
     def clear(self):
         self.map.select_sector(None)

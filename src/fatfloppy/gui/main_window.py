@@ -296,6 +296,7 @@ class FileBrowserApp(QMainWindow):
             preserve_path: Path to navigate to after refresh, or None for root.
         """
         self.logger.info(f"Refreshing filesystem UI (preserve_path: {preserve_path}).")
+        self.sectors.clear()
         self.root_node = self._build_fs_tree()
         self._populate_tree_widget()
 
@@ -340,6 +341,7 @@ class FileBrowserApp(QMainWindow):
                 return False
             self.logger.debug("Closed existing disk controller.")
         self.controller = None
+        self.sectors.clear()
         self._update_media_actions()
         self.root_node = None
         self.current_node = None
@@ -808,6 +810,10 @@ class FileBrowserApp(QMainWindow):
         self._create_disk_map_dock()
         self._create_text_editor_dock()
         self._create_hex_viewer_dock()
+        self.addDockWidget(
+            Qt.DockWidgetArea.RightDockWidgetArea, self.sectors.inspector
+        )
+        self.sectors.inspector.hide()
         self.logger.debug("Docks created.")
 
     def _activate_current_entry(self) -> None:
@@ -1433,6 +1439,9 @@ class FileBrowserApp(QMainWindow):
             self.file_list_dock, self.disk_map_dock, Qt.Orientation.Horizontal
         )
 
+        self.splitDockWidget(
+            self.file_list_dock, self.sectors.inspector, Qt.Orientation.Vertical
+        )
         self.tabifyDockWidget(self.disk_map_dock, self.text_viewer_dock)
         self.tabifyDockWidget(self.text_viewer_dock, self.hex_viewer_dock)
         self.disk_map_dock.raise_()
@@ -1541,6 +1550,7 @@ class FileBrowserApp(QMainWindow):
         self.file_list.setFont(self.app_font)
         self.text_viewer.setFont(self.app_font)
         self.hex_viewer.setFont(self.app_font)
+        self.sectors.inspector.dump.setFont(self.app_font)
 
         self.logger.info(
             f"Final font in use: {self.app_font.family()}, "
