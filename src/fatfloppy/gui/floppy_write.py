@@ -107,11 +107,11 @@ def write_floppy(window, target) -> None:
 
     discovered = None
     if device is None:
-        from ..core.greaseweazle_transport import discover_write_port
+        from ..core.greaseweazle_transport import discover_board_port
 
         ports = []
         window._run_threaded_operation(
-            discover_write_port,
+            discover_board_port,
             "Finding the destination Greaseweazle",
             on_success=ports.append,
             progress_delay_ms=150,
@@ -154,7 +154,7 @@ def write_floppy(window, target) -> None:
         source.check_image_version()
         if target.snapshot(controller) != data:
             raise OSError("The image changed. Review it before writing.")
-        if discovered and discover_write_port() != discovered:
+        if discovered and discover_board_port() != discovered:
             raise OSError("The detected Greaseweazle changed. Review the target again.")
         options = {target.driver_option: recording} if target.driver_option else {}
         driver = DriverFactory.create(

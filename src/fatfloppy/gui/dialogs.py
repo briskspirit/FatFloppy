@@ -540,7 +540,9 @@ class DriveSelectionDialog(QDialog):
         form = QFormLayout()
         self.device = QLineEdit()
         self.device.setPlaceholderText("Auto-detect Greaseweazle")
-        self.device.setToolTip("Optional serial port, e.g. COM4 or /dev/ttyACM0")
+        self.device.setToolTip(
+            "Enter the port if multiple boards are connected, e.g. COM4 or /dev/ttyACM0."
+        )
         form.addRow("Device port", self.device)
         self.drive_combo = QComboBox()
         for letter in ("A", "B", "0", "1", "2", "3"):

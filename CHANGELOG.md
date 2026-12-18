@@ -74,8 +74,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Resolve the destination port before confirming a whole-disk write.
-  Require an explicit port when automatic discovery finds several boards.
+- Require an explicit port when automatic discovery finds several boards,
+  including during diagnostics and live disk sessions. Show the destination
+  port before confirming a whole-disk write.
 - Report a missing IBM track definition before encoding a track.
 - Check sector addresses, data marks and bytes after the final seek before
   writing a soft-sector file edit. Stop if the track no longer matches

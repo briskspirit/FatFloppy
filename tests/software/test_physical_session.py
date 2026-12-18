@@ -46,6 +46,41 @@ def test_connection_failure_preserves_the_image_and_explains_why(
     assert len(errors) == 1 and "Test port is already in use" in errors[0]
 
 
+@pytest.mark.parametrize("writable", [False, True])
+def test_ambiguous_port_preserves_the_image_without_touching_the_drive(
+    sector_window, monkeypatch, writable
+):
+    from copy import copy
+
+    w = sector_window
+    previous = w.controller
+    board = SimulatedBoard(
+        monkeypatch, previous.physical_format, previous.driver.image_bytes(), drive="1"
+    )
+    first = gw.util.comports()[0]
+    second = copy(first)
+    second.device, second.serial_number = "other-port", "GW-SECOND"
+    monkeypatch.setattr(gw.util, "comports", lambda: [first, second])
+
+    def choose(dialog):
+        choose_drive(dialog)
+        dialog.device.clear()
+        dialog.allow_writes.setChecked(writable)
+        return 1
+
+    errors = []
+    monkeypatch.setattr(DriveSelectionDialog, "exec", choose)
+    w.disk_manager.error_occurred.disconnect()
+    w.disk_manager.error_occurred.connect(
+        lambda _title, message: errors.append(message)
+    )
+    w.open_physical_floppy()
+    assert w.controller is previous
+    assert len(errors) == 1 and "other-port, simulated" in errors[0]
+    assert board.closed and not board.motor_starts and not board.delay_writes
+    assert not board.pin2_writes and not board.reads and not board.writes
+
+
 def mount_drive(w, tmp_path, monkeypatch, *, writable=False):
     board = SimulatedBoard(
         monkeypatch,

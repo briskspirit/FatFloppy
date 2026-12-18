@@ -209,8 +209,9 @@ Floppy edits last until you quit the demo. Host files, including exported
 images, are real.
 
 1. Insert a write-protected disk. Choose **File > Open Physical Floppy**.
-   Leave the port blank for discovery or enter the serial device, such as
-   `COM4` or `/dev/ttyACM0`. Choose PC **A/B** or Shugart **0–3** to match
+   Leave the port blank for a single board. If several boards are connected,
+   enter the serial port, such as `COM4` or `/dev/ttyACM0`. This also applies
+   to diagnostics and whole-disk writes. Choose PC **A/B** or Shugart **0–3** to match
    the cable and drive-select jumper. The numbers identify the hardware
    select lines. Check the jumpers to identify each drive in a cabinet.
 2. Choose **3.5"**, **5.25"** or **8"** and start with **Auto-detect** for soft sectors.

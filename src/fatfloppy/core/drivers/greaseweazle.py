@@ -328,8 +328,8 @@ class GreaseweazleDriver(DiskIODriver):
         Initializes the GreaseweazleDriver.
 
         Args:
-            device_name: The serial number or path of the Greaseweazle device.
-                         If None, the default device is used.
+            device_name: Serial port of the Greaseweazle device. If omitted,
+                         discovery requires exactly one candidate.
             drive: PC cable letter ("A", "B") or Shugart select ("0", "1", "2", "3").
             drive_size: The physical size of the drive ("3.5", "5.25", etc.).
             double_step: Read 40-track media in an 80-track 5.25" drive.

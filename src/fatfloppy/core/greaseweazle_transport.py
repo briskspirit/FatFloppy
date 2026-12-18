@@ -11,16 +11,16 @@ from serial import Serial
 IO_TIMEOUT_SECONDS = 10
 
 
-class WritePort(NamedTuple):
+class BoardPort(NamedTuple):
     device: str
     serial_number: Optional[str]
     location: Optional[str]
 
 
-def discover_write_port() -> WritePort:
+def discover_board_port() -> BoardPort:
     """Only auto-select an unambiguous board, without opening a serial port."""
     ports = [
-        WritePort(p.device, p.serial_number, p.location)
+        BoardPort(p.device, p.serial_number, p.location)
         for p in util.comports()
         if p.device and util.score_port(p) > 0
     ]
@@ -28,7 +28,7 @@ def discover_write_port() -> WritePort:
         raise OSError("No Greaseweazle found. Check the connection or enter the port.")
     if len(ports) != 1:
         raise OSError(
-            "Multiple possible Greaseweazle ports. Enter the destination port "
+            "Multiple possible Greaseweazle ports. Enter the device port "
             "explicitly: " + ", ".join(sorted(p.device for p in ports))
         )
     return ports[0]
@@ -88,7 +88,7 @@ class DriveUnit(usb.Unit):
 def open_board(device: Optional[str]) -> usb.Unit:
     """Perform the normal firmware handshake without switching firmware modes."""
     port = DrivePort(
-        device or util.find_port(),
+        device or discover_board_port().device,
         timeout=IO_TIMEOUT_SECONDS,
         write_timeout=IO_TIMEOUT_SECONDS,
     )
