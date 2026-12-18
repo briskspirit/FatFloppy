@@ -26,6 +26,10 @@ from .file_locations import browser_entries
 NAMES, CONTENTS, DISK = "File names", "File contents", "Disk bytes"
 
 
+def _count(value: int, unit: str) -> str:
+    return f"{value:,} {unit}" + ("" if value == 1 else "s")
+
+
 class SearchDialog(QDialog):
     def __init__(self, window):
         super().__init__(window)
@@ -226,13 +230,21 @@ class SearchDialog(QDialog):
             parent = self.results
             name = match.entry.display_path if match.entry else "Disk"
             offset = match.file_offset
+            # The first row also represents the entire match while collapsed.
+            damaged = [n for n, p in enumerate(match.parts, 1) if p.damaged]
             for i, part in enumerate(match.parts or (None,)):
                 sector = f"LBA {part.lba} + 0x{part.offset:X}" if part else ""
-                if part and part.damaged:
+                if i == 0 and damaged and len(match.parts) > 1:
+                    sector += f" · damaged part {damaged[0]}"
+                    if len(damaged) > 1:
+                        sector += f" (+{len(damaged) - 1})"
+                elif part and part.damaged:
                     sector += " · damaged"
                 label = name if i == 0 else f"Part {i + 1} of {len(match.parts)}"
                 preview = (
-                    self._preview(match.preview) if i == 0 else f"{part.length} bytes"
+                    self._preview(match.preview)
+                    if i == 0
+                    else _count(part.length, "byte")
                 )
                 item = QTreeWidgetItem(
                     parent,
@@ -243,6 +255,14 @@ class SearchDialog(QDialog):
                         preview,
                     ],
                 )
+                if i == 0 and damaged:
+                    item.setToolTip(
+                        2,
+                        "Damaged data in "
+                        + ", ".join(
+                            f"part {n} (LBA {match.parts[n - 1].lba})" for n in damaged
+                        ),
+                    )
                 item.target = (match.entry, part)
                 if i == 0:
                     parent = item
@@ -260,11 +280,11 @@ class SearchDialog(QDialog):
             else f"{count} match" + ("" if len(matches) == 1 else "es")
         ]
         if report.unavailable:
-            summary.append(f"{report.unavailable:,} unavailable reads")
+            summary.append(_count(report.unavailable, "unavailable read"))
         if report.skipped_files:
-            summary.append(f"{report.skipped_files:,} unmapped files")
+            summary.append(_count(report.skipped_files, "unmapped file"))
         if report.gaps:
-            summary.append(f"{report.gaps:,} gaps")
+            summary.append(_count(report.gaps, "gap"))
         if matches:
             summary.append("Double-click to open")
         self.status.setText(" · ".join(summary))

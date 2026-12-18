@@ -139,3 +139,22 @@ def test_petscii_preview_preserves_trailing_padding_bytes(sector_window):
     dialog.encoding.setCurrentText("PETSCII")
     assert dialog._preview(b"A\xa0\xa0") == "A~a0~a0"
     assert dialog._preview(b"\xa0") == "~a0"
+
+
+def test_collapsed_match_reports_damage_in_later_parts(sector_window):
+    from fatfloppy.core.search import Match, MatchPart, SearchReport
+
+    dialog = sector_window.search
+    dialog.scope.setCurrentText(DISK)
+    hit = Match(
+        None, (MatchPart(312, 510, 2), MatchPart(313, 0, 1, True)), preview=b"XYZ"
+    )
+    dialog._populate(SearchReport([hit], unavailable=1))
+    row = dialog.results.topLevelItem(0)
+    assert not row.isExpanded()
+    assert row.text(2) == "LBA 312 + 0x1FE · damaged part 2"
+    assert "part 2 (LBA 313)" in row.toolTip(2)
+    assert row.text(3) == "XYZ" and not row.target[1].damaged
+    assert row.child(0).text(2) == "LBA 313 + 0x0 · damaged"
+    assert row.child(0).text(3) == "1 byte"
+    assert "1 unavailable read ·" in dialog.status.text()
