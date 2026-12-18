@@ -52,6 +52,7 @@ class NorthStarDrive:
         from greaseweazle.codec.northstar.northstar import NorthStarDef
 
         self.board = board
+        self.write_started = False
         self.geometry = northstar_geometry(NORTHSTAR_FORMATS[recording])
         self.double_step = double_step
         self.track_bytes = self.geometry.bytes_per_sector * 10
@@ -130,6 +131,7 @@ class NorthStarDrive:
         flux = track.master_track().flux_for_writeout(cue_at_index=True)
         # Unlike an IBM index, the firmware must recognize the *second*
         # short interval as sector zero. The parameter is one sector period.
+        self.write_started = True
         self.board.write_track(
             flux_list=drive_intervals(flux, self.ticks),
             cue_at_index=True,

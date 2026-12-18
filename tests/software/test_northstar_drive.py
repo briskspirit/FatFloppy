@@ -230,3 +230,32 @@ def test_loss_of_index_after_measurement_has_a_firmware_deadline(monkeypatch):
     with pytest.raises(OSError, match="11 pulses"):
         driver.initialize()
     assert board.closed and not board.motor and not board.writes
+
+
+def test_older_firmware_can_read_but_never_issues_writes(monkeypatch):
+    from fatfloppy.core.controller import DiskController
+
+    from .test_nsdos_fs import image
+
+    driver, board, data = _drive(monkeypatch)
+    board.firmware = (1, 5)
+    driver.read_only = False
+    with pytest.raises(PermissionError, match="firmware 1.6"):
+        driver.write_northstar_disk(data, confirm_overwrite=True)
+    assert board.closed and board.motor_starts == 0
+    board.data = bytes(image(256))
+    c = DiskController()
+    assert c.open_disk(
+        "simulated",
+        "PHYSICAL",
+        drive_letter="1",
+        drive_size="5.25",
+        northstar_format="northstar.fm.ss",
+        allow_physical_writes=True,
+    )
+    assert "firmware 1.6" in c.write_block_reason
+    assert c.driver.image_data == board.data
+    with pytest.raises(PermissionError):
+        c.import_file("/", "NEW", b"hello")
+    c.close_disk()
+    assert not board.writes and board.motor_starts == 1 and board.closed

@@ -26,6 +26,7 @@ def _index(delay):
 
 class SimulatedBoard:
     sample_freq = 24_000_000
+    firmware = (1, 6)
 
     def __init__(self, monkeypatch, pf, data, *, drive="A", step=1, rpm=None):
         """Load sector-ID ordered bytes or None for spinning, unrecorded media."""
@@ -110,7 +111,7 @@ class SimulatedBoard:
         reply = b""
         if command == usb.Cmd.GetInfo:
             assert data[2] == usb.GetInfo.Firmware
-            reply = struct.pack("<4BI24x", 1, 6, 1, 22, self.sample_freq)
+            reply = struct.pack("<4BI24x", *self.firmware, 1, 22, self.sample_freq)
         elif command in (usb.Cmd.GetParams, usb.Cmd.SetParams):
             assert data[2] == usb.Params.Delays
             layout = struct.Struct(f"<{len(self.delays)}H")

@@ -784,8 +784,19 @@ class GreaseweazleDriver(DiskIODriver):
         self.initialized = True
         self.logger.info(f"Driver initialized for drive {self.drive}")
 
+    def _northstar_firmware_error(self) -> Optional[str]:
+        if (self.usb.major, self.usb.minor) < (1, 6):
+            return (
+                f"Greaseweazle firmware {self.usb.major}.{self.usb.minor} can only read "
+                "North Star disks. Writing requires firmware 1.6 or newer."
+            )
+        return None
+
     def enable_filesystem_writes(self, filesystem) -> None:
         if self.northstar_format and self.initialized and not self.read_only:
+            if reason := self._northstar_firmware_error():
+                self.write_block_reason = reason
+                return
             self._northstar_writable = can_write_northstar(self, filesystem)
             if self._northstar_writable:
                 self.write_block_reason = None
@@ -836,13 +847,20 @@ class GreaseweazleDriver(DiskIODriver):
             raise ValueError("Source image does not match the North Star recording")
         try:
             self._connect()
+            if reason := self._northstar_firmware_error():
+                raise PermissionError(reason)
             drive = NorthStarDrive(self.usb, self.northstar_format, self.double_step)
-            self._run_selected(lambda: drive.write_disk(data))
-        except Exception as error:
-            raise OSError(
-                f"North Star write did not complete. The target may be "
-                f"partially written. {error}"
-            ) from error
+            try:
+                self._run_selected(lambda: drive.write_disk(data))
+            except Exception as error:
+                message = (
+                    "The target may be partially written."
+                    if drive.write_started
+                    else "No tracks written."
+                )
+                raise OSError(
+                    f"North Star write did not complete. {message} {error}"
+                ) from error
         finally:
             self.close()
 
