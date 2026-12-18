@@ -211,6 +211,92 @@ def _mount_simulated_board(c, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("window", ["ibm_3.5_720k"], indirect=True)
+@pytest.mark.parametrize("action", ["save", "create", "add"])
+def test_physical_write_protection_reports_cause_and_preserves_edits(
+    window, tmp_path, monkeypatch, action
+):
+    w, warnings = window
+    c = w.controller
+    assert c.write_file("/NOTE.TXT", b"original")
+    board = _mount_simulated_board(c, tmp_path, monkeypatch)
+    w.refresh_filesystem_ui()
+    prompt = Mock(return_value=("NEW", True))
+    monkeypatch.setattr(QInputDialog, "getText", prompt)
+    board.write_protected = True
+    try:
+        if action == "create":
+            w.create_directory()
+        elif action == "add":
+            source = tmp_path / "new.txt"
+            source.write_bytes(b"new")
+            w.file_list.process_dropped_files([str(source)])
+            prompt.assert_called_once()
+        else:
+            (item,) = w.file_list.findItems("NOTE.TXT", Qt.MatchFlag.MatchExactly)
+            w.file_list.setCurrentItem(item)
+            w.view_file_content()
+            w.text_viewer.setPlainText("unsaved")
+            assert not w.save_file()
+            assert w.editor_manager.has_unsaved_changes()
+            assert w.text_viewer.toPlainText() == "unsaved"
+        assert c.driver.dirty and not board.writes
+        assert len(warnings) == 1
+        message = warnings[0][-1]
+        assert "pending writes" in message and "Write Protected" in message
+    finally:
+        board.write_protected = False
+
+
+@pytest.mark.parametrize("window", ["ibm_3.5_720k"], indirect=True)
+@pytest.mark.parametrize("action", ["import", "delete"])
+def test_failed_physical_flush_stops_batch_before_next_item(
+    window, tmp_path, monkeypatch, action
+):
+    w, warnings = window
+    c = w.controller
+    sources = [tmp_path / name for name in ("FIRST.TXT", "NEXT.TXT", "LAST.TXT")]
+    for source in sources:
+        source.write_bytes(source.name.encode())
+        if action == "delete":
+            assert c.write_file("/" + source.name, source.read_bytes())
+    board = _mount_simulated_board(c, tmp_path, monkeypatch)
+    manager = w.file_manager
+    statuses = []
+    manager.operation_complete.connect(statuses.append)
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    if action == "delete":
+        with QtCore.QSignalBlocker(w.file_list):
+            for source in sources:
+                item = QTreeWidgetItem(w.file_list, [source.name])
+                item.node = FileSystemNode(source.name)
+                item.setSelected(True)
+        w.editor_manager.current_file_path = "/LAST.TXT"
+        operation = "delete_item_recursive"
+    else:
+        operation = "import_file"
+    attempts = Mock(wraps=getattr(c, operation))
+    monkeypatch.setattr(c, operation, attempts)
+    board.write_protected = True
+    try:
+        if action == "delete":
+            manager.delete_selected_items()
+            assert w.editor_manager.current_file_path == "/LAST.TXT"
+        else:
+            manager.import_multiple_paths(list(map(str, sources)), "/")
+        attempts.assert_called_once()
+        assert c.driver.dirty and not board.writes
+        assert len(warnings) == 1
+        message = warnings[0][-1]
+        assert "pending writes" in message and "Write Protected" in message
+        assert "Skipped:\nNEXT.TXT\nLAST.TXT" in message
+        assert len(statuses) == 1 and "1 failed, 2 skipped" in statuses[0]
+    finally:
+        board.write_protected = False
+
+
+@pytest.mark.parametrize("window", ["ibm_3.5_720k"], indirect=True)
 def test_file_actions_persist_through_flux_and_never_seek_on_gui(
     window, tmp_path, monkeypatch
 ):

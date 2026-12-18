@@ -69,6 +69,30 @@ def _node_source_path(directory: str, node) -> str:
     return getattr(node, "path", None) or _source_child_path(directory, node.name)
 
 
+def _pending_physical_writes(controller) -> bool:
+    """A later file action could flush tracks from a failed operation."""
+    driver = getattr(controller, "driver", None)
+    return (
+        getattr(driver, "driver_category", None) == "physical"
+        and getattr(driver, "dirty", False) is True
+    )
+
+
+def _write_failure_message(
+    controller, message: str, skipped: Optional[list[str]] = None
+) -> str:
+    """Keep the drive error even when the filesystem only returns False."""
+    if not _pending_physical_writes(controller):
+        return message
+    error = getattr(controller.driver, "last_write_error", None)
+    if isinstance(error, str) and error and error not in message:
+        message += "\n" + error
+    message += "\n\nThe drive has pending writes. Keep the original disk inserted."
+    if skipped:
+        message += "\nSkipped:\n" + "\n".join(skipped)
+    return message
+
+
 class FileManager(QObject):
     """Handles all file-related operations for the GUI application."""
 
@@ -157,7 +181,11 @@ class FileManager(QObject):
                 self.logger.info(f"Successfully created directory: {full_path}")
 
             def on_create_error(exception):
-                QMessageBox.warning(self.parent, "Warning", str(exception))
+                QMessageBox.warning(
+                    self.parent,
+                    "Warning",
+                    _write_failure_message(self.parent.controller, str(exception)),
+                )
                 self.logger.warning(f"Failed to create directory {full_path}.")
 
             self.parent._run_threaded_operation(
@@ -346,7 +374,7 @@ class FileManager(QObject):
         if is_physical:
 
             def delete_op(progress_callback=None):
-                failed_paths: list[str] = []
+                failures: dict[str, str] = {}
                 total = len(paths_to_delete)
 
                 for idx, path in enumerate(paths_to_delete):
@@ -356,25 +384,29 @@ class FileManager(QObject):
                         )
 
                     try:
-                        success = self.parent.controller.delete_item_recursive(path)
-                        if not success:
-                            failed_paths.append(path)
-                            self.logger.warning(f"Failed to delete item: {path}")
+                        if self.parent.controller.delete_item_recursive(path):
+                            continue
+                        failures[path] = display_names[path]
+                        self.logger.warning(f"Failed to delete item: {path}")
                     except Exception as e:
-                        failed_paths.append(path)
+                        failures[path] = f"{display_names[path]}: {e}"
                         self.logger.error(
                             f"Error deleting item {path}: {e}", exc_info=True
                         )
+                    if _pending_physical_writes(self.parent.controller):
+                        return failures, paths_to_delete[idx + 1 :]
 
                 if progress_callback:
                     progress_callback(total, total, "Complete")
-                return failed_paths
+                return failures, []
 
-            def on_delete_success(failed_paths):
-                invalidate_deleted(failed_paths)
+            def on_delete_success(result):
+                failures, skipped = result
+                unchanged = [*failures, *skipped]
+                invalidate_deleted(unchanged)
                 self.refresh_needed.emit(current_path)
 
-                if not failed_paths:
+                if not failures:
                     self.operation_complete.emit(
                         f"Deleted {len(paths_to_delete)} item(s)"
                     )
@@ -382,17 +414,21 @@ class FileManager(QObject):
                         f"Successfully deleted {len(paths_to_delete)} item(s)."
                     )
                 else:
-                    failed_msg = "Failed to delete:\n" + "\n".join(
-                        display_names[path] for path in failed_paths
+                    failed_msg = "Failed to delete:\n" + "\n".join(failures.values())
+                    status = (
+                        f"Deleted {len(paths_to_delete) - len(unchanged)} "
+                        f"item(s), {len(failures)} failed"
+                    )
+                    if skipped:
+                        status += f", {len(skipped)} skipped"
+                    failed_msg = _write_failure_message(
+                        self.parent.controller,
+                        failed_msg,
+                        [display_names[path] for path in skipped],
                     )
                     QMessageBox.warning(self.parent, "Deletion Failed", failed_msg)
-                    self.operation_complete.emit(
-                        f"Deleted {len(paths_to_delete) - len(failed_paths)} "
-                        f"item(s), {len(failed_paths)} failed."
-                    )
-                    self.logger.warning(
-                        f"Deletion completed with {len(failed_paths)} failures."
-                    )
+                    self.operation_complete.emit(status + ".")
+                    self.logger.warning(status)
 
             self.parent._run_threaded_operation(
                 delete_op,
@@ -577,17 +613,20 @@ class FileManager(QObject):
                             self._add_file_to_disk, local_path, new_name, target_path
                         ),
                     )
-                except (ValueError, FileExistsError) as e:
-                    # The filesystem rejected the name: show the reason and
-                    # re-prompt instead of aborting.
-                    self.logger.warning(f"Name '{new_name}' rejected: {e}")
-                    prompt = f"{e}\nEnter file name ({hint}):"
-                    continue
                 except Exception as e:
-                    # Disk-level error (e.g. "Disk full"): the name is not
-                    # the problem, so show the error and stop without re-prompting.
+                    if isinstance(e, (ValueError, FileExistsError)) and not (
+                        _pending_physical_writes(controller)
+                    ):
+                        # Retry invalid names only before a write is pending.
+                        self.logger.warning(f"Name '{new_name}' rejected: {e}")
+                        prompt = f"{e}\nEnter file name ({hint}):"
+                        continue
                     self.logger.error(f"Write error for '{new_name}': {e}")
-                    QMessageBox.warning(self.parent, "Write Error", str(e))
+                    QMessageBox.warning(
+                        self.parent,
+                        "Write Error",
+                        _write_failure_message(controller, str(e)),
+                    )
                     return
                 self.logger.info(f"Imported 1 item to '{target_path}'.")
                 self.refresh_needed.emit(target_path)
@@ -639,19 +678,27 @@ class FileManager(QObject):
                 except Exception as exc:
                     self.logger.exception("Failed to import %s", dest_name)
                     failures.append(f"{dest_name}: {exc}")
+                    if _pending_physical_writes(controller):
+                        skipped = [name for _, name, _ in plan[index + 1 :]]
+                        return count, failures, skipped
             if progress_callback and total:
                 progress_callback(total, total)
-            return count, failures
+            return count, failures, []
 
         def finish(result):
-            count, failures = result
+            count, failures, skipped = result
             self.refresh_needed.emit(target_path)
             word = "item" if count == 1 else "items"
             status = f"Imported {count} {word} to '{target_path}'"
             if failures:
                 status += f", {len(failures)} failed"
+                if skipped:
+                    status += f", {len(skipped)} skipped"
+                message = _write_failure_message(
+                    controller, "\n".join(failures), skipped
+                )
                 QMessageBox.warning(
-                    self.parent, "Import Failed", status + "\n" + "\n".join(failures)
+                    self.parent, "Import Failed", status + "\n" + message
                 )
             self.operation_complete.emit(status)
 
@@ -763,7 +810,9 @@ class FileManager(QObject):
                 QMessageBox.warning(
                     self.parent,
                     "Save Failed",
-                    f"Could not write changes: {str(exception)}",
+                    _write_failure_message(
+                        self.parent.controller, f"Could not write changes: {exception}"
+                    ),
                 )
                 self.logger.warning(f"Failed to write file data for {file_path}")
 
