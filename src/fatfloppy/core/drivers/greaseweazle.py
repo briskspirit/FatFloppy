@@ -13,9 +13,11 @@ from ..sectors import SectorMetadata
 from ..utils.logging_config import get_logger
 
 try:
+    from greaseweazle import usb
     from greaseweazle.codec import codec
     from greaseweazle.codec.ibm import ibm
     from greaseweazle.tools import read, util
+    from serial import SerialException
 
     from ..greaseweazle_transport import open_board
 
@@ -683,6 +685,16 @@ class GreaseweazleDriver(DiskIODriver):
 
             util.with_drive_selected(measure_rpm, self.usb, self.drive_obj)
             self.logger.debug(f"RPM measured: ticks_per_rev={self.drive_ticks_per_rev}")
+        except (usb.CmdError, SerialException, TimeoutError) as error:
+            # A missing index or loss of the board is not a measured speed.
+            # Do not probe a guessed layout or report an empty disk as mounted.
+            self.close()
+            if isinstance(error, usb.CmdError) and error.code == usb.Ack.NoIndex:
+                raise OSError(
+                    f"No index pulse from drive {self.drive}. Insert a disk, "
+                    "close the drive door and check the drive selection."
+                ) from error
+            raise OSError(f"Cannot read drive {self.drive}: {error}") from error
         except Exception as e:
             self.logger.warning(f"RPM measurement failed: {e}")
             self.drive_ticks_per_rev = FALLBACK_TICKS_MULTIPLIER * self.usb.sample_freq

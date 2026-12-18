@@ -37,6 +37,7 @@ class SimulatedBoard:
         self.ticks = round(60 * self.sample_freq / (rpm or pf.rpm))
         self.before_read = self.before_write = None
         self.write_protected = False
+        self.no_index = False
         self.reads = Counter()
         self.writes = Counter()
         self.tracks = {}
@@ -121,6 +122,8 @@ class SimulatedBoard:
             reply = bytes([int(self.cylinder != 0)])
         elif command == usb.Cmd.Head:
             self.head = data[2]
+        elif command == usb.Cmd.ReadFlux and self.no_index:
+            ack = usb.Ack.NoIndex
         elif command == usb.Cmd.ReadFlux:
             assert self.motor and self.selected
             ticks, indices = struct.unpack("<IH", data[2:])

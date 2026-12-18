@@ -171,3 +171,29 @@ def test_save_as_reports_tracks_and_cancels_before_publication(
         assert progress == list(range(80))
         assert w.controller.driver.file_path == str(target)
     assert w.controller.read_file("/FIRST.TXT") == b"Text on the disk.\n"
+
+
+def test_missing_index_releases_port_without_opening_a_guessed_disk(
+    sector_window, tmp_path, monkeypatch
+):
+    w = sector_window
+    old = w.controller
+    board = SimulatedBoard(
+        monkeypatch,
+        old.physical_format,
+        (tmp_path / "work.img").read_bytes(),
+        drive="1",
+    )
+    board.no_index = True
+    errors = []
+    w.disk_manager.error_occurred.disconnect()
+    w.disk_manager.error_occurred.connect(lambda _, error: errors.append(error))
+    monkeypatch.setattr(DriveSelectionDialog, "exec", choose_drive)
+    w.open_physical_floppy()
+    assert w.controller is old
+    assert len(errors) == 1 and "No index pulse from drive 1" in errors[0]
+    assert board.closed and not board.selected and not board.motor
+    assert not board.writes
+    board.no_index = False
+    w.open_physical_floppy()
+    assert w.controller is not old and w.controller.driver.read_only
