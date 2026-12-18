@@ -295,3 +295,56 @@ def test_reopen_with_profile_keeps_connection_but_never_inherits_writes(
     assert w.controller is not original and w.controller.driver.read_only
     assert w.controller.read_file("/FIRST.TXT") == b"Text on the disk.\n"
     assert not board.writes
+
+
+def test_drive_settings_from_picker_reach_first_read_and_follow_same_drive(
+    sector_window, tmp_path, monkeypatch
+):
+    from fatfloppy.core.drive_settings import DriveSettings
+    from fatfloppy.gui.dialogs import DriveSettingsDialog
+
+    w = sector_window
+    board = SimulatedBoard(
+        monkeypatch,
+        w.controller.physical_format,
+        (tmp_path / "work.img").read_bytes(),
+        drive="2",
+    )
+    before = board.delays
+    main = get_ident()
+    settings = DriveSettings(50000, 25000, 15, 1000, False)
+    observed = []
+    opened = []
+
+    def observe(*_):
+        observed.append((board.delays, board.pin2, get_ident()))
+
+    def accept_settings(settings_dialog):
+        settings_dialog.belt_button.click()
+        settings_dialog.pin2.setCurrentIndex(settings_dialog.pin2.findData(False))
+        return 1
+
+    def pick(dialog):
+        if not opened:
+            choose_drive(dialog)
+            dialog.drive_combo.setCurrentIndex(dialog.drive_combo.findData("2"))
+            dialog.settings_button.click()
+        opened.append(dialog.drive_settings)
+        return 1
+
+    board.before_read = observe
+    monkeypatch.setattr(DriveSettingsDialog, "exec", accept_settings)
+    monkeypatch.setattr(DriveSelectionDialog, "exec", pick)
+    w.open_physical_floppy()
+    assert w.controller.driver.drive_settings == settings
+    assert settings.summary in w.detected_format_info.text()
+    assert board.pin2 and board.delays == before
+    w.choose_profile_action.trigger()
+    assert opened == [settings, settings]
+    w.close_disk_action.trigger()
+    assert observed
+    for delays, pin, thread in observed:
+        assert thread != main
+        assert delays == (50000, 25000, 15, 1000, *before[4:])
+        assert pin is False
+    assert board.closed and board.pin2 and board.delays == before and not board.writes

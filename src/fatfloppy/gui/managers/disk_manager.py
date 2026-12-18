@@ -351,7 +351,7 @@ class DiskManager(QObject):
         try:
             dialog = DriveSelectionDialog(self.parent)
             if reopen:
-                # Carry over only the connection and seek pitch. Never turn an
+                # Carry over the connection and drive settings. Never turn an
                 # inferred profile into user confirmation or inherit writes.
                 driver = self.parent.controller.driver
                 dialog.setWindowTitle("Reopen Physical Floppy")
@@ -363,6 +363,7 @@ class DiskManager(QObject):
                     dialog.size_combo.findData(driver.drive_size)
                 )
                 dialog.double_step.setChecked(driver.double_step)
+                dialog.set_drive_settings(driver.drive_settings)
                 dialog.format_combo.setFocus()
             if not dialog.exec():
                 self.logger.debug("Drive Selection dialog cancelled.")
@@ -372,6 +373,7 @@ class DiskManager(QObject):
             allow_writes = dialog.allow_writes.isChecked()
             device = dialog.device.text().strip() or None
             double_step = dialog.double_step.isChecked()
+            drive_settings = dialog.drive_settings
             self.logger.info(
                 f"Opening physical floppy: Drive {drive_letter}, "
                 f"Size {drive_size}, Format {format_info}"
@@ -403,6 +405,7 @@ class DiskManager(QObject):
                     device,
                     "physical",
                     double_step=double_step,
+                    drive_settings=drive_settings,
                     drive_letter=drive_letter,
                     drive_size=drive_size,
                     allow_physical_writes=allow_writes,
@@ -617,6 +620,8 @@ class DiskManager(QObject):
             lines = [f'Greaseweazle · {selector} · {driver.drive_size}"']
             if driver.double_step:
                 lines.append("Double stepping · read-only")
+            if driver.drive_settings.active:
+                lines.append(driver.drive_settings.summary)
             rpm = driver.measured_rpm
             lines.append(
                 f"Drive speed: {rpm} RPM" if rpm else "Drive speed unconfirmed"
