@@ -10,12 +10,20 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PyQt6 import QtCore
 from PyQt6.QtCore import QSettings, Qt, QTimer
-from PyQt6.QtWidgets import QApplication, QInputDialog, QMessageBox, QTreeWidgetItem
+from PyQt6.QtWidgets import (
+    QApplication,
+    QFileDialog,
+    QInputDialog,
+    QMessageBox,
+    QTreeWidgetItem,
+)
 
 from fatfloppy.core.controller import DiskController
 from fatfloppy.gui.main_window import FileBrowserApp
 from fatfloppy.gui.managers.file_manager import FileManager
 from fatfloppy.gui.models import FileSystemNode
+
+from .greaseweazle_board import SimulatedBoard
 
 
 @pytest.fixture(scope="module")
@@ -192,3 +200,70 @@ def test_physical_batch_plans_all_names_once_in_the_import_worker(
         assert not warnings
         for source in sources:
             assert c.read_file("/" + source.name.upper()) == source.read_bytes()
+
+
+def _mount_simulated_board(c, tmp_path, monkeypatch):
+    geometry = c.physical_format
+    c.close_disk()
+    board = SimulatedBoard(monkeypatch, geometry, (tmp_path / "test.img").read_bytes())
+    assert c.open_disk(None, "physical", allow_physical_writes=True)
+    return board
+
+
+@pytest.mark.parametrize("window", ["ibm_3.5_720k"], indirect=True)
+def test_file_actions_persist_through_flux_and_never_seek_on_gui(
+    window, tmp_path, monkeypatch
+):
+    w, warnings = window
+    c = w.controller
+    board = _mount_simulated_board(c, tmp_path, monkeypatch)
+    gui_thread = threading.get_ident()
+    reads, writes = [], []
+    board.before_read = lambda *_: reads.append(threading.get_ident())
+    board.before_write = lambda *_: writes.append(threading.get_ident())
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: warnings.append(args))
+    monkeypatch.setattr(QInputDialog, "getText", lambda *_: ("GAMES", True))
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+
+    def select(name):
+        (item,) = w.file_list.findItems(name, Qt.MatchFlag.MatchExactly)
+        w.file_list.setCurrentItem(item)
+        return item
+
+    w.refresh_filesystem_ui()
+    w.create_directory()
+    w._on_file_double_clicked(select("GAMES"), 0)
+    assert w.current_path == "/GAMES"
+    note = tmp_path / "note.txt"
+    note.write_bytes(b"one\r\ntwo")
+    obsolete = tmp_path / "old.bin"
+    obsolete.write_bytes(bytes(range(256)))
+    w.file_list.process_dropped_files([str(note), str(obsolete)])
+    w._on_file_double_clicked(select("NOTE.TXT"), 0)
+    assert w.text_viewer.toPlainText() == "one\ntwo"
+    assert not w.text_viewer.isReadOnly()
+    w.text_viewer.setPlainText("one\ntwo\nthree")
+    assert w.editor_manager.has_unsaved_changes()
+    assert w.save_file()
+    assert not w.editor_manager.has_unsaved_changes()
+
+    output = tmp_path / "extracted.txt"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(output), ""))
+    w.extract_selected_items()
+    assert output.read_bytes() == b"one\r\ntwo\r\nthree"
+    select("OLD.BIN")
+    w.delete_selected_items()
+    assert not w.file_list.findItems("OLD.BIN", Qt.MatchFlag.MatchExactly)
+    assert not warnings
+
+    c.close_disk()
+    assert reads and writes and gui_thread not in reads + writes
+    assert board.closed and not board.selected and not board.motor
+
+    # A new mount has to decode the drive's written flux from scratch.
+    board.before_read = board.before_write = None
+    assert c.open_disk(None, "physical")
+    assert c.read_file("/GAMES/NOTE.TXT") == output.read_bytes()
+    assert "OLD.BIN" not in {e["name"] for e in c.list_directory("/GAMES")}
