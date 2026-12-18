@@ -41,7 +41,8 @@ MAX_CYLINDERS_8 = 80
 
 DRIVE_LETTER_A = "A"
 DRIVE_LETTER_B = "B"
-VALID_DRIVE_LETTERS = [DRIVE_LETTER_A, DRIVE_LETTER_B]
+# Greaseweazle treats PC drive letters and Shugart select lines differently.
+VALID_DRIVE_LETTERS = [DRIVE_LETTER_A, DRIVE_LETTER_B, "0", "1", "2"]
 
 DRIVE_SIZE_3_5 = "3.5"
 DRIVE_SIZE_5_25 = "5.25"
@@ -273,7 +274,7 @@ class GreaseweazleDriver(DiskIODriver):
         Args:
             device_name: The serial number or path of the Greaseweazle device.
                          If None, the default device is used.
-            drive: The drive letter to control ("A" or "B").
+            drive: PC cable letter ("A", "B") or Shugart select ("0", "1", "2").
             drive_size: The physical size of the drive ("3.5", "5.25", etc.).
 
         Raises:
@@ -594,9 +595,9 @@ class GreaseweazleDriver(DiskIODriver):
             self.logger.debug("Driver already initialized")
             return
 
+        self.drive_obj = util.Drive()(self.drive)
         self.logger.debug(f"Opening USB device: {self.device_name or 'default'}")
         self.usb = util.usb_open(self.device_name)
-        self.drive_obj = util.Drive()(self.drive)
 
         self.logger.debug("Attempting to measure drive RPM")
         self.measured_rpm = None
@@ -847,7 +848,7 @@ class GreaseweazleDriver(DiskIODriver):
         if drive_letter not in VALID_DRIVE_LETTERS:
             return (
                 False,
-                f"Invalid drive letter: {drive_letter}. Must be {' or '.join(VALID_DRIVE_LETTERS)}",
+                f"Invalid drive: {drive_letter}. Choose PC A or B, or Shugart 0, 1 or 2.",
             )
 
         if drive_size not in VALID_DRIVE_SIZES:
