@@ -52,6 +52,7 @@ class AltairFilesystem(ReadOnlyFlatFilesystem):
                             iam_present=False,
                         )
                     ],
+                    read_only_image="MITS_DSK",
                 ),
                 filesystem_config=AltairConfig(tracks),
             )

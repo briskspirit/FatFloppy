@@ -1046,8 +1046,13 @@ class DiskController:
                 "format_info."
             )
 
-        if self.driver.driver_category == "raw" and not physical_format:
-            raise ValueError("Raw image drivers require explicit format information.")
+        if (
+            physical_format.read_only_image
+            and physical_format.read_only_image != self.driver.driver_type
+        ):
+            raise ValueError(
+                "This archive profile requires its original image container."
+            )
 
         try:
             self.set_geometry(physical_format)
@@ -1196,6 +1201,9 @@ class DiskController:
         ):
             # The bounded media probe already exhausted credible candidates.
             # A filesystem-wide blind scan can repeat thousands of failed seeks.
+            return None
+        if getattr(self.disk.physical_format, "read_only_image", None):
+            # No validated catalog. Retain the raw image layout for inspection.
             return None
         if getattr(self.driver, "native_framing", False) is True:
             # A damaged or boot-only Altair disk still has native sector
@@ -1356,6 +1364,9 @@ class DiskController:
         Returns:
             True if formatting succeeded, False otherwise.
         """
+        if profile.physical_format.read_only_image:
+            self.logger.error("Cannot format an archival image profile")
+            return False
         fs_type = profile.get_filesystem_type()
         if not fs_type:
             self.logger.error("Cannot determine filesystem type from profile")

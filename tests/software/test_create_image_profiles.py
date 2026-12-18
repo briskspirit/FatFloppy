@@ -35,6 +35,7 @@ def test_create_choices_cover_writable_profiles_for_each_size(size, default):
         name
         for name, p in profiles.items()
         if size in p.media_sizes
+        and not p.physical_format.read_only_image
         and not getattr(
             FilesystemRegistry.get_by_name(p.get_filesystem_type()), "read_only", False
         )

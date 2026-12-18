@@ -26,7 +26,14 @@ class FormatDetector(ABC):
             )
         self.disk = disk
         self.driver = driver
-        self.known_formats = known_formats
+        # Hard-sector archive profiles must not enter soft-sector drive
+        # probes, even if the decoded sizes and sector IDs happen to agree.
+        self.known_formats = {
+            name: profile
+            for name, profile in known_formats.items()
+            if getattr(profile.physical_format, "read_only_image", None)
+            in (None, getattr(driver, "driver_type", None))
+        }
         self.logger = get_logger(self.__class__.__name__)
 
     @abstractmethod

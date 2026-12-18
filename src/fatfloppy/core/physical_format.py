@@ -201,6 +201,7 @@ class PhysicalFormat:
         track_formats: A list of TrackFormat objects describing the disk's layout.
         logical_view_sides: For a single logical track sequence such as CBM,
             how many physical sides it represents. Display only, never used for I/O.
+        read_only_image: Archive layout that must retain its original container.
     """
 
     cylinders: int
@@ -210,6 +211,7 @@ class PhysicalFormat:
     bytes_per_sector: int
     track_formats: list[TrackFormat]
     logical_view_sides: Optional[int] = field(default=None, compare=False, repr=False)
+    read_only_image: Optional[str] = None
 
     def __post_init__(self) -> None:
         """

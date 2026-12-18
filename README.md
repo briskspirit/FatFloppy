@@ -1,6 +1,6 @@
 # FatFloppy
 
-FatFloppy is a PyQt6-based graphical utility for browsing and managing vintage floppy disk images and physical disks via Greaseweazle hardware. It supports FAT12, CP/M, native Altair DOS and Disk BASIC, HDOS, Commodore CBM DOS, DEC RT-11, and Apollo DOMAIN filesystems (wbak backups and native AEGIS volumes) across multiple disk image formats (IMG, IMD, H17, MITS DSK, D64/D71/D81, Apollo floppy, and Teledisk TD0 archives). This is an **alpha version**, with core features working but more to come.
+FatFloppy is a PyQt6-based graphical utility for browsing and managing vintage floppy disk images and physical disks via Greaseweazle hardware. It supports FAT12, CP/M, native Altair DOS and Disk BASIC, North Star DOS, HDOS, Commodore CBM DOS, DEC RT-11, and Apollo DOMAIN filesystems (wbak backups and native AEGIS volumes) across multiple disk image formats (IMG, IMD, H17, MITS DSK, NSI, D64/D71/D81, Apollo floppy, and Teledisk TD0 archives). This is an **alpha version**, with core features working but more to come.
 
 [![License: Unlicense](https://img.shields.io/badge/License-Unlicense-yellow.svg)](https://unlicense.org)
 
@@ -11,11 +11,12 @@ with a color-coded logical disk map on the right.*
 
 ## Key Features
 
-- **Multiple Filesystems**: FAT12, CP/M, HDOS, CBM DOS, DEC RT-11, and
+- **Multiple Filesystems**: FAT12, CP/M, Altair DOS and Disk BASIC, North Star DOS,
+  HDOS, CBM DOS, DEC RT-11, and
   Apollo DOMAIN wbak and AEGIS (read-only) support, including many
   non-standard vintage layouts (no-BPB DOS, DEC Rainbow, 86-DOS,
   hard-sectored Heath H17 / MITS Altair CP/M, and more)
-- **Multiple Formats**: IMG, IMD, H17, MITS DSK, Commodore D64/D71/D81,
+- **Multiple Formats**: IMG, IMD, H17, MITS DSK, NSI, Commodore D64/D71/D81,
   Apollo DOMAIN floppy, and Teledisk TD0 archives (read-only, including
   "advanced"-compressed files); error-byte D64/D71 variants preserved;
   42-track D64 images open read-only
@@ -36,6 +37,7 @@ with a color-coded logical disk map on the right.*
 | **FAT12** (DOS 1.x–3.x) | ✓ | ✓ | IMG, IMD, TD0 | incl. no-BPB DOS 1.x, DEC Rainbow RX50, 86-DOS |
 | **CP/M 2.2** | ✓ | ✓ | IMG, IMD, H17, MITS DSK, TD0 | many OEM layouts; unknown DPBs inferred from the disk |
 | **Altair DOS / Disk BASIC** | ✓ | — | MITS DSK | 8" and 5.25" Mini-Disk, including data-only media |
+| **North Star DOS** | ✓ | — | NSI, raw IMG/DSK | Horizon single and double density, one or two sides |
 | **HDOS** (Heath/Zenith) | ✓ | ✓ | IMG (H8D), H17 | H17/H37/H47 controller geometries |
 | **CBM DOS** (Commodore 1541/1571/1581) | ✓ | ✓ | D64, D71, D81 | REL files, 1581 partitions; error-byte variants preserved; 42-track D64 read-only |
 | **RT-11** (DEC RX01/RX02/RX50) | ✓ | ✓ | IMG, IMD, TD0 | physical & logical sector-order conventions auto-resolved |
@@ -288,6 +290,34 @@ exact DSK copy. The existing CP/M writer remains available on CP/M media.
 The layout follows [Altair DOS Appendix B](https://deramp.com/downloads/altair/software/manuals/Altair%20DOS%20User%27s%20Manual.pdf#page=105),
 [Disk BASIC Appendix H](https://deramp.com/downloads/altair/software/manuals/BASIC%20Manual%2077%20%284.1%29.pdf#page=120)
 and the [Mini-Disk addendum](https://deramp.com/downloads/mfe_archive/010-S100%20Computers%20and%20Boards/00-MITS/30-Disk%20Storage%20Devices/Disk%20Layout.pdf).
+
+### North Star Horizon
+
+Use **Open Image** for a controller-order `.nsi`, `.img` or `.dsk` dump.
+These images open read-only. **Save As** copies the original bytes. The
+physical drive and blank-image dialogs omit the hard-sector layouts.
+
+| Layout | Image bytes | Logical tracks | Bytes per sector |
+|---|---:|---:|---:|
+| Single-sided, single density | 89,600 | 35 | 256 |
+| Single-sided, double density | 179,200 | 35 | 512 |
+| Double-sided, double density | 358,400 | 70 | 512 |
+
+Each track holds ten sectors. On a two-sided disk the second side runs
+from cylinder 34 back to 0. Select a sector in the map to see the physical
+side and cylinder.
+
+North Star DOS uses the first four sectors for its directory. The browser
+shows file types and GO addresses. Disk information lists volume annotations,
+directory aliases and counts of shared sectors. Extraction preserves whole
+sectors, including any unused bytes at the end of a BASIC program. A slash
+in a name such as `CHESS/SD` belongs to that file. FatFloppy substitutes a
+safe character when saving it to the host.
+
+A supported-size `.nsi` with no trustworthy directory still opens for sector
+inspection. See [System Software, Appendix A](https://deramp.com/downloads/north_star/software/manuals/System%20Software%20(NSDOS%205.x).pdf#page=29),
+the [1980 length correction](https://deramp.com/downloads/north_star/software/manuals/System%20Software%20Addendum.pdf#page=2)
+and [FLOP2PC](https://deramp.com/downloads/north_star/horizon/double_density_controller/disk_image_transfer/FLOP2PC.ASM).
 
 ### Apollo DOMAIN wbak Notes
 

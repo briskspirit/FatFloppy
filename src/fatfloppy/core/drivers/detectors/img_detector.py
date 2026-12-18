@@ -6,6 +6,7 @@ from typing import Any, Optional
 from ...filesystem_factory import get_filesystem_class_by_type
 from ...format_detection import FormatDetector
 from ...format_profile import FormatProfile
+from ...northstar import NSI_SIZES, northstar_geometry
 from ...physical_format import PhysicalFormat, TrackFormat
 from ...utils.logging_config import get_logger
 
@@ -99,10 +100,21 @@ class IMGFormatDetector(FormatDetector):
             logger.info(f"Phase 2 succeeded: {result[0] or 'filesystem detected'}")
             return result
 
+        size = len(self.driver.image_data)
+        if (
+            size in NSI_SIZES
+            and Path(getattr(self.driver, "file_path", "") or "").suffix.lower()
+            == ".nsi"
+        ):
+            # A damaged or unlabelled NSI can still be inspected safely.
+            # The filename alone never supplies a filesystem.
+            pf = northstar_geometry(size)
+            self.disk.set_geometry(pf)
+            return None, None, pf
+
         # Unlabelled 40-track CP/M images need an exact track size to
         # interpret reserved tracks. A generic 1.44 MB fallback moves the
         # data start and can put valid extents outside the host file.
-        size = len(self.driver.image_data)
         for heads, sectors in ((1, 10), (2, 8)):
             if size != 40 * heads * sectors * 512:
                 continue
@@ -419,6 +431,9 @@ class IMGFormatDetector(FormatDetector):
                         # A filesystem is only claimable at its OWN threshold;
                         # the global floor alone is not sufficient.
                         continue
+
+                    if fs_type == "NSDOS":
+                        return profile.name, fs.get_specific_config(), temp_format
 
                     if fs_type == "CPM":
                         if image_size != expected_size:

@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Browse, inspect, search and extract North Star DOS sector images read-only,
+  including double-sided Horizon disks and shared allocations.
 - Preview tokenized Altair BASIC programs with the original bytes in Hex.
 
 - Browse and extract native Altair DOS and Disk BASIC images read-only.

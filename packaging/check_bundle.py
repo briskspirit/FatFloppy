@@ -58,6 +58,13 @@ SAMPLES = {
         "CPM",
         "e5d6f72490db0f1aa5ca4826fc6d0644604eae71ed8df4e611233d8c3e3ac401",
     ),
+    # Synthetic single-density North Star DOS image with one text sector.
+    "northstar/synthetic_horizon.nsi": (
+        "/HELLO",
+        "IMG",
+        "NSDOS",
+        "88429abba3c115072934e6847db23dfa2bca1eae0094dec39f894ad7779bfa83",
+    ),
     # Synthetic data-only Mini-Disk with a sequential BASIC source file.
     "mits/synthetic_altair_mini.dsk": (
         "/HELLO",

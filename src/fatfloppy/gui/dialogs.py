@@ -419,7 +419,10 @@ class DriveSelectionDialog(QDialog):
 
             all_formats = FilesystemRegistry.get_all_formats()
             for name, profile in all_formats.items():
-                if drive_size in profile.media_sizes:
+                if (
+                    drive_size in profile.media_sizes
+                    and not profile.physical_format.read_only_image
+                ):
                     self.format_combo.addItem(f"{profile.description} ({name})", name)
         except Exception as e:
             logger.error(f"Error loading format definitions: {e}")
@@ -774,7 +777,10 @@ class CreateImageDialog(QDialog):
             current = self.format_combo.currentData()
             self.format_combo.clear()
             for name, profile in FilesystemRegistry.get_all_formats().items():
-                if size not in (profile.media_sizes or ("other",)):
+                if (
+                    size not in (profile.media_sizes or ("other",))
+                    or profile.physical_format.read_only_image
+                ):
                     continue
                 fs_type = profile.get_filesystem_type()
                 if not fs_type:

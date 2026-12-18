@@ -2,6 +2,7 @@ import copy
 from pathlib import Path
 from typing import Any, ClassVar, Optional
 
+from ..northstar import NSI_SIZES, is_northstar
 from ..physical_format import PhysicalFormat
 from ..sectors import SectorMetadata
 from ..utils.atomic_io import atomic_write
@@ -26,7 +27,13 @@ class IMGImageDriver(DiskIODriver):
     """
 
     driver_type: ClassVar[str] = "IMG"
-    driver_file_extensions: ClassVar[list[str]] = [".img", ".ima", ".dsk", ".h8d"]
+    driver_file_extensions: ClassVar[list[str]] = [
+        ".img",
+        ".ima",
+        ".dsk",
+        ".h8d",
+        ".nsi",
+    ]
     driver_category: ClassVar[str] = "raw"
     driver_description: ClassVar[str] = "Raw sector image driver"
     driver_priority: ClassVar[int] = 10
@@ -54,6 +61,7 @@ class IMGImageDriver(DiskIODriver):
         self.logger = get_logger(self.__class__.__name__)
         self.file_path: str = file_path
         self.physical_format: Optional[PhysicalFormat] = None
+        self.read_only = self._nsi_file
         self.physical_format_set: bool = False
         self.uses_physical_heads: bool = False
         self.dirty: bool = False
@@ -123,6 +131,10 @@ class IMGImageDriver(DiskIODriver):
                     raise OSError(f"Failed to read image file {self.file_path}") from e
 
     @property
+    def _nsi_file(self) -> bool:
+        return Path(self.file_path or "").suffix.lower() == ".nsi"
+
+    @property
     def allows_geometry_override(self) -> bool:
         """
         IMG files require geometry to be set externally.
@@ -148,16 +160,24 @@ class IMGImageDriver(DiskIODriver):
         IMG files can be formatted by overwriting their content.
 
         Returns:
-            True as in-place formatting is supported.
+            True if this raw layout allows writing.
         """
-        return True
+        return not self.read_only
+
+    def validate_conversion_source(self) -> None:
+        if self._nsi_file or is_northstar(self.physical_format):
+            raise OSError(
+                "Keep the original North Star sector order with an unchanged raw image copy."
+            )
 
     @classmethod
     def creation_extensions(cls, geometry: PhysicalFormat) -> list[str]:
         # H8D designates a raw Heathkit disk, not an arbitrary sector dump.
         from .h17 import H17ImageDriver
 
-        extensions = list(cls.driver_file_extensions)
+        if is_northstar(geometry):
+            return [".nsi", ".dsk", ".img"]
+        extensions = [ext for ext in cls.driver_file_extensions if ext != ".nsi"]
         if not H17ImageDriver.creation_extensions(geometry):
             extensions.remove(".h8d")
         return extensions
@@ -172,6 +192,8 @@ class IMGImageDriver(DiskIODriver):
         if not self.dirty:
             self.logger.debug("No changes to flush")
             return
+        if self.read_only:
+            raise PermissionError("Image is read-only")
 
         try:
             with self.image_update():
@@ -208,6 +230,8 @@ class IMGImageDriver(DiskIODriver):
             physical_format: The physical format to use for the new image.
             _profile: Optional format profile (unused for IMG driver).
         """
+        if self.read_only or physical_format.read_only_image:
+            raise PermissionError("Cannot initialize a read-only image")
         self.logger.info("Creating new blank IMG image")
 
         # Calculate required size and initialize image data
@@ -267,6 +291,13 @@ class IMGImageDriver(DiskIODriver):
                 frozenset({"truncated"}),
                 f"Only {available} bytes in the raw image",
             )
+        if is_northstar(self.physical_format):
+            side = 1 if cylinder < 35 else 2
+            physical = cylinder if side == 1 else 69 - cylinder
+            return SectorMetadata(
+                sector_id,
+                detail=f"North Star side {side} · physical cylinder {physical}",
+            )
         return SectorMetadata(sector_id)
 
     def read_sector(self, cylinder: int, head: int, sector: int) -> bytes:
@@ -313,6 +344,7 @@ class IMGImageDriver(DiskIODriver):
         if not isinstance(physical_format, PhysicalFormat):
             raise TypeError("Expected PhysicalFormat object")
 
+        self.read_only = self._nsi_file or bool(physical_format.read_only_image)
         self.physical_format = copy.deepcopy(physical_format)
         self.physical_format_set = True
 
@@ -365,6 +397,8 @@ class IMGImageDriver(DiskIODriver):
         """
         if not hasattr(self, "image_data") or not self.image_data:
             return False, "IMG driver has no image data"
+        if self._nsi_file and len(self.image_data) not in NSI_SIZES:
+            return False, "Incomplete or unsupported North Star image size"
 
         return True, None
 
@@ -388,6 +422,8 @@ class IMGImageDriver(DiskIODriver):
         if not self.physical_format:
             raise ValueError("Physical format not set")
 
+        if self.read_only:
+            raise PermissionError("Image is read-only")
         bytes_per_sector = self.physical_format.get_bytes_per_sector(cylinder, head)
         if bytes_per_sector <= 0:
             raise ValueError(f"Invalid sector size: {bytes_per_sector}")
