@@ -158,3 +158,28 @@ def test_physical_description_does_not_probe_drive_or_treat_uncached_as_missing(
     assert disk.sector_info(1).flags == {"modified"}
     assert not disk.sector_info(4).flags
     blocked.assert_not_called()
+
+
+@pytest.mark.parametrize("track,sector_id", [(0, 3), (1, 0)])
+def test_raw_sector_cannot_alias_a_neighbouring_track(track, sector_id):
+    geometry = PhysicalFormat(
+        2,
+        1,
+        300,
+        False,
+        128,
+        [
+            TrackFormat(
+                0, 1, 0, 0, 2, "FM", 250, sector_translation_table=[1, sector_id]
+            ),
+        ],
+    )
+    data = b"".join(bytes([n]) * 128 for n in range(4))
+    driver = IMGImageDriver("unused.img", image_data=data)
+    disk = Disk(driver)
+    disk.set_geometry(geometry)
+    bad = disk.inspect_sector(track * 2 + 1)
+    assert bad.data is None and not bad.info.readable
+    with pytest.raises(OSError):
+        disk.write_sector(track, 0, 1, bytes(128))
+    assert driver.image_data == data

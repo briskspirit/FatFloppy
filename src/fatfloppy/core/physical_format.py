@@ -339,6 +339,11 @@ class PhysicalFormat:
         byte_offset = self._track_index(through=track).offsets[track]
         tf = self.get_track_format(cylinder, head)
         position = tf.logical_to_physical_sector(sector) - tf.id_start
+        if not 0 <= position < tf.sectors_per_track:
+            raise ValueError(
+                f"Raw IMG cannot preserve the sector IDs on cylinder {cylinder}, head {head}. "
+                "Keep a metadata-based image instead."
+            )
         return byte_offset + position * tf.bytes_per_sector
 
     def get_bytes_per_sector(self, cylinder: int, head: int) -> int:
