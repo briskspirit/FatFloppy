@@ -157,7 +157,7 @@ class FileLocations:
         for entry, span in owners.items():
             position = span.role
             if span.file_offset is not None:
-                position = f"offset 0x{span.file_offset:X}"
+                position = f"file bytes 0x{span.file_offset:X}–0x{span.file_offset + span.length - 1:X}"
             labels.append(f"{entry.display_path} · {position}")
         inspector.owner.setText("Show File" if len(owners) == 1 else "Show Files…")
         inspector.owner.setVisible(True)
