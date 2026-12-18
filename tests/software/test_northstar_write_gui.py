@@ -141,6 +141,7 @@ def test_failed_whole_disk_write_keeps_source_and_releases_board(source, monkeyp
     errors = []
 
     def allow(dialog):
+        dialog.device.setText("simulated")
         dialog.drive_combo.setCurrentIndex(dialog.drive_combo.findData("B"))
         dialog.allow_writes.click()
         return 1

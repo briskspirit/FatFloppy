@@ -85,6 +85,7 @@ def test_altair_review_excludes_emulator_tail_and_locks_drive_size(
         assert (
             "32 sector holes" if size == "8" else "16 sector holes"
         ) in dialog.recording_hint.text()
+        dialog.device.setText("simulated")
         dialog.allow_writes.click()
         dialog.drive_combo.setCurrentIndex(dialog.drive_combo.findData("2"))
         assert not dialog.allow_writes.isChecked()
@@ -124,6 +125,7 @@ def test_altair_failed_review_never_touches_target(
         w.controller.driver.image_data[-5] ^= 1
 
     def choose(dialog):
+        dialog.device.setText("simulated")
         if stop == "wrong size":
             dialog.size_combo.setCurrentIndex(dialog.size_combo.findData("8"))
         dialog.allow_writes.setChecked(stop != "no consent")
@@ -157,6 +159,7 @@ def test_altair_review_explains_unchecked_fill_before_overwrite(
     w.controller.driver.image_data[-137:] = b"\xff" * 136 + b"\x00"
 
     def choose(dialog):
+        dialog.device.setText("simulated")
         dialog.allow_writes.click()
         return 1
 

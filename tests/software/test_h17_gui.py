@@ -130,6 +130,7 @@ def test_raw_review_explains_generated_headers_before_connecting(
     reviews = []
 
     def choose(dialog):
+        dialog.device.setText("simulated")
         dialog.allow_writes.click()
         return 1
 

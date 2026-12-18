@@ -201,3 +201,53 @@ def test_selecting_compaq_layout_arms_review_but_does_not_start_writing(
     assert "original boot sector" in SoftSectorWriteDialog.review_details(
         window.controller, snapshot
     )
+
+
+@pytest.mark.parametrize("case", ["none", "two", "new port", "new board", "moved"])
+def test_autodetection_never_picks_between_boards_or_changes_target(
+    mounted, monkeypatch, case
+):
+    from copy import copy
+
+    from greaseweazle.tools import util
+
+    window, board, _path = mounted
+    ports = util.comports()
+    if case == "none":
+        ports.clear()
+    if case == "two":
+        ports.append(copy(ports[0]))
+        ports[-1].device = "other"
+    monkeypatch.setattr(util, "comports", lambda: ports)
+    reviews, errors = [], []
+
+    def choose(dialog):
+        dialog.drive_combo.setCurrentIndex(dialog.drive_combo.findData("2"))
+        dialog.allow_writes.click()
+        return 1
+
+    def review(_parent, _title, text, *_args):
+        reviews.append(text)
+        if case == "new port":
+            ports[0].device = "other"
+        elif case == "new board":
+            ports[0].serial_number = "GW-DIFFERENT"
+        elif case == "moved":
+            ports[0].location = "5-7.1"
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(SoftSectorWriteDialog, "exec", choose)
+    monkeypatch.setattr(QMessageBox, "warning", review)
+    monkeypatch.setattr(
+        QMessageBox, "critical", lambda _, _title, text: errors.append(text)
+    )
+    window.write_soft_sector_action.trigger()
+    assert board.closed and not board.motor_starts and not board.writes
+    [error] = errors
+    if case in ("none", "two"):
+        assert not reviews
+        assert ("Multiple" if case == "two" else "No Greaseweazle") in error
+    else:
+        [message] = reviews
+        assert "on simulated?" in message and "GW-SIMULATED" in message
+        assert "changed" in error

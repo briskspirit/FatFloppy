@@ -11,6 +11,7 @@ from collections import Counter
 from itertools import accumulate
 
 from greaseweazle import usb
+from serial.tools.list_ports_common import ListPortInfo
 
 from fatfloppy.core import greaseweazle_transport as transport
 from fatfloppy.core.drivers import greaseweazle as gw
@@ -56,6 +57,9 @@ class SimulatedBoard:
         self.closed = True
         self._reply = bytearray()
         self._writing = False
+        port = ListPortInfo("simulated")
+        port.vid, port.pid, port.serial_number = 0x1209, 0x4D69, "GW-SIMULATED"
+        monkeypatch.setattr(util, "comports", lambda: [port])
         monkeypatch.setattr(util, "find_port", lambda: "simulated")
         monkeypatch.setattr(transport, "DrivePort", self.port)
         monkeypatch.setattr(gw, "open_board", self.connect)

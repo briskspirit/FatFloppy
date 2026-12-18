@@ -1,7 +1,7 @@
 """Open a board without the command-line client's exits or unbounded reads."""
 
 from time import sleep
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from greaseweazle import usb
 from greaseweazle.tools import util
@@ -9,6 +9,29 @@ from serial import Serial
 
 # A silence limit on each transfer, independent of how many tracks we read.
 IO_TIMEOUT_SECONDS = 10
+
+
+class WritePort(NamedTuple):
+    device: str
+    serial_number: Optional[str]
+    location: Optional[str]
+
+
+def discover_write_port() -> WritePort:
+    """Only auto-select an unambiguous board, without opening a serial port."""
+    ports = [
+        WritePort(p.device, p.serial_number, p.location)
+        for p in util.comports()
+        if p.device and util.score_port(p) > 0
+    ]
+    if not ports:
+        raise OSError("No Greaseweazle found. Check the connection or enter the port.")
+    if len(ports) != 1:
+        raise OSError(
+            "Multiple possible Greaseweazle ports. Enter the destination port "
+            "explicitly: " + ", ".join(sorted(p.device for p in ports))
+        )
+    return ports[0]
 
 
 class DrivePort(Serial):

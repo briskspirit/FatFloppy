@@ -105,9 +105,27 @@ def write_floppy(window, target) -> None:
     finally:
         dialog.deleteLater()
 
+    discovered = None
+    if device is None:
+        from ..core.greaseweazle_transport import discover_write_port
+
+        ports = []
+        window._run_threaded_operation(
+            discover_write_port,
+            "Finding the destination Greaseweazle",
+            on_success=ports.append,
+            progress_delay_ms=150,
+        )
+        if not ports:
+            return
+        discovered = ports[0]
+        device = discovered.device
+
     label, _ = target.label_and_layout(recording)
     filename = Path(source.file_path).name
     notes = [settings.summary]
+    if discovered and discovered.serial_number:
+        notes.append(f"Board serial number: {discovered.serial_number}")
     if details:
         notes.append(details)
     if window.editor_manager.has_unsaved_changes():
@@ -119,7 +137,7 @@ def write_floppy(window, target) -> None:
         window,
         f"Overwrite {target.family} Floppy?",
         f"Write {filename} ({size:,} bytes, {label}) to {destination} "
-        f"on {device or 'the auto-detected Greaseweazle'}?\n"
+        f"on {device}?\n"
         f"{review}\n\n"
         "This overwrites all tracks in the image layout and cannot be undone. "
         "Keep the disk inserted until verification finishes.",
@@ -136,6 +154,8 @@ def write_floppy(window, target) -> None:
         source.check_image_version()
         if target.snapshot(controller) != data:
             raise OSError("The image changed. Review it before writing.")
+        if discovered and discover_write_port() != discovered:
+            raise OSError("The detected Greaseweazle changed. Review the target again.")
         options = {target.driver_option: recording} if target.driver_option else {}
         driver = DriverFactory.create(
             "physical",
