@@ -54,7 +54,6 @@ class AltairDisk:
         ctrl = DiskController()
         assert ctrl.open_disk(str(path))
         assert ctrl.filesystem.filesystem_type == "ALTAIR"
-        assert ctrl.write_block_reason
         return ctrl
 
 
@@ -102,9 +101,10 @@ def test_native_catalog_and_sector_order(tmp_path, mini):
     assert not search_contents(ctrl.disk, index, BytePattern(b"TAIL")).matches
     assert not search_contents(ctrl.disk, index, BytePattern(b"stale")).matches
     assert index.owners(first + 2)[0][1].role == "slack"
-    with pytest.raises(PermissionError):
-        ctrl.write_file("/SSM I/O", b"other")
-    with pytest.raises(OSError):
+    assert not ctrl.write_block_reason
+    with pytest.raises(PermissionError, match="staged"):
+        fs.write_file("/SSM I/O", b"other")
+    with pytest.raises(PermissionError, match="staged"):
         fs.delete("/SSM I/O")
     with pytest.raises((ValueError, OSError)):
         ctrl.export_disk(str(tmp_path / "stripped.img"), "IMG")
@@ -140,9 +140,25 @@ def test_random_indexes_and_allocation(tmp_path, mini):
     assert (
         ctrl.filesystem.get_disk_map_layout()["get_sector_type"](indexes[0]) == "index"
     )
+    path = tmp_path / "source.dsk"
+    with pytest.raises(ValueError, match="exact-size"):
+        ctrl.write_file("/DATA", b"too short")
+    assert path.read_bytes() == d.raw
+    replacement = bytes(data[::-1])
+    assert ctrl.write_file("/DATA", replacement)
+    assert ctrl.read_file("/DATA") == replacement
+    assert ctrl.get_file_map_units("/DATA") == (units, indexes)
+    raw = path.read_bytes()
+    for lba in indexes:
+        start = lba * 137
+        assert raw[start : start + 137] == d.raw[start : start + 137]
+    free = ctrl.filesystem.get_free_space()[0]
+    assert ctrl.delete_item("/DATA")
+    assert ctrl.filesystem.get_free_space()[0] == free + 2048
     ctrl.close_disk()
     d.frame(t, 8, 1, b"\x00\x01", (t, 9), length=2)
     fs = d.mount(tmp_path).filesystem
+    assert fs.read_only
     with pytest.raises(OSError, match="index"):
         fs.read_file("/DATA")
 
@@ -158,6 +174,10 @@ def test_bad_chain_cannot_borrow_data(tmp_path, link, owner):
     ctrl = d.mount(tmp_path)
     fs = ctrl.filesystem
     assert not fs.check()
+    assert ctrl.write_block_reason
+    with pytest.raises(PermissionError):
+        ctrl.delete_item("/GOOD")
+    assert (tmp_path / "source.dsk").read_bytes() == d.raw
     assert "DMG" in fs.list_directory("/")[0].attributes
     with pytest.raises(OSError):
         fs.read_file("/BROKEN")

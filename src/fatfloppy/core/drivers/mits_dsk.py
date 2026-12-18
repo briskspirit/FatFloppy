@@ -57,6 +57,10 @@ MITS_GAP3_BYTES = 26
 logger = get_logger("MITSDSKDriver")
 
 
+def _native_data_checksum(frame: bytes) -> int:
+    return (sum(frame[2:4]) + sum(frame[5:135])) & 0xFF
+
+
 def valid_native_data_frame(frame: bytes, track: int, logical_sector: int) -> bool:
     """Altair BASIC 4.1 Appendix H, data and directory frames (also Altair DOS).
 
@@ -68,7 +72,7 @@ def valid_native_data_frame(frame: bytes, track: int, logical_sector: int) -> bo
         and frame[0] == track | MITS_TRACK_FLAG_MASK
         and frame[1] == logical_sector
         and frame[135] == MITS_STOP_BYTE
-        and frame[4] == (sum(frame[2:4]) + sum(frame[5:135])) & 0xFF
+        and frame[4] == _native_data_checksum(frame)
     )
 
 
@@ -217,6 +221,8 @@ class MITSDSKDriver(DiskIODriver):
         self.physical_format: Optional[PhysicalFormat] = None
         self.dirty: bool = False
         self.native_framing = False
+        self._native_file_writes = False
+        self._native_padding = b""
         self.image_data: bytearray
         self.uses_physical_heads: bool = False
 
@@ -307,21 +313,96 @@ class MITSDSKDriver(DiskIODriver):
 
     @property
     def read_only(self) -> bool:
-        """Only CP/M's framing is supported by the sector writer."""
-        return self.native_framing
+        """Native frames are locked until the mounted catalog proves ownership."""
+        return self.native_framing and not self._native_file_writes
+
+    def enable_filesystem_writes(self, filesystem) -> None:
+        """A CP/M probe or a damaged native catalog must never unlock raw writes."""
+        if self.native_framing:
+            self._native_file_writes = (
+                getattr(filesystem, "filesystem_type", None) == "ALTAIR"
+                and filesystem.disk.driver is self
+                and not filesystem.write_block_reason
+            )
+
+    def native_frame_error(self) -> Optional[str]:
+        """Check even slack and free sectors before permitting allocation changes."""
+        for track in range(self._tracks):
+            for slot in range(self._sectors_per_track):
+                frame = self.read_frame(track, slot)
+                logical = (slot * 17) % self._sectors_per_track
+                # Some boot images end mid-track and retain ordinary frames.
+                if valid_native_data_frame(frame, track, logical):
+                    continue
+                if (
+                    track < self._system_tracks
+                    and frame[0] == track | MITS_TRACK_FLAG_MASK
+                    and _native_boot_checksum(frame)
+                ):
+                    continue
+                return f"Unverified Altair frame at track {track}, sector {logical}"
+        return None
+
+    def update_native_frames(
+        self, filesystem, changes: dict[tuple[int, int], bytearray]
+    ) -> None:
+        """Stage linked native frames together, preserving unused bytes and IDs."""
+        if (
+            not self.native_framing
+            or self.read_only
+            or filesystem.disk.driver is not self
+            or not getattr(self, "_staged_image_write", False)
+            or not getattr(filesystem, "_staged_image_write", False)
+            or self.modified_sectors
+        ):
+            raise PermissionError(
+                "Native Altair writes require a staged file operation"
+            )
+        updated = self.image_data.copy()
+        for (track, logical), frame in changes.items():
+            if not self._system_tracks <= track < self._tracks or not (
+                0 <= logical < self._sectors_per_track
+            ):
+                raise ValueError("Altair frame outside the file area")
+            slot = (logical * 17) % self._sectors_per_track
+            offset = (
+                track * self._sectors_per_track + slot
+            ) * MITS_PHYSICAL_SECTOR_SIZE
+            original = self.read_frame(track, slot)
+            if (
+                not valid_native_data_frame(original, track, logical)
+                or len(frame) != MITS_PHYSICAL_SECTOR_SIZE
+                or frame[:2] != original[:2]
+                or frame[135:] != original[135:]
+            ):
+                raise ValueError("Cannot change invalid Altair frame or its boundaries")
+            frame[4] = _native_data_checksum(frame)
+            updated[offset : offset + MITS_PHYSICAL_SECTOR_SIZE] = frame
+        # A data-only Mini-Disk can have file payloads on the very tracks
+        # that distinguish native, bootable and CP/M layouts on the next open.
+        if (
+            _native_system_tracks(updated, self._sectors_per_track)
+            != self._system_tracks
+        ):
+            raise ValueError("Edited Altair disk would reopen with different framing")
+        self.image_data = updated
+        self.sector_cache.clear()
+        self.dirty = True
 
     @property
     def supports_in_place_formatting(self) -> bool:
-        return not self.read_only
+        return not self.native_framing
 
     @property
     def system_tracks(self) -> int:
         """Reserved boot area, including zero for data-only mini disks."""
         return self._system_tracks
 
-    def _require_writable(self) -> None:
-        if self.read_only:
-            raise PermissionError("Native Altair images are read-only")
+    def _require_cpm_framing(self) -> None:
+        if self.native_framing:
+            raise PermissionError(
+                "Native Altair images require complete file operations"
+            )
 
     def validate_conversion_source(self) -> None:
         if self.native_framing:
@@ -359,7 +440,8 @@ class MITSDSKDriver(DiskIODriver):
         if not self.dirty:
             self.logger.debug("No changes to flush")
             return
-        self._require_writable()
+        if self.read_only or (self.native_framing and self.modified_sectors):
+            raise PermissionError("Native Altair sector writes are disabled")
 
         try:
             for sector_key, data in self.modified_sectors.items():
@@ -382,7 +464,9 @@ class MITSDSKDriver(DiskIODriver):
                 )
 
             with self.image_update():
-                atomic_write(self.file_path, bytes(self.image_data))
+                atomic_write(
+                    self.file_path, bytes(self.image_data) + self._native_padding
+                )
 
             self.logger.info(
                 f"Flushed {len(self.modified_sectors)} sectors to {self.file_path}"
@@ -424,7 +508,7 @@ class MITSDSKDriver(DiskIODriver):
             physical_format: The requested geometry (selects 8" vs mini).
             _profile: Unused.
         """
-        self._require_writable()
+        self._require_cpm_framing()
         spt_requested = (
             physical_format.track_formats[0].sectors_per_track
             if physical_format and physical_format.track_formats
@@ -754,7 +838,7 @@ class MITSDSKDriver(DiskIODriver):
         Raises:
             ValueError: If parameters are invalid or data size is incorrect.
         """
-        self._require_writable()
+        self._require_cpm_framing()
         if not self.physical_format:
             raise ValueError("Physical format not set")
 
@@ -1047,6 +1131,8 @@ class MITSDSKDriver(DiskIODriver):
         )
 
         if actual_size > expected_size:
+            if self.native_framing:
+                self._native_padding = bytes(self.image_data[expected_size:])
             self.logger.warning(
                 f"Trimming {actual_size - expected_size} bytes of padding"
             )
