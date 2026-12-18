@@ -9,6 +9,7 @@ from typing import Any, ClassVar, Optional
 from ..._version import __version__ as fatfloppy_version
 from ..format_profile import FormatProfile, cpm_profile_hint
 from ..physical_format import PhysicalFormat, TrackFormat
+from ..sectors import SectorMetadata
 from ..utils.atomic_io import atomic_write
 from ..utils.logging_config import get_logger
 from .base_driver import DiskIODriver
@@ -24,6 +25,18 @@ IMD_SECTOR_NORMAL_ERR = 5
 IMD_SECTOR_COMPRESSED_ERR = 6
 IMD_SECTOR_NORMAL_DEL_ERR = 7
 IMD_SECTOR_COMPRESSED_DEL_ERR = 8
+
+IMD_SECTOR_FLAGS = {
+    IMD_SECTOR_UNAVAILABLE: frozenset({"missing"}),
+    IMD_SECTOR_NORMAL: frozenset(),
+    IMD_SECTOR_COMPRESSED: frozenset({"compressed"}),
+    IMD_SECTOR_NORMAL_DEL: frozenset({"deleted"}),
+    IMD_SECTOR_COMPRESSED_DEL: frozenset({"compressed", "deleted"}),
+    IMD_SECTOR_NORMAL_ERR: frozenset({"damaged"}),
+    IMD_SECTOR_COMPRESSED_ERR: frozenset({"compressed", "damaged"}),
+    IMD_SECTOR_NORMAL_DEL_ERR: frozenset({"deleted", "damaged"}),
+    IMD_SECTOR_COMPRESSED_DEL_ERR: frozenset({"compressed", "deleted", "damaged"}),
+}
 
 IMD_MODE_MAP = {
     0: (500, "FM", "SD"),
@@ -111,6 +124,7 @@ class IMDTrackInfo:
         self.sector_cyl_map: Optional[dict[int, int]] = None
         self.sector_head_map: Optional[dict[int, int]] = None
         self.sector_data_info: dict[int, tuple[int, int, int]] = {}
+        self.duplicate_track = False
 
     def get_sector_size(self, sector_num: int) -> int:
         """
@@ -636,6 +650,41 @@ class IMDImageDriver(DiskIODriver):
         if track and sector_id in track.sector_num_map:
             return track.get_sector_size(sector_id)
         return None
+
+    def describe_sector(self, cylinder: int, head: int, sector: int) -> SectorMetadata:
+        """Describe the record selected by the same sorted ID map as read_sector."""
+        if not self.physical_format:
+            raise ValueError("No physical format available")
+        track_format = self.physical_format.get_track_format(cylinder, head)
+        sector_id = track_format.logical_to_physical_sector(sector)
+        track = self.tracks.get((cylinder, head))
+        record = track.sector_data_info.get(sector_id) if track else None
+        if (cylinder, head, sector_id) in self.modified_sector_data:
+            # Pending data supersedes a missing or damaged capture. The encoder
+            # preserves the deleted mark and chooses compression at flush time.
+            flags = {"modified"}
+            if record and "deleted" in IMD_SECTOR_FLAGS[record[1]]:
+                flags.add("deleted")
+            return SectorMetadata(sector_id, frozenset(flags))
+        if not track or not record:
+            return SectorMetadata(sector_id, frozenset({"missing"}), "No IMD record")
+
+        offset, kind, stored_size = record
+        flags = set(IMD_SECTOR_FLAGS[kind])
+        details = []
+        if track.duplicate_track or track.sector_num_map.count(sector_id) > 1:
+            flags.add("duplicate")
+            details.append("Showing the last IMD record")
+        if kind == IMD_SECTOR_UNAVAILABLE:
+            details.append("IMD marked the sector unavailable")
+        else:
+            required = 1 if "compressed" in flags else track.get_sector_size(sector_id)
+            if stored_size < required or offset + required > len(self.image_data):
+                flags.add("truncated")
+                details.append("Incomplete IMD record")
+            if "damaged" in flags:
+                details.append("IMD reported a read error")
+        return SectorMetadata(sector_id, frozenset(flags), " · ".join(details))
 
     def read_sector(self, cylinder: int, head: int, sector: int) -> bytes:
         """
@@ -1199,6 +1248,7 @@ class IMDImageDriver(DiskIODriver):
 
             if (cyl, track_info.head) in self.tracks:
                 self._has_duplicate_records = True
+                track_info.duplicate_track = True
                 self.logger.warning(
                     f"Duplicate track records for C:{cyl} H:{track_info.head}"
                 )
