@@ -33,6 +33,8 @@ import pytest  # noqa: E402
 
 from fatfloppy.gui.managers.editor_manager import EditorManager  # noqa: E402
 
+from .sector_fixtures import make_sector_window  # noqa: E402,F401
+
 TEXT_CONTENT = b"Hello, world!\r\nSecond line\r\n"
 TEXT_DECODED = "Hello, world!\nSecond line\n"
 # 30/256 sampled chars (controls minus \r\n\t, plus DEL) are non-printable
@@ -54,6 +56,17 @@ def qapp():
 
     app = QApplication.instance() or QApplication([])
     yield app
+
+
+@pytest.mark.parametrize("row, viewer", [(0, "text"), (1, "hex")])
+def test_view_file_reopens_only_the_requested_dock(sector_window, row, viewer):
+    w = sector_window
+    docks = {"text": w.text_viewer_dock, "hex": w.hex_viewer_dock}
+    for dock in docks.values():
+        dock.close()
+    w.file_list.setCurrentItem(w.file_list.topLevelItem(row))
+    w.view_file_content()
+    assert [key for key, dock in docks.items() if dock.isVisible()] == [viewer]
 
 
 def _make_env(content, *, fs_type="FAT12", physical=False):

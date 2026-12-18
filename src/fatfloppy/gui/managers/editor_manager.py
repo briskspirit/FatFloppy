@@ -514,6 +514,7 @@ class EditorManager(QObject):
                 f"Hex Viewer - {filename} ({len(content_bytes)} bytes)"
             )
             if raise_dock:
+                self.parent.hex_viewer_dock.show()
                 self.parent.hex_viewer_dock.raise_()
             self.logger.info(f"Loaded '{filename}' into hex viewer.")
         except Exception as e:
@@ -621,6 +622,7 @@ class EditorManager(QObject):
             self.parent.save_button.setEnabled(False)
             self.parent.discard_button.setEnabled(False)
             if raise_dock:
+                self.parent.text_viewer_dock.show()
                 self.parent.text_viewer_dock.raise_()
             self.logger.info(
                 f"Loaded '{filename}' into text editor"
