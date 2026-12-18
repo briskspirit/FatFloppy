@@ -125,3 +125,10 @@ def test_save_during_navigation_invalidates_old_result(sector_window, monkeypatc
     )
     assert w.disk_map.selected_lba is None
     assert w.controller.read_file("/FIRST.TXT") == b"changed"
+
+
+def test_find_next_does_not_shadow_file_list_view_shortcut(sector_window):
+    dialog = sector_window.search
+    assert dialog.forward.shortcut().toString() == "Ctrl+G"
+    assert dialog.forward.shortcut() != sector_window.sectors.go_action.shortcut()
+    assert dialog.backward.shortcut().toString() == "Ctrl+Shift+G"

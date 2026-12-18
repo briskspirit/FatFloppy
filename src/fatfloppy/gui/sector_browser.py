@@ -25,7 +25,7 @@ class SectorBrowser:
         self.map = window.disk_map
         self.map.view.sectorSelected.connect(self.selected)
         self.go_action = window.view_menu.addAction("Go to Sector…")
-        self.go_action.setShortcut("Ctrl+G")
+        self.go_action.setShortcut("Ctrl+L")
         self.go_action.setIconText("Go to…")
         self.go_action.setToolTip("Go to a sector by LBA or logical position")
         self.go_action.triggered.connect(self.go_to_sector)
