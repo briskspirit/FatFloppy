@@ -5,6 +5,7 @@ from threading import RLock
 from typing import Any, ClassVar, Optional
 
 from ..physical_format import PhysicalFormat
+from ..sectors import SectorMetadata
 from ..utils.logging_config import get_logger
 
 # Serialize the last version check and atomic publication across controllers.
@@ -207,6 +208,16 @@ class DiskIODriver(ABC):
             NotImplementedError: If the subclass does not implement this method.
         """
         raise NotImplementedError
+
+    def describe_sector(
+        self, _cylinder: int, _head: int, _sector: int
+    ) -> SectorMetadata:
+        """Return cached evidence using read_sector coordinates, without media I/O.
+
+        Mark synthesized data missing, truncated or unreadable. Flag suspect
+        but complete payloads as damaged so callers can still inspect them.
+        """
+        return SectorMetadata()
 
     def get_recorded_sector_size(
         self, _cylinder: int, _head: int, _sector: int

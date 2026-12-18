@@ -1,7 +1,9 @@
+from dataclasses import replace
 from typing import Optional
 
 from .drivers.base_driver import DiskIODriver
 from .physical_format import PhysicalFormat
+from .sectors import DecodedSector, SectorInfo
 from .utils.logging_config import get_logger
 
 logger = get_logger()
@@ -28,15 +30,52 @@ class Disk:
         self.driver: DiskIODriver = driver
         self.physical_format: Optional[PhysicalFormat] = None
 
+    def _driver_head(self, head: int) -> int:
+        if getattr(self.driver, "uses_physical_heads", False):
+            return self.physical_format.get_physical_head(head)
+        return head
+
+    def sector_info(self, lba: int) -> SectorInfo:
+        """Describe a map sector without reading the drive or filesystem."""
+        geometry = self.physical_format
+        if geometry is None:
+            raise ValueError("Disk geometry not set")
+        cylinder, head, index = geometry.sector_chs(lba)
+        meta = self.driver.describe_sector(cylinder, self._driver_head(head), index)
+        sector_id = meta.sector_id
+        if sector_id is None:
+            track = geometry.get_track_format(cylinder, head)
+            sector_id = track.logical_to_physical_sector(index)
+        return SectorInfo(
+            lba,
+            cylinder,
+            head,
+            index,
+            sector_id,
+            self._sector_size(cylinder, head, index),
+            meta.flags,
+            meta.detail,
+        )
+
+    def inspect_sector(self, lba: int) -> DecodedSector:
+        """Read one complete payload. Keep known holes distinct from all-zero data."""
+        info = self.sector_info(lba)
+        if not info.readable:
+            return DecodedSector(info, None)
+        try:
+            data = self.read_sector(info.cylinder, info.head, info.index, strict=True)
+        except OSError as exc:
+            reason = str(exc.__cause__ or exc)
+            detail = " · ".join(filter(None, (info.detail, reason)))
+            failed = replace(info, flags=info.flags | {"unreadable"}, detail=detail)
+            return DecodedSector(failed, None)
+        return DecodedSector(info, bytes(data))
+
     def _sector_size(self, cylinder: int, head: int, sector: int) -> int:
         """Use a recorded sector length when the container declares one."""
         if not self.physical_format:
             raise ValueError("Disk geometry not set")
-        physical_head = (
-            self.physical_format.get_physical_head(head)
-            if getattr(self.driver, "uses_physical_heads", False)
-            else head
-        )
+        physical_head = self._driver_head(head)
         recorded_size = self.driver.get_recorded_sector_size(
             cylinder, physical_head, sector
         )
@@ -86,11 +125,7 @@ class Disk:
         try:
             bytes_per_sector = self._sector_size(cylinder, head, sector)
 
-            physical_head = (
-                self.physical_format.get_physical_head(head)
-                if getattr(self.driver, "uses_physical_heads", False)
-                else head
-            )
+            physical_head = self._driver_head(head)
 
             data = self.driver.read_sector(cylinder, physical_head, sector)
 
@@ -217,11 +252,7 @@ class Disk:
 
         self.logger.debug(f"Writing sector C:{cylinder} H:{head} LS:{sector}")
         try:
-            physical_head = (
-                self.physical_format.get_physical_head(head)
-                if getattr(self.driver, "uses_physical_heads", False)
-                else head
-            )
+            physical_head = self._driver_head(head)
 
             self.driver.write_sector(cylinder, physical_head, sector, data)
         except Exception as e:

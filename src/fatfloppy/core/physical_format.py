@@ -162,6 +162,7 @@ def _index_tracks(
     cylinders: int,
     heads: int,
     ranges: tuple[tuple[int, int, int, int, int, int], ...],
+    skip_gaps: bool = False,
 ) -> _TrackIndex:
     """Share immutable indexes between identical geometries, including IMG copies."""
     sectors = [0]
@@ -174,6 +175,10 @@ def _index_tracks(
                     offsets.append(offsets[-1] + count * size)
                     break  # Same first-match rule as get_track_format().
             else:
+                if skip_gaps:
+                    sectors.append(sectors[-1])
+                    offsets.append(offsets[-1])
+                    continue
                 # Allow recovery reads up to the first gap in an incomplete disk.
                 return _TrackIndex(tuple(sectors), tuple(offsets))
     return _TrackIndex(tuple(sectors), tuple(offsets))
@@ -236,7 +241,9 @@ class PhysicalFormat:
         first_bps = self.track_formats[0].bytes_per_sector
         return any(tf.bytes_per_sector != first_bps for tf in self.track_formats)
 
-    def _track_index(self, through: Optional[int] = None) -> _TrackIndex:
+    def _track_index(
+        self, through: Optional[int] = None, *, skip_gaps: bool = False
+    ) -> _TrackIndex:
         # Formats and their track descriptors are mutable. Key the cache by
         # values that determine the track starts, including in-place changes.
         # The current sector translation table is always read at lookup time.
@@ -251,6 +258,8 @@ class PhysicalFormat:
             )
             for tf in self.track_formats
         )
+        if skip_gaps:
+            return _index_tracks(self.cylinders, self.heads, ranges, True)
         index = _index_tracks(self.cylinders, self.heads, ranges)
         required = self.cylinders * self.heads if through is None else through + 1
         covered = len(index.sectors) - 1
@@ -258,6 +267,21 @@ class PhysicalFormat:
             cylinder, head = divmod(covered, self.heads)
             raise ValueError(f"No TrackFormat for cylinder {cylinder}, head {head}")
         return index
+
+    @property
+    def sector_count(self) -> int:
+        """Count described sectors in map order, skipping absent tracks."""
+        return self._track_index(skip_gaps=True).sectors[-1]
+
+    def sector_lba(self, cylinder: int, head: int, index: int) -> int:
+        """Map a logical sector to its ordinal, even on mixed-size tracks."""
+        self.validate_chs(cylinder, head, index)
+        starts = self._track_index(skip_gaps=True).sectors
+        return starts[cylinder * self.heads + head] + index
+
+    def sector_chs(self, lba: int) -> tuple[int, int, int]:
+        """Invert sector_lba without assuming uniform sector sizes or IDs."""
+        return self._lookup_sector(lba, self._track_index(skip_gaps=True).sectors)
 
     @property
     def total_bytes(self) -> int:
@@ -393,7 +417,9 @@ class PhysicalFormat:
             raise NotImplementedError(
                 "LBA to CHS is not supported for variable sector sizes."
             )
-        starts = self._track_index().sectors
+        return self._lookup_sector(lba, self._track_index().sectors)
+
+    def _lookup_sector(self, lba: int, starts: tuple[int, ...]) -> tuple[int, int, int]:
         if not 0 <= lba < starts[-1]:
             raise ValueError(f"LBA {lba} exceeds total sectors {starts[-1]}")
         track = bisect_right(starts, lba) - 1
