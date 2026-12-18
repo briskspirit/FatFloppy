@@ -181,6 +181,12 @@ After a successful export FatFloppy opens the new image.
 
 ### Using a Greaseweazle
 
+**Try it without hardware.** From a source checkout with FatFloppy and
+pytest installed, run `python -m tests.simulation.demo`. The normal browser
+opens a simulated 360 KiB floppy on Shugart select 2. Try **Drive settings…**
+and **Save As…** to see the timing controls and copy progress. Floppy edits
+last until you quit the demo. Host files, including exported images, are real.
+
 1. Insert a write-protected disk. Choose **File > Open Physical Floppy**.
    Leave the port blank for discovery or enter the serial device, such as
    `COM4` or `/dev/ttyACM0`. Choose PC **A/B** or Shugart **0–3** to match
