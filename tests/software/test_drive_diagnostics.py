@@ -164,7 +164,18 @@ def test_stuck_track_zero_stops_motion(monkeypatch, floppy):
     _closed(board)
 
 
-@pytest.mark.parametrize("speeds", [(330,) * 5, (300, 291, 309, 300, 300)])
+@pytest.mark.parametrize(
+    "speeds",
+    [
+        (330,) * 5,
+        (300, 291, 309, 300, 300),
+        # One out-of-tolerance turn can hide behind a plausible average.
+        (290, 296, 296, 296, 296),
+        (365, 365, 371, 365, 365),
+        # The spread exceeds 3% of nominal even though every turn is in range.
+        (299.92, 308.97, 308.97, 308.97, 308.97),
+    ],
+)
 def test_off_speed_or_unstable_spindle(monkeypatch, floppy, speeds):
     board = SimulatedBoard(monkeypatch, floppy, None)
     # A partial delay followed by five complete turns in real USB encoding.

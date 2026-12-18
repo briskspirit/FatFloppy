@@ -173,14 +173,19 @@ class _Probe:
 
         speeds = [60 * flux.sample_freq / period for period in periods]
         rpm = 60 * flux.sample_freq / mean(periods)
-        span = (max(speeds) - min(speeds)) * 100 / rpm
+        nominal = min((300, 360), key=lambda n: abs(rpm - n))
+        spread = max(speeds) - min(speeds)
         self.summary.append(f"{rpm:.1f} RPM")
         self.lines.append(
             f"{len(speeds)} turns · {min(speeds):.1f}–{max(speeds):.1f} RPM · "
-            f"{span:.2f}% peak-to-peak spread."
+            f"{spread * 100 / nominal:.2f}% peak-to-peak spread."
         )
-        nominal = min((300, 360), key=lambda n: abs(rpm - n))
-        if abs(rpm - nominal) > nominal * 0.03 or span > 3:
+        # Match the writer's per-turn and peak-to-peak limits.
+        tolerance = nominal * 0.03
+        if (
+            any(abs(speed - nominal) > tolerance for speed in speeds)
+            or spread > tolerance
+        ):
             self.warnings.append(
                 "Speed outside 3% of 300/360 RPM or spread above 3%. "
                 "Check motor delay, speed selection, belt and index signal."
