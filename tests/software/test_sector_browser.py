@@ -44,3 +44,20 @@ def test_go_to_reveals_the_other_side_and_preserves_edits(sector_window, monkeyp
     assert w.disk_map.selected_lba == 0 and w.disk_manager.current_head == 0
     w.reset_ui(confirm_changes=False)
     assert not w.sectors.go_action.isEnabled()
+
+
+def test_toolbar_zoom_keeps_addresses_and_resets_on_close(sector_window):
+    w = sector_window
+    w.sectors.jump(9)
+    smaller, larger, fit = w.sectors.zoom_actions
+    scale = w.disk_map.view.transform
+    larger.trigger()
+    assert scale().m11() > 1 and w.disk_map.selected_lba == 9
+    smaller.trigger()
+    assert scale().m11() == 1
+    larger.trigger()
+    fit.trigger()
+    assert scale().m11() == 1 and w.disk_map.selected_lba == 9
+    larger.trigger()
+    w.reset_ui()
+    assert scale().m11() == 1 and not larger.isEnabled()

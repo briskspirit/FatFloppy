@@ -25,6 +25,17 @@ class SectorBrowser:
         self.go_action.setToolTip("Go to a sector by LBA or logical position")
         self.go_action.triggered.connect(self.go_to_sector)
         toolbar.addAction(self.go_action)
+        toolbar.addSeparator()
+        self.zoom_actions = []
+        for label, hint, callback in (
+            ("−", "Zoom out", self.map.view.zoom_out),
+            ("+", "Zoom in", self.map.view.zoom_in),
+            ("Fit", "Fit disk to view (Home)", self.map.view.reset_zoom),
+        ):
+            action = toolbar.addAction(label)
+            action.setToolTip(hint)
+            action.triggered.connect(callback)
+            self.zoom_actions.append(action)
 
     def update_actions(self):
         self.go_action.setEnabled(
@@ -34,6 +45,9 @@ class SectorBrowser:
                 and self.disk.physical_format.sector_count
             )
         )
+
+        for action in self.zoom_actions:
+            action.setEnabled(self.go_action.isEnabled())
 
     def go_to_sector(self):
         dialog = SectorAddressDialog(self.disk, self.map.selected_lba or 0, self.window)

@@ -6,8 +6,15 @@ from types import SimpleNamespace
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PyQt6.QtCore import QPoint, Qt
-from PyQt6.QtGui import QColor, QContextMenuEvent, QFont
+from PyQt6.QtCore import QPoint, QPointF, Qt
+from PyQt6.QtGui import (
+    QColor,
+    QContextMenuEvent,
+    QFont,
+    QNativeGestureEvent,
+    QPointingDevice,
+    QWheelEvent,
+)
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QGraphicsPolygonItem, QWidget
 
@@ -202,3 +209,118 @@ def test_refresh_keeps_selection_until_clear_or_side_change(disk_map):
     QTest.keyClick(disk_map.view, Qt.Key.Key_Right)
     assert not selected
     assert not polygons(disk_map)
+
+
+def test_toolbar_zoom_uses_selected_sector_and_reuses_items(disk_map):
+    view = disk_map.view
+    items = polygons(disk_map)
+    original = sector_point(disk_map, 0)
+    disk_map.select_sector(0)
+    for _ in range(4):
+        view.zoom_in()
+    center = view.viewport().rect().center()
+    assert (sector_point(disk_map, 0) - center).manhattanLength() <= 3
+    assert view.transform().m11() > 1
+    assert polygons(disk_map) == items
+    view.zoom_out()
+    assert (sector_point(disk_map, 0) - center).manhattanLength() <= 3
+    for _ in range(20):
+        view.zoom_in()
+    maximum = view.transform().m11()
+    view.zoom_in()
+    assert view.transform().m11() == maximum
+    view.reset_zoom()
+    assert sector_point(disk_map, 0) == original
+    assert disk_map.selected_lba == 0
+    view.zoom_out()
+    assert view.transform().isIdentity()
+    assert polygons(disk_map) == items
+
+
+def test_zoomed_navigation_reveals_keyboard_and_programmatic_targets(disk_map):
+    view = disk_map.view
+    selected = []
+    view.sectorSelected.connect(selected.append)
+    disk_map.select_sector(0)
+    for _ in range(5):
+        view.zoom_in()
+    visible = view.viewport().rect()
+    assert not visible.contains(sector_point(disk_map, 1))
+    QTest.keyClick(view, Qt.Key.Key_Right)
+    assert visible.contains(sector_point(disk_map, 1))
+    assert not visible.contains(sector_point(disk_map, 3))
+    disk_map.select_sector(3)
+    assert visible.contains(sector_point(disk_map, 3))
+    assert selected == [1]
+    zoom = view.transform()
+    redraw(disk_map)
+    assert view.transform() == zoom
+    view.resize(450, 350)
+    redraw(disk_map)
+    assert view.viewport().rect().contains(sector_point(disk_map, 3))
+    assert view.transform() == zoom
+    assert disk_map.selected_lba == 3
+    disk_map.clear()
+    assert view.transform().isIdentity()
+    assert disk_map.selected_lba is None
+
+
+def test_drag_pans_without_selecting_while_click_still_hits_sector(disk_map):
+    view = disk_map.view
+    selected = []
+    view.sectorSelected.connect(selected.append)
+    for _ in range(3):
+        view.zoom_in()
+    initial = sector_point(disk_map, 8)
+    assert view.viewport().rect().contains(initial)
+    end = initial + QPoint(40, -30)
+    QTest.mousePress(view.viewport(), Qt.MouseButton.LeftButton, pos=initial)
+    QTest.mouseMove(view.viewport(), end)
+    QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton, pos=end)
+    assert not selected
+    assert (sector_point(disk_map, 8) - end).manhattanLength() <= 2
+    QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=end)
+    assert selected == [8]
+
+
+def test_wheel_pinch_and_trackpad_pan_preserve_target(disk_map):
+    view = disk_map.view
+    anchor = sector_point(disk_map, 0)
+    local, global_pos = QPointF(anchor), QPointF(view.viewport().mapToGlobal(anchor))
+
+    def wheel(pixels, angle):
+        event = QWheelEvent(
+            local,
+            global_pos,
+            pixels,
+            angle,
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+            Qt.ScrollPhase.ScrollUpdate,
+            False,
+        )
+        QApplication.sendEvent(view.viewport(), event)
+        assert event.isAccepted()
+
+    wheel(QPoint(), QPoint(0, 120))
+    assert (sector_point(disk_map, 0) - anchor).manhattanLength() <= 2
+    zoom = view.transform().m11()
+    assert zoom > 1
+    gesture = QNativeGestureEvent(
+        Qt.NativeGestureType.ZoomNativeGesture,
+        QPointingDevice.primaryPointingDevice(),
+        2,
+        local,
+        local,
+        global_pos,
+        0.5,
+        QPointF(),
+    )
+    QApplication.sendEvent(view.viewport(), gesture)
+    assert view.transform().m11() > zoom
+    assert (sector_point(disk_map, 0) - anchor).manhattanLength() <= 2
+    before = sector_point(disk_map, 0)
+    delta = QPoint(20, -15)
+    wheel(delta, QPoint())
+    assert sector_point(disk_map, 0) == before + delta
+    assert disk_map.selected_lba is None

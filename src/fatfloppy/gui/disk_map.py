@@ -3,7 +3,7 @@ import logging
 import math
 from typing import Any, Optional
 
-from PyQt6.QtCore import QPoint, QPointF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QBrush,
     QColor,
@@ -17,8 +17,11 @@ from PyQt6.QtGui import (
     QPixmap,
     QPolygonF,
     QResizeEvent,
+    QTransform,
+    QWheelEvent,
 )
 from PyQt6.QtWidgets import (
+    QApplication,
     QGraphicsEllipseItem,
     QGraphicsLineItem,
     QGraphicsPolygonItem,
@@ -35,6 +38,8 @@ from .managers.file_manager import _source_display_name
 logger = logging.getLogger(__name__)
 
 RESIZE_DEBOUNCE_MS = 100
+ZOOM_STEP = 1.5
+MAX_ZOOM = 16
 LEGEND_X = 10
 LEGEND_Y = 10
 LEGEND_SQUARE_SIZE = 10
@@ -71,10 +76,79 @@ class ResizableGraphicsView(QGraphicsView):
         self.selected_lba: Optional[int] = None
         self._sectors: dict[int, QGraphicsPolygonItem] = {}
         self._tracks: dict[int, list[int]] = {}
+        self._press: Optional[QPoint] = None
         self._resize_timer = QTimer(self)
         self._resize_timer.setSingleShot(True)
         self._resize_timer.timeout.connect(self._delayed_redraw)
         self.setSceneRect(0, 0, self.width() - 2, self.height() - 2)
+
+    def _sector_center(self, lba: int) -> QPointF:
+        # A wedge's bounding box center may be inside the hole. Take a point
+        # halfway between corresponding vertices of its two opposing arcs.
+        points = self._sectors[lba].polygon()
+        i = len(points) // 4
+        return (points[i] + points[len(points) - i - 1]) / 2
+
+    def zoom_in(self) -> None:
+        self._zoom(ZOOM_STEP)
+
+    def zoom_out(self) -> None:
+        self._zoom(1 / ZOOM_STEP)
+
+    def reset_zoom(self) -> None:
+        self._press = None
+        self.setDragMode(self.DragMode.NoDrag)
+        self.resetTransform()
+
+    def _zoom(self, factor: float, anchor: Optional[QPoint] = None) -> None:
+        """Scale existing scene items, keeping the pointer's disk location fixed."""
+        if not self._sectors:
+            return
+        scale = min(MAX_ZOOM, self.transform().m11() * factor)
+        if scale <= 1:
+            self.reset_zoom()
+            return
+        if anchor is None:
+            anchor = self.viewport().rect().center()
+            focus = (
+                self._sector_center(self.selected_lba)
+                if self.selected_lba is not None
+                else self.mapToScene(anchor)
+            )
+        else:
+            focus = self.mapToScene(anchor)
+        self.setTransform(QTransform.fromScale(scale, scale))
+        self._pan(anchor - self.mapFromScene(focus))
+        self.setDragMode(self.DragMode.ScrollHandDrag)
+
+    def _pan(self, pixels: QPoint) -> None:
+        horizontal, vertical = self.horizontalScrollBar(), self.verticalScrollBar()
+        horizontal.setValue(horizontal.value() - pixels.x())
+        vertical.setValue(vertical.value() - pixels.y())
+
+    def wheelEvent(self, event: QWheelEvent) -> None:  # noqa: N802
+        pixels = event.pixelDelta()
+        if (
+            not pixels.isNull()
+            and not event.modifiers() & Qt.KeyboardModifier.ControlModifier
+        ):
+            # High-resolution trackpad scrolls pan in viewport pixels.
+            self._pan(pixels)
+        else:
+            delta = event.angleDelta().y() or pixels.y()
+            self._zoom(
+                ZOOM_STEP ** max(-4, min(delta / 120, 4)), event.position().toPoint()
+            )
+        event.accept()
+
+    def viewportEvent(self, event) -> bool:  # noqa: N802
+        if (
+            event.type() == QEvent.Type.NativeGesture
+            and event.gestureType() == Qt.NativeGestureType.ZoomNativeGesture
+        ):
+            self._zoom(1 + event.value(), event.position().toPoint())
+            return True
+        return super().viewportEvent(event)
 
     def clear_sectors(self) -> None:
         self._sectors.clear()
@@ -99,9 +173,15 @@ class ResizableGraphicsView(QGraphicsView):
                 return item.data(0)
         return None
 
-    def select_sector(self, lba: Optional[int], *, notify: bool = False) -> None:
+    def select_sector(
+        self, lba: Optional[int], *, notify: bool = False, reveal: bool = False
+    ) -> None:
         if lba not in self._sectors:
             lba = None
+        elif reveal and self.transform().m11() > 1:
+            point = self._sector_center(lba)
+            if not self.viewport().rect().contains(self.mapFromScene(point)):
+                self.centerOn(point)
         if self.selected_lba == lba:
             return
         for address in (self.selected_lba, lba):
@@ -130,10 +210,27 @@ class ResizableGraphicsView(QGraphicsView):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
-            self.select_sector(self._sector_at(event.pos()), notify=True)
-            event.accept()
-            return
+            if self.dragMode() == self.DragMode.NoDrag:
+                self.select_sector(self._sector_at(event.pos()), notify=True)
+                event.accept()
+                return
+            self._press = event.pos()
         super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if (
+            self._press is not None
+            and (event.pos() - self._press).manhattanLength()
+            >= QApplication.startDragDistance()
+        ):
+            self._press = None
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        super().mouseReleaseEvent(event)
+        if event.button() == Qt.MouseButton.LeftButton and self._press is not None:
+            self._press = None
+            self.select_sector(self._sector_at(event.pos()), notify=True)
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
@@ -189,7 +286,7 @@ class ResizableGraphicsView(QGraphicsView):
             Qt.Key.Key_Up,
             Qt.Key.Key_Down,
         ):
-            self.select_sector(self._adjacent_sector(key), notify=True)
+            self.select_sector(self._adjacent_sector(key), notify=True, reveal=True)
         else:
             super().keyPressEvent(event)
             return
@@ -202,8 +299,15 @@ class ResizableGraphicsView(QGraphicsView):
         Args:
             event: The resize event.
         """
+        old = self.sceneRect()
+        focus = self.mapToScene(old.center().toPoint())
         super().resizeEvent(event)
         self.setSceneRect(0, 0, self.width() - 2, self.height() - 2)
+        if self.transform().m11() > 1 and not old.isEmpty():
+            self.centerOn(
+                focus.x() * self.sceneRect().width() / old.width(),
+                focus.y() * self.sceneRect().height() / old.height(),
+            )
         self._resize_timer.start(RESIZE_DEBOUNCE_MS)
 
     def _delayed_redraw(self) -> None:
@@ -245,9 +349,10 @@ class DiskMapView:
 
     def select_sector(self, lba: Optional[int]) -> None:
         """Follow an external selection without feeding back a user gesture."""
-        self.view.select_sector(lba)
+        self.view.select_sector(lba, reveal=True)
 
     def clear(self) -> None:
+        self.view.reset_zoom()
         self.select_sector(None)
         self._clear_items()
 
@@ -316,6 +421,9 @@ class DiskMapView:
             QColor(text_color),
         )
         if not selection_only or self._scene_key != scene_key:
+            resized = (
+                self._scene_key is not None and self._scene_key[4] != self.view.size()
+            )
             self._clear_items()
             layout_info = self._get_layout_info(controller.filesystem)
             # Match the dock controls and respect the system font size.
@@ -325,7 +433,7 @@ class DiskMapView:
                 current_head, free_space, total_space, label_font, text_color
             )
             self._draw_sectors(controller, current_head, layout_info, top, bottom)
-            self.select_sector(self.selected_lba)
+            self.view.select_sector(self.selected_lba, reveal=resized)
             self._scene_key = scene_key
 
         name = (
