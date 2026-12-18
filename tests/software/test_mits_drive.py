@@ -232,3 +232,57 @@ def test_wrong_or_unstable_media_aborts_write(monkeypatch, fault):
         d.write_mits_disk(image, confirm_overwrite=True)
     assert b.pin2 and not b.selected and not b.motor
     assert len(b.writes) == (1 if fault in ("lost", "slip") else 0)
+
+
+@pytest.mark.parametrize("fault", ["trailer", "seek", "lost"])
+def test_mounted_edit_requires_unchanged_medium_and_verified_readback(
+    monkeypatch, fault
+):
+    from fatfloppy.core.controller import DiskController
+
+    _, board, image = _drive(monkeypatch, native=True)
+    controller = DiskController()
+    assert controller.open_disk(
+        "simulated",
+        "PHYSICAL",
+        drive_letter="1",
+        drive_size="5.25",
+        mits_format=image.format,
+        allow_physical_writes=True,
+    )
+    driver = controller.driver
+    assert not controller.write_block_reason
+    if fault == "trailer":
+        # Swap in a disk differing only outside the filesystem checksum.
+        board.data = image.data[:-1] + bytes([image.data[-1] ^ 1])
+        board.tracks.clear()
+    elif fault == "seek":
+        seek = driver.usb.seek
+
+        def miss(cylinder, head):
+            # The full comparison has finished at 34. Land on an adjacent
+            # track on the next seek, even if it's back to the same track.
+            if board.cylinder == 34:
+                cylinder = (cylinder + 1) % 35
+            return seek(cylinder, head)
+
+        monkeypatch.setattr(driver.usb, "seek", miss)
+    else:
+
+        def damage(cylinder, head):
+            if board.writes:
+                board.tracks[cylinder, head] = ()
+
+        board.before_read = damage
+
+    with pytest.raises(OSError, match="update incomplete"):
+        controller.import_file("/", "TEST", b"hello world")
+    assert driver.read_only and not driver.image_data and not driver.mits_view
+    assert not controller.filesystem
+    with pytest.raises(PermissionError):
+        driver.apply_mits_image(image.data)
+    with pytest.raises(OSError, match="Reopen"):
+        driver.read_frame(0, 0)
+    controller.close_disk()
+    assert sum(board.writes.values()) == (1 if fault == "lost" else 0)
+    assert board.closed and not board.motor

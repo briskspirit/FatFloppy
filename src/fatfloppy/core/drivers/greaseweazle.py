@@ -13,6 +13,7 @@ from ..h17_drive import H17Drive
 from ..h17_mount import can_write_h17
 from ..h17_recording import H17_FORMATS, H17Recording, h17_geometry
 from ..mits_drive import MITSDrive
+from ..mits_mount import can_write_mits
 from ..mits_recording import MITS_FORMATS, MITSRecording
 from ..northstar import (
     NORTHSTAR_FORMATS,
@@ -887,8 +888,11 @@ class GreaseweazleDriver(DiskIODriver):
         return None
 
     def enable_filesystem_writes(self, filesystem) -> None:
-        if self._hard_sectored and self.initialized and not self.mits_format:
-            confirmed = can_write_h17 if self.h17_format else can_write_northstar
+        if self._hard_sectored and self.initialized:
+            if self.mits_format:
+                confirmed = can_write_mits
+            else:
+                confirmed = can_write_h17 if self.h17_format else can_write_northstar
             self._recording_writable = False
             self.write_block_reason = f"Unverified {self._family} filesystem"
             if confirmed(self, filesystem):
@@ -908,6 +912,11 @@ class GreaseweazleDriver(DiskIODriver):
             raise ValueError("Select a Heathkit H17 recording")
         self._apply_recording(replacement)
 
+    def apply_mits_image(self, replacement: bytes) -> None:
+        if not self.mits_format:
+            raise ValueError("Select a MITS Altair recording")
+        self._apply_recording(replacement)
+
     def _apply_recording(self, replacement: bytes) -> None:
         """Commit a verified filesystem edit to the same mounted medium."""
         if (
@@ -923,7 +932,17 @@ class GreaseweazleDriver(DiskIODriver):
             self.image_data
         ):
             raise ValueError(f"Invalid {self._family} replacement image")
-        if self.h17_format:
+        if self.mits_format:
+            original = MITSRecording.from_driver(self)
+            updated = replace(original, data=replacement)
+            updated.validate_for_write()
+            view = updated.view()
+            if (
+                view.native_framing != self.native_framing
+                or view.system_tracks != self.system_tracks
+            ):
+                raise ValueError("Cannot change Altair framing during a file edit")
+        elif self.h17_format:
             original = H17Recording.from_driver(self)
             updated = replace(original, data=replacement)
         else:
@@ -934,12 +953,15 @@ class GreaseweazleDriver(DiskIODriver):
         drive = self._recording_drive()
         try:
             self._run_selected(lambda: drive.apply_changes(original, updated))
+            if self.mits_format:
+                self.install_mits_capture(updated)
         except Exception as error:
             # Never replay a partial change on close or export stale bytes as
             # a fresh disk. A new capture is the only safe recovery.
             self._recording_writable = False
             self.read_only = True
             self.image_data = b""
+            self.mits_view = None
             self.write_block_reason = f"{error} {self._family} update incomplete. Reopen the disk to check its contents."
             raise OSError(self.write_block_reason) from error
         self.image_data = replacement
