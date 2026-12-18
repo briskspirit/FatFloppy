@@ -257,3 +257,50 @@ def test_cpm_preserves_unused_trailer_bytes_outside_reserved_tracks(mount, write
     with pytest.raises(OSError, match="boundaries"):
         c._mutate(alter_unused_byte)
     assert not writes and c.driver.image_data == recording.data
+
+
+@pytest.mark.parametrize("fmt,count", [("mits.8", 77 * 32), ("mits.mini", 35 * 16)])
+def test_unknown_frames_export_exactly_and_leave_the_capture_open(
+    tmp_path, mount, fmt, count
+):
+    recording = MITSRecording(fmt, b"\x80" * (137 * count))
+    c = mount(recording, writable=True)
+    original = c.driver
+    assert c.write_block_reason and c.filesystem is None
+    assert c.disk.inspect_sector(count - 1).info.flags
+    target = tmp_path / "unknown.dsk"
+    assert c.export_disk(str(target), "MITS_DSK")
+    assert c.driver is original
+    assert c.write_block_reason
+    assert target.read_bytes() == recording.data
+    with pytest.raises(OSError, match="did not reopen"):
+        c._check_mits_copy(target, recording)
+    with pytest.raises(ValueError):
+        recording.validate_for_write()
+
+
+@pytest.mark.parametrize("issue", ["cancel", "truncated", "changed"])
+def test_recovery_export_never_overwrites_on_failure(
+    tmp_path, mount, monkeypatch, issue
+):
+    recording = MITSRecording("mits.mini", b"\x80" * (137 * 35 * 16))
+    c = mount(recording)
+    target = tmp_path / "unknown.dsk"
+    target.write_bytes(b"existing")
+    if issue == "cancel":
+        cancel = iter((False, True))
+        assert not c.export_disk(
+            str(target), "MITS_DSK", is_cancelled=lambda: next(cancel)
+        )
+    else:
+
+        def save_bad_data(recording, staged):
+            staged.write_bytes(
+                recording.data[:-1] + (b"" if issue == "truncated" else b"\x81")
+            )
+
+        monkeypatch.setattr(MITSRecording, "save", save_bad_data)
+        with pytest.raises(OSError, match="differ"):
+            c.export_disk(str(target), "MITS_DSK")
+    assert target.read_bytes() == b"existing"
+    assert MITSRecording.from_driver(c.driver) == recording

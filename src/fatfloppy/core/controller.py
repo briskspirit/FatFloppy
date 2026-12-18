@@ -376,7 +376,9 @@ class DiskController:
             is_cancelled: Stop before the next track or final publication.
 
         Returns:
-            True if export succeeded and target was opened, False otherwise.
+            True if export succeeded, False on cancellation. An unrecognized
+            MITS capture is saved exactly and the physical disk stays mounted.
+            Other exports open the completed image.
 
         Raises:
             ValueError: If no disk is open or target format is invalid.
@@ -1801,9 +1803,13 @@ class DiskController:
         return candidate
 
     def _check_mits_copy(
-        self, staged: Path, recording: MITSRecording
-    ) -> "DiskController":
-        """Verify every frame in physical order and the reopened filesystem layout."""
+        self,
+        staged: Path,
+        recording: MITSRecording,
+        *,
+        allow_recovery_copy: bool = False,
+    ) -> Optional["DiskController"]:
+        """Verify the reopened layout. Only export may retain an unrecognized DSK."""
         candidate = DiskController()
         if (
             not candidate.open_disk(str(staged))
@@ -1811,16 +1817,12 @@ class DiskController:
             or candidate.driver.image_bytes() != recording.data
             or candidate.driver.native_framing != self.driver.native_framing
             or candidate.driver.system_tracks != self.driver.system_tracks
-            or (
-                self.filesystem
-                and (
-                    type(candidate.filesystem) is not type(self.filesystem)
-                    or candidate.active_filesystem_config
-                    != self.active_filesystem_config
-                )
-            )
+            or type(candidate.filesystem) is not type(self.filesystem)
+            or candidate.active_filesystem_config != self.active_filesystem_config
         ):
             candidate.close_disk()
+            if allow_recovery_copy:
+                return None
             raise OSError(
                 "The Altair copy did not reopen with the same bytes and layout"
             )
@@ -1914,7 +1916,9 @@ class DiskController:
                 progress_callback(0, 0, "Verifying the captured image…")
             if mits:
                 data.save(staged)
-                self._check_mits_copy(staged, data).close_disk()
+                reopened = self._check_mits_copy(staged, data, allow_recovery_copy=True)
+                if reopened:
+                    reopened.close_disk()
             elif heath:
                 if disk_type == "H17":
                     data.save(staged)
@@ -1927,6 +1931,15 @@ class DiskController:
                 return False
             if self.driver is not driver or snapshot(driver) != data:
                 raise OSError("The active disk changed during export")
+            if mits:
+                if staged.read_bytes() != data.data:
+                    raise OSError("The saved Altair frames differ from the capture")
+                if not reopened:
+                    # An unknown disk or severely damaged boot area can fail
+                    # the DSK signature checks. Preserve the complete capture
+                    # without adopting a guessed layout or weakening detection.
+                    staged.replace(target)
+                    return True
             return self._publish_staged_image(staged, target, disk_type, None)
 
     def _export_same_format(
