@@ -1645,4 +1645,9 @@ def run_gui() -> None:
 
     window.settings_manager.update_recent_files_menu(window.recent_files_menu)
 
+    # Use Qt's filtered arguments so platform switches cannot become filenames.
+    args = app.arguments()[1:]
+    if len(args) == 1 and Path(args[0]).is_file():
+        window.disk_manager.open_disk_image_by_path(str(Path(args[0]).absolute()))
+
     sys.exit(app.exec())
