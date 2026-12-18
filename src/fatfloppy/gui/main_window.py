@@ -1067,6 +1067,7 @@ class FileBrowserApp(QMainWindow):
         delete_action.setToolTip("Delete selected file(s) or directory")
         delete_action.triggered.connect(self.delete_selected_items)
         self.toolbar.addAction(delete_action)
+        self.delete_action = delete_action
 
         create_dir_action = QAction("New Folder", self)
         create_dir_action.setToolTip("Create a new directory in current location")
@@ -1097,6 +1098,13 @@ class FileBrowserApp(QMainWindow):
         media.addAction(self.choose_profile_action)
         self.logger.debug("Toolbars created.")
 
+    def _update_delete_action(self) -> None:
+        reason = self.file_manager.deletion_block_reason()
+        action = self.delete_action
+        action.setEnabled(not reason)
+        action.setToolTip(reason or "Delete selected file(s) or directory")
+        action.setStatusTip(action.toolTip())
+
     def _update_media_actions(self) -> None:
         """Use the same edit policy for toolbar actions, drops and editor state."""
         c = self.controller
@@ -1106,6 +1114,7 @@ class FileBrowserApp(QMainWindow):
         for action in self.write_actions:
             action.setEnabled(not reason)
             action.setStatusTip(reason or action.toolTip())
+        self._update_delete_action()
         for action in self.read_actions:
             action.setEnabled(bool(fs))
         self.file_list.setAcceptDrops(not reason)
@@ -1315,6 +1324,7 @@ class FileBrowserApp(QMainWindow):
         # Keep extraction order stable even after Save rebuilds the rows,
         # and preserve the moving end of a Shift+arrow selection.
         self._restore_file_selection(selected_paths, keep_current=True)
+        self._update_delete_action()
         self._selection_directory = self.current_path
 
         self.editor_manager.clear_text_viewer_state()

@@ -188,6 +188,23 @@ class FileManager(QObject):
                 )
                 self.logger.exception(f"Error creating directory {full_path}.")
 
+    def deletion_block_reason(self) -> Optional[str]:
+        """Check the whole selection before any individual deletion commits."""
+        controller = self.parent.controller
+        if not controller:
+            return "No disk loaded"
+        reason = getattr(controller, "write_block_reason", None)
+        if isinstance(reason, str) and reason:
+            return reason
+        fs = _active_filesystem(self)
+        if getattr(fs, "filesystem_type", None) == "NSDOS":
+            paths = [
+                _node_source_path(self.parent.current_path, item.node)
+                for item in self.parent.file_list.selectedItems()
+            ]
+            return fs.delete_block_reason(paths)
+        return None
+
     def delete_selected_items(self) -> None:
         """Deletes selected files or directories from the disk image."""
         selected_items = self.parent.file_list.selectedItems()
@@ -197,6 +214,11 @@ class FileManager(QObject):
                 "No Selection",
                 "No items selected or no disk loaded to delete.",
             )
+            return
+
+        reason = self.deletion_block_reason()
+        if reason:
+            QMessageBox.warning(self.parent, "Cannot Delete", reason)
             return
 
         paths_to_delete: list[str] = [
@@ -474,11 +496,14 @@ class FileManager(QObject):
                     return
                 suggested = new_name
 
-                existing_names = [
-                    item["name"].upper()
-                    for item in self.parent.controller.list_directory(target_path)
-                ]
-                if new_name.upper() in existing_names:
+                # Native catalog keys preserve case, even for otherwise
+                # identical names. The controller checks the exact key again.
+                kind = getattr(_active_filesystem(self), "filesystem_type", None)
+                normalize = str if kind in ("NSDOS", "ALTAIR") else str.upper
+                if any(
+                    normalize(new_name) == normalize(item["name"])
+                    for item in controller.list_directory(target_path)
+                ):
                     prompt = (
                         f"File '{new_name}' already exists in {target_path}.\n"
                         f"Enter file name ({hint}):"
@@ -726,6 +751,12 @@ class FileManager(QObject):
             f"Adding local file '{file_path}' as '{dest_name}' to '{dest_path}'."
         )
         file_data = Path(file_path).read_bytes()
+        if (
+            not file_data
+            and getattr(_active_filesystem(self), "filesystem_type", None) == "NSDOS"
+        ):
+            # ValueError would incorrectly prompt for another filename.
+            raise OSError("North Star DOS requires at least one byte of file data.")
 
         success = self.parent.controller.import_file(dest_path, dest_name, file_data)
         if not success:

@@ -46,7 +46,7 @@ class EditorManager(QObject):
         self._line_ending = "\r\n"
         self._cpm_padding = b""
         self._cpm_record_padded = False
-        self._hdos_sector_padded = False
+        self._padding_sector_size = 0
 
     def clear_hex_viewer_state(self) -> None:
         """Clears the hex viewer content and resets its state."""
@@ -316,10 +316,10 @@ class EditorManager(QObject):
     def _encode_text(self, text: str) -> bytes:
         """Restore the reversible presentation choices recorded when loading."""
         data = text.replace("\n", self._line_ending).encode(self._text_encoding)
-        if self._hdos_sector_padded:
-            # HDOS stores a sector count. Rebuild only the padding required
-            # by the new length, just as the filesystem writer does.
-            return data + bytes(-len(data) % HDOS_BYTES_PER_SECTOR)
+        if self._padding_sector_size:
+            # HDOS and North Star DOS store whole sectors. Rebuild the exact
+            # bytes used by the writer so a second edit can verify the first.
+            return data + bytes(-len(data) % self._padding_sector_size)
         if self._cpm_record_padded:
             # CP/M text ends in SUB padding up to a 128-byte record. Recompute
             # that padding after edits rather than appending the old byte count.
@@ -329,14 +329,37 @@ class EditorManager(QObject):
 
     def _text_payload(self, data: bytes) -> bytes:
         """Hide record padding in text only. Edits require an exact round trip."""
-        if self._is_hdos():
+        if self._text_sector_size():
             # An all-zero sector still belongs in the binary preview.
             return data.rstrip(b"\x00") or data
         return data.rstrip(b"\x1a") if self._is_cpm() else data
 
-    def _is_hdos(self) -> bool:
+    def _text_sector_size(self) -> int:
         fs = getattr(self.parent.controller, "filesystem", None)
-        return getattr(fs, "filesystem_type", None) == "HDOS"
+        kind = getattr(fs, "filesystem_type", None)
+        if kind == "HDOS":
+            return HDOS_BYTES_PER_SECTOR
+        if kind == "NSDOS":
+            return fs.allocation_unit_size
+        return 0
+
+    def _native_preview_reason(self, path: str) -> str:
+        fs = getattr(self.parent.controller, "filesystem", None)
+        kind = getattr(fs, "filesystem_type", None)
+        if kind not in ("ALTAIR", "NSDOS"):
+            return ""
+        entry = fs.catalog.files.get(fs.display_name(path))
+        if not entry:
+            return "This file is no longer in the catalog."
+        if kind == "NSDOS":
+            reason = fs.file_write_block_reason(path)
+            if reason:
+                return reason
+            if entry.kind not in ("FILE", "EDIT", "XEK"):
+                return f"North Star {entry.kind} files can only be previewed here."
+        elif entry.kind == "RANDOM":
+            return "Altair random files have a fixed record layout."
+        return ""
 
     def _is_cpm(self) -> bool:
         filesystem = getattr(self.parent.controller, "filesystem", None)
@@ -551,7 +574,7 @@ class EditorManager(QObject):
             is_cpm = self._is_cpm()
             self._text_encoding = "ascii" if is_cpm else "cp437"
             text_bytes = self._text_payload(content_bytes)
-            self._hdos_sector_padded = self._is_hdos()
+            self._padding_sector_size = self._text_sector_size()
             self._cpm_padding = content_bytes[len(text_bytes) :] if is_cpm else b""
             self._cpm_record_padded = bool(
                 self._cpm_padding and len(content_bytes) % 128 == 0
@@ -592,6 +615,7 @@ class EditorManager(QObject):
             displayed_text = self.parent.text_viewer.toPlainText()
             if not reason and self._encode_text(displayed_text) != content_bytes:
                 reason = "The text display changes original bytes; use the hex viewer."
+            reason = self._native_preview_reason(file_path) or reason
             if protected:
                 reason = "This file is write-protected by its directory attributes."
             block_reason = getattr(self.parent.controller, "write_block_reason", None)
