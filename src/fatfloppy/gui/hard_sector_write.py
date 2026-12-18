@@ -15,6 +15,10 @@ class HardSectorWriteDialog(DriveSelectionDialog):
     driver_option: str
     recordings: dict[str, tuple[str, str]]
 
+    @staticmethod
+    def review_details(_controller, _data) -> str:
+        return ""
+
     def __init__(self, recording, parent):
         super().__init__(parent)
         self.setWindowTitle(f"Write {self.family} Floppy")
@@ -65,6 +69,7 @@ def write_hard_sector_floppy(window, target) -> None:
         source.check_image_version()
         data = target.snapshot(controller)
         size = controller.physical_format.total_bytes
+        details = target.review_details(controller, data)
     except (ValueError, OSError) as error:
         QMessageBox.warning(window, "Cannot Write Floppy", str(error))
         return
@@ -88,17 +93,20 @@ def write_hard_sector_floppy(window, target) -> None:
 
     label, _ = target.recordings[recording]
     filename = Path(source.file_path).name
-    note = (
-        "\nUnsaved text edits will stay in the editor and will not be written."
-        if window.editor_manager.has_unsaved_changes()
-        else ""
-    )
+    notes = [settings.summary]
+    if details:
+        notes.append(details)
+    if window.editor_manager.has_unsaved_changes():
+        notes.append(
+            "Unsaved text edits will stay in the editor and will not be written."
+        )
+    review = "\n".join(notes)
     answer = QMessageBox.warning(
         window,
         f"Overwrite {target.family} Floppy?",
         f"Write {filename} ({size:,} bytes, {label}) to {destination} "
         f"on {device or 'the auto-detected Greaseweazle'}?\n"
-        f"{settings.summary}{note}\n\n"
+        f"{review}\n\n"
         "This overwrites all tracks in the image layout and cannot be undone. "
         "Keep the disk inserted until verification finishes.",
         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
