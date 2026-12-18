@@ -110,3 +110,22 @@ def test_repeated_header_does_not_identify_a_disk(tmp_path):
     driver = open_image(path, 16, record(0, 0) * 16)
     assert not driver.validate_for_opening(str(path))[0]
     assert not driver.native_framing
+
+
+@pytest.mark.parametrize("tracks,spt,pad", [(77, 32, 96), (35, 16, 80)])
+def test_reject_incomplete_or_extra_frames_before_boot_probe(
+    tmp_path, tracks, spt, pad
+):
+    # A truncated 8" image still has enough checksum-valid boot sectors
+    # to fool a mini probe if it accepts any size above its lower bound.
+    path = tmp_path / "size.dsk"
+    driver = open_image(path, spt, boot(0) * spt)
+    full = path.read_bytes()
+    path.write_bytes(full + bytes([26]) * pad)
+    assert driver.validate_for_opening(str(path))[0]
+    assert len(MITSDSKDriver(str(path)).image_data) == tracks * spt * 137
+    for invalid in (full[:-1], full + bytes(137), full + bytes(len(full))):
+        path.write_bytes(invalid)
+        assert not driver.validate_for_opening(str(path))[0]
+        with pytest.raises(ValueError, match="image size"):
+            MITSDSKDriver(str(path))

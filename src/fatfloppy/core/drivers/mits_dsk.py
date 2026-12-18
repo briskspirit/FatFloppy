@@ -605,15 +605,7 @@ class MITSDSKDriver(DiskIODriver):
             size = Path(source).stat().st_size
             geom = self._geometry_for_size(size)
             if geom is None:
-                min_size = (
-                    MITS_MINI_TRACKS
-                    * MITS_MINI_SECTORS_PER_TRACK
-                    * MITS_PHYSICAL_SECTOR_SIZE
-                )
-                return (
-                    False,
-                    f"File too small for MITS DSK format: {size} < {min_size}",
-                )
+                return False, f"Unsupported MITS DSK image size: {size} bytes"
             _tracks, spt, _system_tracks = geom
 
             # Read only the prefix the checksum sample needs - not the whole file -
@@ -693,14 +685,9 @@ class MITSDSKDriver(DiskIODriver):
             return False, "MITS DSK driver has no image data"
 
         if self._geometry_for_size(len(self.image_data)) is None:
-            min_size = (
-                MITS_MINI_TRACKS
-                * MITS_MINI_SECTORS_PER_TRACK
-                * MITS_PHYSICAL_SECTOR_SIZE
-            )
             return (
                 False,
-                f"MITS DSK file too small: {len(self.image_data)} < {min_size}",
+                f"Unsupported MITS DSK image size: {len(self.image_data)} bytes",
             )
 
         return True, None
@@ -943,12 +930,14 @@ class MITSDSKDriver(DiskIODriver):
 
         Returns:
             (tracks, sectors_per_track, system_tracks) for the 8" or 5.25" mini
-            Altair geometry, or None if the file is too small to be either.
+            Altair geometry, or None for an unsupported frame count.
         """
+        # Emulator padding (typically 96 or 80 bytes) is shorter than a
+        # frame. Never trim entire tracks from a short 8" disk as mini padding.
         num_sectors = size // MITS_PHYSICAL_SECTOR_SIZE
-        if num_sectors >= MITS_TRACKS * MITS_SECTORS_PER_TRACK:
+        if num_sectors == MITS_TRACKS * MITS_SECTORS_PER_TRACK:
             return MITS_TRACKS, MITS_SECTORS_PER_TRACK, MITS_SYSTEM_TRACK_COUNT
-        if num_sectors >= MITS_MINI_TRACKS * MITS_MINI_SECTORS_PER_TRACK:
+        if num_sectors == MITS_MINI_TRACKS * MITS_MINI_SECTORS_PER_TRACK:
             return (
                 MITS_MINI_TRACKS,
                 MITS_MINI_SECTORS_PER_TRACK,
@@ -994,12 +983,7 @@ class MITSDSKDriver(DiskIODriver):
         actual_size = len(self.image_data)
         geom = self._geometry_for_size(actual_size)
         if geom is None:
-            min_size = (
-                MITS_MINI_TRACKS
-                * MITS_MINI_SECTORS_PER_TRACK
-                * MITS_PHYSICAL_SECTOR_SIZE
-            )
-            raise ValueError(f"File too small for MITS DSK: {actual_size} < {min_size}")
+            raise ValueError(f"Unsupported MITS DSK image size: {actual_size} bytes")
 
         self._tracks, self._sectors_per_track, self._system_tracks = geom
         native = _native_system_tracks(self.image_data, self._sectors_per_track)
