@@ -3,12 +3,15 @@ import logging
 import math
 from typing import Any, Optional
 
-from PyQt6.QtCore import QPointF, Qt, QTimer
+from PyQt6.QtCore import QPoint, QPointF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QBrush,
     QColor,
+    QContextMenuEvent,
     QFont,
     QFontMetricsF,
+    QKeyEvent,
+    QMouseEvent,
     QPainter,
     QPen,
     QPixmap,
@@ -49,7 +52,11 @@ INDEX_HOLE_COLOR = "#008B8B"
 
 
 class ResizableGraphicsView(QGraphicsView):
-    """Graphics view that debounces resize events to improve performance."""
+    """Interactive sector view. User gestures emit signals, programmatic changes are silent."""
+
+    sectorSelected = pyqtSignal(int)  # noqa: N815
+    sectorActivated = pyqtSignal(int)  # noqa: N815
+    sectorContextRequested = pyqtSignal(int, QPoint)  # noqa: N815
 
     def __init__(self, scene: QGraphicsScene, parent: Optional[QWidget] = None):
         """
@@ -61,10 +68,132 @@ class ResizableGraphicsView(QGraphicsView):
         """
         super().__init__(scene, parent)
         self.app = parent
-        self._resize_timer = QTimer()
+        self.selected_lba: Optional[int] = None
+        self._sectors: dict[int, QGraphicsPolygonItem] = {}
+        self._tracks: dict[int, list[int]] = {}
+        self._resize_timer = QTimer(self)
         self._resize_timer.setSingleShot(True)
         self._resize_timer.timeout.connect(self._delayed_redraw)
         self.setSceneRect(0, 0, self.width() - 2, self.height() - 2)
+
+    def clear_sectors(self) -> None:
+        self._sectors.clear()
+        self._tracks.clear()
+
+    def register_sector(
+        self, item: QGraphicsPolygonItem, lba: int, cylinder: int
+    ) -> None:
+        """Record only visible sectors, including those without a filesystem unit."""
+        item.setData(0, lba)
+        self._sectors[lba] = item
+        self._tracks.setdefault(cylinder, []).append(lba)
+
+    def _sector_at(self, point: QPoint) -> Optional[int]:
+        # Grid lines can sit above a polygon. Test the fill, excluding the
+        # pen that overlaps the neighbouring track on densely packed disks.
+        scene_point = self.mapToScene(point)
+        for item in self.items(point):
+            if isinstance(item, QGraphicsPolygonItem) and item.polygon().containsPoint(
+                scene_point, Qt.FillRule.OddEvenFill
+            ):
+                return item.data(0)
+        return None
+
+    def select_sector(self, lba: Optional[int], *, notify: bool = False) -> None:
+        if lba not in self._sectors:
+            lba = None
+        if self.selected_lba == lba:
+            return
+        for address in (self.selected_lba, lba):
+            item = self._sectors.get(address)
+            if item is not None:
+                bounds = self.mapFromScene(item.sceneBoundingRect()).boundingRect()
+                self.viewport().update(bounds.adjusted(-3, -3, 3, 3))
+        self.selected_lba = lba
+        if notify:
+            self.sectorSelected.emit(-1 if lba is None else lba)
+
+    def drawForeground(self, painter, rect):  # noqa: N802
+        """Draw above the grid without replacing the file or damage brushes."""
+        super().drawForeground(painter, rect)
+        item = self._sectors.get(self.selected_lba)
+        if item is None:
+            return
+        painter.save()
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        for color, width in ((Qt.GlobalColor.black, 3), (Qt.GlobalColor.white, 1)):
+            pen = QPen(color, width)
+            pen.setCosmetic(True)
+            painter.setPen(pen)
+            painter.drawPolygon(item.polygon())
+        painter.restore()
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.select_sector(self._sector_at(event.pos()), notify=True)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            lba = self._sector_at(event.pos())
+            if lba is not None:
+                self.select_sector(lba, notify=True)
+                self.sectorActivated.emit(lba)
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def contextMenuEvent(self, event: QContextMenuEvent) -> None:  # noqa: N802
+        if event.reason() == QContextMenuEvent.Reason.Keyboard:
+            lba = self.selected_lba
+        else:
+            lba = self._sector_at(event.pos())
+        if lba is None:
+            event.ignore()
+            return
+        self.select_sector(lba, notify=True)
+        self.sectorContextRequested.emit(lba, event.globalPos())
+        event.accept()
+
+    def _adjacent_sector(self, key: int) -> int:
+        if self.selected_lba not in self._sectors:
+            return next(iter(self._sectors))
+        step = -1 if key in (Qt.Key.Key_Left, Qt.Key.Key_Up) else 1
+        if key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
+            visible = list(self._sectors)
+            index = visible.index(self.selected_lba) + step
+            return visible[max(0, min(index, len(visible) - 1))]
+
+        # Preserve the logical index across cylinders, clamped on shorter
+        # tracks. Missing cylinders and the opposite side are never targets.
+        rows = list(self._tracks.values())
+        row = next(i for i, track in enumerate(rows) if self.selected_lba in track)
+        column = rows[row].index(self.selected_lba)
+        target = rows[max(0, min(row + step, len(rows) - 1))]
+        return target[min(column, len(target) - 1)]
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+        key = event.key()
+        if key == Qt.Key.Key_Escape:
+            self.select_sector(None, notify=True)
+        elif (
+            key in (Qt.Key.Key_Enter, Qt.Key.Key_Return)
+            and self.selected_lba is not None
+        ):
+            self.sectorActivated.emit(self.selected_lba)
+        elif self._sectors and key in (
+            Qt.Key.Key_Left,
+            Qt.Key.Key_Right,
+            Qt.Key.Key_Up,
+            Qt.Key.Key_Down,
+        ):
+            self.select_sector(self._adjacent_sector(key), notify=True)
+        else:
+            super().keyPressEvent(event)
+            return
+        event.accept()
 
     def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802
         """
@@ -110,8 +239,21 @@ class DiskMapView:
         self._selection_legend = ()
         self._scene_key = None
 
+    @property
+    def selected_lba(self) -> Optional[int]:
+        return self.view.selected_lba
+
+    def select_sector(self, lba: Optional[int]) -> None:
+        """Follow an external selection without feeding back a user gesture."""
+        self.view.select_sector(lba)
+
     def clear(self) -> None:
+        self.select_sector(None)
+        self._clear_items()
+
+    def _clear_items(self) -> None:
         """Drop references to Qt items before the scene deletes them."""
+        self.view.clear_sectors()
         self._unit_items.clear()
         self._selected_units.clear()
         self._selection_legend = ()
@@ -174,7 +316,7 @@ class DiskMapView:
             QColor(text_color),
         )
         if not selection_only or self._scene_key != scene_key:
-            self.clear()
+            self._clear_items()
             layout_info = self._get_layout_info(controller.filesystem)
             # Match the dock controls and respect the system font size.
             label_font = self.view.font()
@@ -183,6 +325,7 @@ class DiskMapView:
                 current_head, free_space, total_space, label_font, text_color
             )
             self._draw_sectors(controller, current_head, layout_info, top, bottom)
+            self.select_sector(self.selected_lba)
             self._scene_key = scene_key
 
         name = (
@@ -532,6 +675,7 @@ class DiskMapView:
             polygon.setPen(QPen(Qt.GlobalColor.black, 0.5))
             polygon.setToolTip(tooltip)
             self.scene.addItem(polygon)
+            self.view.register_sector(polygon, lba, c)
             if unit is not None:
                 self._unit_items.setdefault(unit, []).append((polygon, brush, tooltip))
 

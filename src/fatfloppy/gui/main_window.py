@@ -56,6 +56,7 @@ from .hex_viewer import HexViewer
 from .managers import DiskManager, EditorManager, FileManager, SettingsManager
 from .managers.file_manager import _node_source_path
 from .models import FileSystemNode
+from .sector_browser import SectorBrowser
 from .themes import get_dark_theme, get_light_theme
 
 MAX_RECENT_FILES = 10
@@ -401,6 +402,7 @@ class FileBrowserApp(QMainWindow):
     @pyqtSlot()
     def toggle_head(self) -> None:
         """Delegates to DiskManager."""
+        self.sectors.clear()
         self.disk_manager.toggle_head()
 
     def update_file_list(self) -> None:
@@ -774,6 +776,7 @@ class FileBrowserApp(QMainWindow):
 
         self.disk_map = DiskMapView(self)
         self.disk_map_view = self.disk_map.view
+        self.sectors = SectorBrowser(self)
 
         disk_map_container = QWidget()
         disk_map_layout = QVBoxLayout(disk_map_container)
