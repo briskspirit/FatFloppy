@@ -158,3 +158,27 @@ def test_collapsed_match_reports_damage_in_later_parts(sector_window):
     assert row.child(0).text(2) == "LBA 313 + 0x0 · damaged"
     assert row.child(0).text(3) == "1 byte"
     assert "1 unavailable read ·" in dialog.status.text()
+
+
+def test_return_opens_current_name_instead_of_restarting_find(sector_window):
+    w = sector_window
+    dialog = find(w, NAMES, "*")
+    second = dialog.results.topLevelItem(1)
+    dialog.results.setCurrentItem(second)
+    dialog.results.setFocus()
+    QTest.keyClick(dialog.results, Qt.Key.Key_Return)
+    assert not dialog.isVisible()
+    assert w._selected_map_path() == second.target[0].path
+
+
+def test_keypad_enter_opens_focused_child_of_split_hit(sector_window):
+    w = sector_window
+    dialog = find(w, CONTENTS, "sample")
+    hit = dialog.results.topLevelItem(0)
+    hit.setExpanded(True)
+    child = hit.child(0)
+    dialog.results.setCurrentItem(child)
+    dialog.results.setFocus()
+    QTest.keyClick(dialog.results, Qt.Key.Key_Enter, Qt.KeyboardModifier.KeypadModifier)
+    assert not dialog.isVisible()
+    assert w.disk_map.selected_lba == child.target[1].lba

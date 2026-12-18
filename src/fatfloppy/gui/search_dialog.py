@@ -1,6 +1,6 @@
 """Modeless Find window. Workers receive snapshots, never Qt widgets."""
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QEvent, Qt
 from PyQt6.QtGui import QKeySequence
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -86,6 +86,7 @@ class SearchDialog(QDialog):
         self.backward.setShortcut("Ctrl+Shift+G")
         self.forward.triggered.connect(lambda: self.advance(1))
         self.backward.triggered.connect(lambda: self.advance(-1))
+        self.results.installEventFilter(self)
         self.results.itemActivated.connect(self.navigate)
         self.reveal.clicked.connect(self.navigate)
         self.find.clicked.connect(self.run_search)
@@ -94,6 +95,18 @@ class SearchDialog(QDialog):
         self.query.textChanged.connect(self.clear_results)
         self.case.toggled.connect(self.clear_results)
         self._options()
+
+    def eventFilter(self, obj, event):  # noqa: N802
+        # Consume Return here before the dialog can invoke its default Find
+        # button. A key in the query field still starts a new search.
+        if (
+            obj is self.results
+            and event.type() == QEvent.Type.KeyPress
+            and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+        ):
+            self.navigate()
+            return True
+        return super().eventFilter(obj, event)
 
     def clear_results(self):
         self.results.clear()
