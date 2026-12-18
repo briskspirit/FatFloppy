@@ -776,7 +776,6 @@ class FileBrowserApp(QMainWindow):
 
         self.disk_map = DiskMapView(self)
         self.disk_map_view = self.disk_map.view
-        self.sectors = SectorBrowser(self)
 
         disk_map_container = QWidget()
         disk_map_layout = QVBoxLayout(disk_map_container)
@@ -794,6 +793,7 @@ class FileBrowserApp(QMainWindow):
         self.head_action.setEnabled(False)
 
         disk_map_toolbar.addAction(self.head_action)
+        self.sectors = SectorBrowser(self, disk_map_toolbar)
         disk_map_layout.addWidget(disk_map_toolbar)
         disk_map_layout.addWidget(self.disk_map_view)
 
@@ -938,6 +938,7 @@ class FileBrowserApp(QMainWindow):
         file_menu.addAction(exit_action)
 
         view_menu = menu_bar.addMenu("&View")
+        self.view_menu = view_menu
         self.columns_menu = view_menu.addMenu("File Columns")
 
         save_layout_action = QAction("Save Current Layout", self)
@@ -1090,6 +1091,7 @@ class FileBrowserApp(QMainWindow):
         for action in self.read_actions:
             action.setEnabled(bool(fs))
         self.file_list.setAcceptDrops(not reason)
+        self.sectors.update_actions()
         self.save_as_action.setEnabled(bool(driver))
         self.choose_profile_action.setEnabled(bool(self.disk_manager.profile_choices()))
         if not driver:

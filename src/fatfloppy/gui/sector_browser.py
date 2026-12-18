@@ -1,6 +1,10 @@
 """Keep the map cursor independent of the file editor and file selection."""
 
+from PyQt6.QtWidgets import QDialog
+
 from fatfloppy.core.sectors import SectorInfo
+
+from .sector_address import SectorAddressDialog
 
 
 def describe_address(info: SectorInfo) -> str:
@@ -11,10 +15,43 @@ def describe_address(info: SectorInfo) -> str:
 
 
 class SectorBrowser:
-    def __init__(self, window):
+    def __init__(self, window, toolbar):
         self.window = window
         self.map = window.disk_map
         self.map.view.sectorSelected.connect(self.selected)
+        self.go_action = window.view_menu.addAction("Go to Sector…")
+        self.go_action.setShortcut("Ctrl+G")
+        self.go_action.setIconText("Go to…")
+        self.go_action.setToolTip("Go to a sector by LBA or logical position")
+        self.go_action.triggered.connect(self.go_to_sector)
+        toolbar.addAction(self.go_action)
+
+    def update_actions(self):
+        self.go_action.setEnabled(
+            bool(
+                self.disk
+                and self.disk.physical_format
+                and self.disk.physical_format.sector_count
+            )
+        )
+
+    def go_to_sector(self):
+        dialog = SectorAddressDialog(self.disk, self.map.selected_lba or 0, self.window)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.jump(dialog.lba.value())
+        dialog.deleteLater()
+
+    def jump(self, lba: int):
+        """Make an address visible, switching sides first if necessary."""
+        _, head, _ = self.disk.physical_format.sector_chs(lba)
+        self.window.disk_map_dock.show()
+        self.window.disk_map_dock.raise_()
+        if self.window.disk_manager.current_head != head:
+            self.window.disk_manager.current_head = head
+            self.window.draw_disk_map()
+        self.map.select_sector(lba)
+        self.map.view.setFocus()
+        self.selected(lba)
 
     @property
     def disk(self):
