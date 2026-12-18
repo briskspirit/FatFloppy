@@ -16,8 +16,13 @@ def _seed(tmp_path, profile, contents):
     assert source.format_disk_media(profile, file_path=str(path))
     assert source.write_file("/HELLO.TXT", contents)
     geometry = source.physical_format
+    # IMG storage may be interleaved. The board accepts sector-ID order.
+    data = b"".join(
+        source.disk.read_sector(*geometry.sector_chs(lba), strict=True)
+        for lba in range(geometry.total_sectors)
+    )
     source.close_disk()
-    return geometry, path.read_bytes()
+    return geometry, data
 
 
 @pytest.mark.parametrize(
@@ -62,6 +67,43 @@ def test_real_usb_client_file_round_trip(monkeypatch, tmp_path, name, size, driv
         fresh.write_file(entry.path, original)
     fresh.close_disk()
     assert board.closed and not board.motor and not board.selected
+
+
+def test_double_step_reads_40_track_disk_in_360_rpm_drive(monkeypatch, tmp_path):
+    pf, image = _seed(tmp_path, "ibm_5.25_360k", b"Old PC")
+    marker = bytes(range(256)) * 2
+    board = SimulatedBoard(
+        monkeypatch, pf, image[:-512] + marker, drive="1", step=2, rpm=360
+    )
+    c = DiskController()
+    assert c.open_disk(
+        None, "physical", "1", "5.25", double_step=True, allow_physical_writes=True
+    )
+    assert c.driver.measured_rpm == 360
+    assert c.read_file("/HELLO.TXT") == b"Old PC"
+    assert c.disk.read_sector(39, 1, 8) == marker
+    assert board.reads[78, 1] and all(cyl % 2 == 0 for cyl, _ in board.reads)
+    with pytest.raises(PermissionError):
+        c.write_file("/HELLO.TXT", b"blocked")
+    c.close_disk()
+    assert not board.writes
+
+
+def test_mixed_fm_mfm_cpm_round_trip(monkeypatch, tmp_path):
+    name = "cpm_8_ssdd_imsai_mixed"
+    original = bytes(range(128)) * 5
+    pf, image = _seed(tmp_path, name, original)
+    board = SimulatedBoard(monkeypatch, pf, image, drive="0")
+    c = DiskController()
+    assert c.open_disk(None, "physical", "0", "8", allow_physical_writes=True)
+    assert c.detect_format()[0] == name
+    assert c.read_file("/HELLO.TXT") == original
+    assert c.write_file("/HELLO.TXT", original[::-1])
+    c.close_disk()
+    assert board.reads[0, 0] and board.writes
+    assert c.open_disk(None, "physical", "0", "8")
+    assert c.read_file("/HELLO.TXT") == original[::-1]
+    c.close_disk()
 
 
 def test_write_protect_ack_preserves_pending_track_for_retry(monkeypatch, tmp_path):
