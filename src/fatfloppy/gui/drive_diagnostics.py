@@ -13,7 +13,13 @@ from PyQt6.QtWidgets import (
 )
 
 from ..core.drive_diagnostics import DriveReport, run_drive_diagnostics
-from .dialogs import DriveSelectionDialog
+from ..core.h17_recording import H17_FORMATS
+from .dialogs import (
+    H17_RECORDINGS,
+    MITS_RECORDINGS,
+    NORTHSTAR_RECORDINGS,
+    DriveSelectionDialog,
+)
 
 
 class DriveDiagnosticsDialog(DriveSelectionDialog):
@@ -38,6 +44,27 @@ class DriveDiagnosticsDialog(DriveSelectionDialog):
     def _reset_head(self):
         self.check_head_1.setChecked(False)
 
+    def _on_format_changed(self):
+        super()._on_format_changed()
+        # The mount dialog also describes filesystem detection and writing.
+        # Diagnostics only needs the media, drive and index requirements.
+        if self.mits_format == "mits.8":
+            layout = MITS_RECORDINGS[self.mits_format][1]
+            self.recording_hint.setText(
+                f"{layout}. Use a disk with 32 sector holes plus an index hole. "
+                "Check that the adapter passes both signals to the index input."
+            )
+        elif self.h17_format or self.northstar_format:
+            if self.h17_format:
+                layout = H17_RECORDINGS[self.h17_format][1]
+            else:
+                layout = NORTHSTAR_RECORDINGS[self.northstar_format][1]
+            hint = f"{layout}. Use a disk with 10 sector holes plus an index hole."
+            if self.h17_format and H17_FORMATS[self.h17_format][0] == 80:
+                hint += " Use a 300 RPM, 96 TPI drive."
+            self.recording_hint.setText(hint)
+        self.adjustSize()
+
     def _update_heads(self):
         key = self.format_combo.currentData()
         single = bool(self.mits_format or (key and key.endswith(".ss")))
@@ -48,7 +75,8 @@ class DriveDiagnosticsDialog(DriveSelectionDialog):
     def _update_access_hint(self):
         self.access_hint.setText(
             "Insert a known-good, write-protected disk. The drive will spin up, "
-            "read track zero, seek one track and return. No data will be written."
+            "read tracks 0 and 1, then return to track 0. "
+            "Diagnostics leaves the filesystem unmounted and writes no data."
         )
 
     def options(self):

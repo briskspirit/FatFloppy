@@ -99,6 +99,25 @@ def test_single_head_and_target_changes_clear_optional_side(sector_window):
     d.deleteLater()
 
 
+def test_hard_sector_hints_describe_only_the_read_checks(sector_window):
+    d = DriveDiagnosticsDialog(sector_window)
+    for size, recording, expected in (
+        ("5.25", "northstar.mfm.ds", "10 sector holes"),
+        ("5.25", "h17.40.ss", "10 sector holes"),
+        ("5.25", "h17.80.ds", "96 TPI"),
+        ("5.25", "mits.mini", "16 sector holes"),
+        ("8", "mits.8", "32 sector holes"),
+    ):
+        d.size_combo.setCurrentIndex(d.size_combo.findData(size))
+        d.format_combo.setCurrentIndex(d.format_combo.findData(recording))
+        hint = d.recording_hint.text()
+        assert not d.recording_hint.isHidden() and expected in hint
+        assert "DOS" not in hint and "CP/M" not in hint and "writing" not in hint
+    d.format_combo.setCurrentIndex(0)
+    assert d.recording_hint.isHidden()
+    d.deleteLater()
+
+
 def test_diagnostics_refuses_a_second_physical_session(sector_window, monkeypatch):
     window = sector_window
     warning = Mock()
