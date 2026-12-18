@@ -3,12 +3,13 @@
 import dataclasses
 import datetime
 from abc import ABC, abstractmethod
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from typing import Any, ClassVar, Optional
 
 from ..cbm_layout import CBMDiskLayout
 from ..disk import Disk
 from ..format_profile import FormatProfile
+from ..ownership import FileSpan
 from ..physical_format import PhysicalFormat
 from .fs_base import FileInfo, Filesystem
 
@@ -1862,6 +1863,63 @@ class CBMFilesystem(Filesystem):
             return data, unclosed
         data, partial = self._read_chain(entry[3], entry[4])
         return data, partial or unclosed
+
+    def iter_file_spans(self, path: str) -> Iterator[FileSpan]:
+        """Map exact PETSCII entry addresses in chain order with links marked separately."""
+        geometry = self.disk.physical_format
+        if path in ("", "/"):
+            for track, sector, _ in self._iter_dir_sectors():
+                lba = geometry.sector_lba(track - 1, 0, sector)
+                yield FileSpan(lba, 0, 2, None, "link")
+                yield FileSpan(lba, 2, PAYLOAD, None, "directory")
+            return
+
+        part, inner = self._resolve(path)
+        if part is not None:
+            yield from self._sub_fs(part).iter_file_spans("/" + inner)
+            return
+        _t, _s, _k, entry = self._find_entry(path)
+        file_type = entry[2] & 0x0F
+        if file_type == 5:
+            if self._is_subdirectory(entry):
+                # The child files own their own blocks within this partition.
+                yield from self._sub_fs(entry).iter_file_spans("/")
+                return
+            # Raw partitions store all 256 bytes including positions 0 and 1.
+            for i, (track, sector) in enumerate(self._partition_ts_list(entry)):
+                lba = geometry.sector_lba(track - 1, 0, sector)
+                yield FileSpan(lba, 0, 256, i * 256)
+            return
+
+        chain = self._follow_chain(entry[3], entry[4], tolerant=True)
+        for i, (track, sector) in enumerate(chain):
+            lba = geometry.sector_lba(track - 1, 0, sector)
+            yield FileSpan(lba, 0, 2, None, "link")
+            used = PAYLOAD
+            if i == len(chain) - 1:
+                # Only a zero next-track byte makes byte 1 an end index.
+                # Preserve the last full payload on a broken chain, as _read_chain does.
+                last = self._read_ts(track, sector)
+                if last[0] == 0:
+                    used = max(last[1] - 1, 0)
+            if used:
+                yield FileSpan(lba, 2, used, i * PAYLOAD)
+            if used < PAYLOAD:
+                yield FileSpan(lba, 2 + used, PAYLOAD - used, None, "slack")
+
+        if file_type == 4:
+            # A broken REL index must not hide its independently readable data.
+            seen = set(chain)
+            try:
+                for track, sector in self._iter_side_sectors(entry[0x15], entry[0x16]):
+                    if (track, sector) in seen:
+                        raise ValueError(f"Repeated side sector {track}/{sector}")
+                    seen.add((track, sector))
+                    lba = geometry.sector_lba(track - 1, 0, sector)
+                    yield FileSpan(lba, 0, 2, None, "link")
+                    yield FileSpan(lba, 2, PAYLOAD, None, "control")
+            except (OSError, ValueError) as exc:
+                self.logger.warning("Incomplete REL index for %r: %s", path, exc)
 
     def get_file_allocation_units(self, path: str) -> list[int]:
         try:
