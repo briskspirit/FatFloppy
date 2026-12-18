@@ -372,6 +372,7 @@ class GreaseweazleDriver(DiskIODriver):
         self.fmt_cls: Optional[codec.DiskDef] = None
         self.drive_ticks_per_rev: Optional[float] = None
         self.measured_rpm: Optional[int] = None
+        self.spindle_rpm: Optional[float] = None
         self.using_custom_diskdef: bool = False
         self._probe_cache: Optional[dict[tuple, dict[int, bytes]]] = None
 
@@ -739,6 +740,7 @@ class GreaseweazleDriver(DiskIODriver):
                 self.image_data = self._run_selected(drive.capture)
                 self.measured_rpm = drive.rpm
                 self.drive_ticks_per_rev = drive.ticks
+                self.spindle_rpm = 60 * self.usb.sample_freq / drive.ticks
                 self.physical_format = drive.geometry
                 self.initialized = True
             except Exception:
@@ -798,13 +800,14 @@ class GreaseweazleDriver(DiskIODriver):
         return None
 
     def enable_filesystem_writes(self, filesystem) -> None:
-        if self.northstar_format and self.initialized and not self.read_only:
-            if reason := self._northstar_firmware_error():
-                self.write_block_reason = reason
-                return
-            self._northstar_writable = can_write_northstar(self, filesystem)
-            if self._northstar_writable:
-                self.write_block_reason = None
+        if self.northstar_format and self.initialized:
+            self._northstar_writable = False
+            if can_write_northstar(self, filesystem):
+                # A valid catalog and permission to write are separate facts.
+                self.write_block_reason = self._northstar_firmware_error()
+                self._northstar_writable = (
+                    not self.read_only and not self.write_block_reason
+                )
 
     def apply_northstar_image(self, replacement: bytes) -> None:
         """Commit a verified filesystem edit to the same mounted medium."""

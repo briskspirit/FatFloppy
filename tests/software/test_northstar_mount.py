@@ -53,6 +53,8 @@ def test_dos_capture_and_default_write_guard(mount, bps, sides):
     c = mount(raw)
     assert c.filesystem.filesystem_type == "NSDOS"
     assert c.filesystem.disk.driver is c.driver
+    assert c.driver.read_only and not c.driver.write_block_reason
+    assert c.write_block_reason == "Physical drive opened read-only"
     start = 349 if sides == 2 else 348
     assert c.read_stored_file("/CHESS/SD") == raw[start * bps : (start + 2) * bps]
     with pytest.raises(PermissionError):

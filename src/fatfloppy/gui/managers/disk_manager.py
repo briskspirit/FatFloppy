@@ -642,9 +642,12 @@ class DiskManager(QObject):
             if driver.drive_settings.active:
                 lines.append(driver.drive_settings.summary)
             rpm = driver.measured_rpm
-            lines.append(
-                f"Drive speed: {rpm} RPM" if rpm else "Drive speed unconfirmed"
-            )
+            if recording in NORTHSTAR_RECORDINGS and driver.spindle_rpm:
+                lines.append(f"Measured speed: {driver.spindle_rpm:.1f} RPM")
+            else:
+                lines.append(
+                    f"Drive speed: {rpm} RPM" if rpm else "Drive speed unconfirmed"
+                )
             if driver.write_block_reason and not driver.double_step:
                 lines.append(driver.write_block_reason)
         else:
@@ -760,6 +763,11 @@ class DiskManager(QObject):
                     self.parent, "Reading disk information", self.read_summary
                 )
             fs_info_dict = summary.display.copy()
+            if (
+                "Read-Only" in fs_info_dict
+                and self.parent.controller.write_block_reason
+            ):
+                fs_info_dict["Read-Only"] = "yes"
             fs_info_lines: list[str] = []
 
             if "Filesystem Type" in fs_info_dict:
