@@ -346,14 +346,14 @@ class DiskManager(QObject):
 
             def open_operation(progress_callback=None):
                 if progress_callback:
-                    progress_callback(0, 100, "Initializing device...")
+                    progress_callback(0, 0, "Preparing drive…")
 
                 if self.parent.controller:
                     self.parent.controller.flush()
                 controller = DiskController()
 
                 if progress_callback:
-                    progress_callback(30, 100, "Opening drive...")
+                    progress_callback(0, 0, "Opening floppy and checking format…")
 
                 success = controller.open_disk(
                     device,

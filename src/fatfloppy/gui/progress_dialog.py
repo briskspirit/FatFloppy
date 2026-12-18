@@ -62,6 +62,8 @@ class ProgressDialog(QDialog):
             )
 
         self._cancelled = False
+        self._overall = (0, 0)
+        self._drive = (0, 0)
 
         layout = QVBoxLayout()
 
@@ -103,13 +105,17 @@ class ProgressDialog(QDialog):
 
         self.setLayout(layout)
 
-    def update_drive_activity(self, message: str) -> None:
+    def update_drive_activity(
+        self, message: str, completed: int = 0, total: int = 0
+    ) -> None:
         """Keep low-level drive activity separate from overall file progress."""
+        self._drive = completed, total
         self._activity = message
         if not self._clock.isActive():
             self._clock.start(1000)
         self._show_activity()
         self.drive_label.show()
+        self._update_bar()
 
     def _show_activity(self) -> None:
         minutes, seconds = divmod(self._started.elapsed() // 1000, 60)
@@ -133,17 +139,23 @@ class ProgressDialog(QDialog):
             total: Total progress value (max)
             message: Optional detail message
         """
-        if total > 0:
-            self.progress_bar.setMaximum(PROGRESS_MAX)
-            percentage = int((current / total) * PROGRESS_MAX)
-            self.progress_bar.setValue(percentage)
-        else:
-            self.progress_bar.setMaximum(0)
-            self.progress_bar.setMinimum(0)
-
+        self._overall = current, total
+        self._update_bar()
         if message:
             self.detail_label.setText(message)
             self.detail_label.show()
+
+    def _update_bar(self) -> None:
+        # A "processing 1 file" counter has no useful intermediate values.
+        # Give track counts priority then, but keep multi-file progress stable.
+        current, total = self._overall
+        if self._clock.isActive() and (total <= 0 or (current, total) == (0, 1)):
+            current, total = self._drive
+        if total > 0:
+            self.progress_bar.setRange(0, PROGRESS_MAX)
+            self.progress_bar.setValue(int(current / total * PROGRESS_MAX))
+        else:
+            self.progress_bar.setRange(0, 0)
 
     def reject(self) -> None:
         """Escape must not stop the event loop while a worker is still active."""

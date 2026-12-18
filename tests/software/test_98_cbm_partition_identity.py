@@ -245,7 +245,12 @@ def test_gui_save_preserves_selection_and_readable_prompts(
     assert "A/B" in w.hex_viewer_dock.windowTitle()
     assert all("~CBM" not in title for title in progress)
     if physical:
-        assert progress == ["Reading A/B", "Saving A/B", "Reading saved A/B"]
+        assert "Reading folders and disk allocation" in progress
+        assert [title for title in progress if "A/B" in title] == [
+            "Reading A/B",
+            "Saving A/B",
+            "Reading saved A/B",
+        ]
     w.text_viewer.setPlainText("discard this change")
     monkeypatch.setattr(
         QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes

@@ -104,3 +104,45 @@ def test_browser_reads_allocation_once_off_the_gui_thread(sector_window, monkeyp
         "get_free_space",
         "list_directory",
     ]
+
+
+def test_progress_tracks_real_preflight_write_and_verify(sector_window, monkeypatch):
+    from pathlib import Path
+
+    from fatfloppy.core.controller import DiskController
+    from fatfloppy.core.drive_activity import report_drive_activity
+
+    from .greaseweazle_board import SimulatedBoard
+
+    source = sector_window.controller
+    board = SimulatedBoard(
+        monkeypatch, source.physical_format, Path(source.driver.file_path).read_bytes()
+    )
+    events = []
+    controller = DiskController()
+    with report_drive_activity(lambda *event: events.append(event)):
+        assert controller.open_disk(
+            None, "physical", "A", "5.25", allow_physical_writes=True
+        )
+        assert any("Scanning cylinder" in msg for msg, *_ in events)
+        controller.disk.write_sector(13, 1, 2, b"a" * 512)
+        controller.flush()
+        controller.close_disk()
+    phases = [(name, done, total) for name, done, total in events if total]
+    assert phases[0][0].startswith("Checking cylinder 0")
+    assert phases[-2][0] == "Writing cylinder 13, head 1"
+    assert phases[-1][0] == "Verifying cylinder 13, head 1"
+    assert [(n, t) for _, n, t in phases] == [
+        (n, len(phases)) for n in range(len(phases))
+    ]
+    assert board.writes == {(13, 1): 1}
+
+    dialog = ProgressDialog(parent=sector_window)
+    dialog.update_progress(0, 1)
+    dialog.update_drive_activity("Starting drive")
+    assert dialog.progress_bar.maximum() == 0
+    dialog.update_drive_activity("Verifying", 2, 3)
+    assert dialog.progress_bar.value() == 66
+    dialog.update_progress(1, 4, "Importing")
+    dialog.update_drive_activity("Checking", 0, 5)
+    assert dialog.progress_bar.value() == 25

@@ -22,7 +22,7 @@ class DiskOperationWorker(QThread):
     """
 
     progress = pyqtSignal(int, int, str)
-    drive_activity = pyqtSignal(str)
+    drive_activity = pyqtSignal(str, int, int)
 
     def __init__(self, operation: Callable, *args, **kwargs):
         """

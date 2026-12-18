@@ -5,6 +5,7 @@ import types
 from dataclasses import dataclass
 from typing import Any, ClassVar, Optional
 
+from ..drive_activity import drive_activity
 from ..drivers.base_driver import DiskIODriver
 from ..format_profile import FormatProfile
 from ..physical_format import PhysicalFormat, TrackFormat
@@ -323,6 +324,7 @@ class GreaseweazleDriver(DiskIODriver):
         self._formatting = False
         self.write_block_reason: Optional[str] = None
         self.last_write_error: Optional[str] = None
+        self._flush_progress: Optional[tuple[int, int]] = None
         self.verify_writes: bool = True
         self.uses_physical_heads: bool = True
 
@@ -444,6 +446,8 @@ class GreaseweazleDriver(DiskIODriver):
             # driver's specific cause until the pending write is resolved.
             self.last_write_error = str(error)
             raise
+        finally:
+            self._flush_progress = None
         self.last_write_error = None
 
     def _flush_tracks(self) -> None:
@@ -475,7 +479,12 @@ class GreaseweazleDriver(DiskIODriver):
                 if data and track_id != (0, 0) and track_id not in self._pending_marks:
                     tracks.add(track_id)
                     break
-        for cylinder, head in sorted(tracks):
+        verify = self.verify_writes or self._formatting
+        steps = 2 if verify else 1
+        total = len(tracks) + steps * len(self.dirty_tracks)
+        for done, (cylinder, head) in enumerate(sorted(tracks)):
+            self._flush_progress = done, total
+            drive_activity(f"Checking cylinder {cylinder}, head {head}", done, total)
             try:
                 if (cylinder, head) in self.dirty_tracks:
                     prepared[cylinder, head] = self._prepare_track(cylinder, head)
@@ -485,7 +494,10 @@ class GreaseweazleDriver(DiskIODriver):
                 raise OSError(
                     f"Pre-write scan failed for C:{cylinder} H:{head} ({error})"
                 ) from error
-        for (cylinder, head), (intended, marks) in prepared.items():
+        for index, ((cylinder, head), (intended, marks)) in enumerate(prepared.items()):
+            done = len(tracks) + steps * index
+            self._flush_progress = done, total
+            drive_activity(f"Writing cylinder {cylinder}, head {head}", done, total)
             try:
                 self._flush_track(cylinder, head, intended, marks)
             except Exception as error:
@@ -589,6 +601,11 @@ class GreaseweazleDriver(DiskIODriver):
             raise OSError("Track write did not complete")
 
         if self.verify_writes or self._formatting:
+            if self._flush_progress:
+                done, total = self._flush_progress
+                drive_activity(
+                    f"Verifying cylinder {cylinder}, head {head}", done + 1, total
+                )
             self._verify_track(cylinder, head, intended)
 
         self.dirty_sectors.pop(track_id)
@@ -641,7 +658,9 @@ class GreaseweazleDriver(DiskIODriver):
 
         self.drive_obj = util.Drive()(self.drive)
         self.logger.debug(f"Opening USB device: {self.device_name or 'default'}")
+        drive_activity(f"Connecting to Greaseweazle · drive {self.drive}")
         self.usb = util.usb_open(self.device_name)
+        drive_activity(f"Measuring drive {self.drive} speed")
 
         self.logger.debug("Attempting to measure drive RPM")
         self.measured_rpm = None
@@ -663,6 +682,8 @@ class GreaseweazleDriver(DiskIODriver):
             self.drive_ticks_per_rev = FALLBACK_TICKS_MULTIPLIER * self.usb.sample_freq
             self.logger.debug(f"Defaulting to ticks_per_rev={self.drive_ticks_per_rev}")
 
+        if self.measured_rpm:
+            drive_activity(f"Drive {self.drive} · {self.measured_rpm} RPM")
         self.initialized = True
         self.logger.info(f"Driver initialized for drive {self.drive}")
 
@@ -1108,6 +1129,10 @@ class GreaseweazleDriver(DiskIODriver):
         if self.double_step and not 0 <= cylinder < MAX_DOUBLE_STEP_CYLINDERS:
             raise ValueError("Double-step cylinder out of range")
         self.initialize()
+        if self._flush_progress is None:
+            action = "Scanning" if format_name == FORMAT_IBM_SCAN else "Reading"
+            seek = f" (step to {cylinder * 2})" if self.double_step else ""
+            drive_activity(f"{action} cylinder {cylinder}{seek}, head {head}")
         # Let Greaseweazle seek the physical cylinder, but match the original
         # cylinder IDs. Normalise a 360 RPM drive to 300 RPM for all PLL passes.
         tracks = util.TrackSet(f"c={cylinder}:h={head}")
