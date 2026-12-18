@@ -136,3 +136,30 @@ def test_review_cannot_be_bypassed(mounted, monkeypatch, stop):
         assert "picker" not in seen
     if stop in ("changed", "stale"):
         assert "changed outside" in seen[-1]
+
+
+@pytest.mark.parametrize(
+    ("name", "size", "expected"),
+    [
+        ("ibm_3.5_720k", "3.5", "DD at 250"),
+        ("ibm_5.25_1.2m", "5.25", "96 TPI"),
+        ("ibm_3.5_1.44m", "3.5", "HD at 500"),
+        ("ibm_3.5_1.72m", "3.5", "beyond 80 cylinders"),
+        ("ibm_3.5_2.88m", "3.5", "ED at 1000"),
+        ("hdos_5.25_400k_dssd", "5.25", "96 TPI"),
+        ("hdos_8_1m_dsdd", "8", "write-current"),
+        ("cpm_8_ssdd_imsai_mixed", "8", "FM + MFM"),
+    ],
+)
+def test_write_picker_describes_fixed_recording(sector_window, name, size, expected):
+    dialog = SoftSectorWriteDialog(name, sector_window)
+    dialog.show()
+    assert dialog.size_combo.currentData() == size
+    assert dialog.format_combo.currentData() == name
+    assert dialog.recording_hint.isVisible()
+    assert expected in dialog.recording_hint.text()
+    assert not dialog.ok_button.isEnabled()
+    if "1.72m" in name:
+        assert "cylinder 81" in dialog.allow_writes.text()
+    dialog.reject()
+    dialog.deleteLater()

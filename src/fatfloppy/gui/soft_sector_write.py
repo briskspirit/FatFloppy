@@ -13,6 +13,15 @@ class SoftSectorWriteDialog(FloppyWriteDialog):
     image_recording = staticmethod(soft_sector_image_format)
     snapshot = staticmethod(soft_sector_image_recording)
 
+    def __init__(self, recording, parent):
+        super().__init__(recording, parent)
+        geometry = FilesystemRegistry.get_all_formats()[recording].physical_format
+        if geometry.cylinders > 80:
+            self.allow_writes.setText(
+                f"Allow overwrite on a drive that can reach cylinder {geometry.cylinders - 1}"
+            )
+            self.adjustSize()
+
     @staticmethod
     def drive_size(recording):
         return FilesystemRegistry.get_all_formats()[recording].media_sizes[0]
@@ -23,11 +32,28 @@ class SoftSectorWriteDialog(FloppyWriteDialog):
         geometry = profile.physical_format
         label = f'{cls.drive_size(recording)}" · {geometry.total_bytes // 1024:,} KiB'
         heads = "single-sided" if geometry.heads == 1 else "double-sided"
-        return label, f"{geometry.cylinders} cylinders, {heads}, {geometry.rpm} RPM"
+        modes = " + ".join(dict.fromkeys(t.encoding for t in geometry.track_formats))
+        return (
+            label,
+            f"{geometry.cylinders} cylinders, {heads}, {modes}, {geometry.rpm} RPM",
+        )
 
-    @staticmethod
-    def media_hint(_recording):
-        return "Use a soft-sectored DD floppy in a 40-track, 48 TPI drive. Double stepping is read-only."
+    @classmethod
+    def media_hint(cls, recording):
+        size = cls.drive_size(recording)
+        geometry = FilesystemRegistry.get_all_formats()[recording].physical_format
+        if size == "8":
+            return "Use soft-sectored media and confirm the 8-inch adapter's density and write-current wiring."
+        if size == "5.25":
+            if geometry.cylinders == 40:
+                return "Use a soft-sectored DD floppy in a 40-track, 48 TPI drive. Double stepping is read-only."
+            density = "HD" if geometry.rpm == 360 else "DD"
+            return f"Use a soft-sectored {density} floppy in an 80-track, 96 TPI drive."
+        if geometry.cylinders > 80:
+            return "This extended HD layout goes beyond 80 cylinders. Confirm the drive's travel limit first."
+        rate = geometry.track_formats[0].rate
+        density = {250: "DD", 500: "HD", 1000: "ED"}[rate]
+        return f"Use a {density} floppy and a drive that supports {density} at {rate} kbit/s."
 
     def _update_access_hint(self):
         self.access_hint.setText(
@@ -37,8 +63,7 @@ class SoftSectorWriteDialog(FloppyWriteDialog):
     @classmethod
     def review_details(cls, _controller, recording):
         _, layout = cls.label_and_layout(recording.profile_name)
-        notes = f"{layout}. {cls.media_hint(recording.profile_name)}"
-        return notes
+        return f"{recording.profile_name} · {layout}. {cls.media_hint(recording.profile_name)}"
 
     @staticmethod
     def write_disk(driver, data):

@@ -2,11 +2,14 @@
 
 from copy import deepcopy
 from dataclasses import dataclass, field
+from pathlib import Path
+from struct import unpack_from
 from typing import Optional
 
 from .drivers.img import IMGImageDriver
 from .filesystem_registry import FilesystemRegistry
 from .filesystems.fat12_fs import FATVolumeInfo
+from .filesystems.hdos_fs import HDOSLabelRecord
 from .format_profile import FormatProfile
 from .physical_format import PhysicalFormat, TrackFormat
 
@@ -17,12 +20,13 @@ DDAM = 0xF8
 def _profile(name: str) -> FormatProfile:
     from .drivers.greaseweazle import supports_physical_profile
 
-    profile = FilesystemRegistry.get_all_formats().get(name)
+    registry = FilesystemRegistry.get_all_formats()
+    profile = registry.get(name)
     if (
-        name != "ibm_5.25_360k"
-        or not profile
-        or profile.name != name
+        not profile
+        or registry.get(profile.name) != profile
         or not supports_physical_profile(profile)
+        or profile.get_filesystem_type() not in ("FAT12", "CPM", "HDOS")
         or len(profile.media_sizes) != 1
         or profile.physical_format.heads_inverted
     ):
@@ -30,8 +34,13 @@ def _profile(name: str) -> FormatProfile:
     return profile
 
 
-def _check_boot_sector(data: bytes, geometry: PhysicalFormat) -> None:
+def _check_boot_sector(data: bytes, profile: FormatProfile) -> None:
     bpb = FATVolumeInfo.from_bytes(data)
+    if profile.get_filesystem_type() != "FAT12":
+        if bpb.is_valid():
+            raise ValueError("FAT boot sector conflicts with the selected profile")
+        return
+    geometry = profile.physical_format
     if (
         not bpb.is_valid()
         or bpb.total_sectors != geometry.total_sectors
@@ -42,8 +51,41 @@ def _check_boot_sector(data: bytes, geometry: PhysicalFormat) -> None:
         raise ValueError("FAT boot parameters do not confirm the recording layout")
 
 
+def _check_hdos_label(data: bytes, profile: FormatProfile) -> None:
+    geometry = profile.physical_format
+    label = HDOSLabelRecord.from_bytes(data)
+    if (
+        not label.is_valid(geometry.total_sectors)
+        or label.cluster_factor != profile.filesystem_config.cluster_factor
+        or data[8] not in (0, 1)
+    ):
+        raise ValueError("Invalid HDOS label for this recording")
+    # H37 has two possible cylinder counts. Require the HDOS 3 label fields
+    # used for physical H37 edits. H47 has a single distinct HDOS geometry,
+    # so a legacy label with no extension is also usable there.
+    if geometry.cylinders == 77 and not any(data[10:17]) and not data[79]:
+        return
+    rgt, count, size, flags = unpack_from("<HHHB", data, 10)
+    if (
+        rgt != 10
+        or count != geometry.total_sectors
+        or size != geometry.bytes_per_sector
+        or flags != (3 if geometry.cylinders == 80 else 1)
+        or data[79] != geometry.get_sectors_per_track(0, 0)
+    ):
+        raise ValueError("HDOS label does not confirm the selected recording")
+
+
 def _sector_ids(tf: TrackFormat) -> tuple[int, ...]:
-    return tuple(range(tf.id_start, tf.id_start + tf.sectors_per_track))
+    # The IBM codec handles rotation. Only software skew changes the ID
+    # requested by the operating system for a logical sector.
+    sequential = tuple(range(tf.id_start, tf.id_start + tf.sectors_per_track))
+    ids = tuple(tf.sector_translation_table)
+    if tuple(sorted(ids)) != sequential or (
+        not tf.software_interleave and ids != sequential
+    ):
+        raise ValueError("Unsupported logical-to-physical sector mapping")
+    return ids
 
 
 @dataclass(frozen=True)
@@ -116,7 +158,9 @@ class SoftSectorRecording:
                 raise ValueError("Missing soft-sector track")
             c, h = divmod(index, geometry.heads)
             track._validate(c, h, geometry.get_track_format(c, h))
-        _check_boot_sector(self.tracks[0].data[0], geometry)
+        _check_boot_sector(self.tracks[0].data[0], profile)
+        if profile.get_filesystem_type() == "HDOS":
+            _check_hdos_label(self.tracks[0].data[9], profile)
 
 
 def _image_profile(controller) -> FormatProfile:
@@ -124,6 +168,7 @@ def _image_profile(controller) -> FormatProfile:
     if (
         not isinstance(driver, IMGImageDriver)
         or not driver.file_path
+        or Path(driver.file_path).suffix.lower() in (".h8d", ".nsi")
         or driver.dirty
         or not controller.disk
         or controller.disk.driver is not driver
@@ -141,7 +186,17 @@ def _image_profile(controller) -> FormatProfile:
         or len(driver.image_data) != geometry.total_bytes
     ):
         raise ValueError("The image does not match the selected soft-sector profile")
-    _check_boot_sector(bytes(driver.image_data[: geometry.bytes_per_sector]), geometry)
+    fs = controller.filesystem
+    if fs.filesystem_type == "CPM" and (
+        fs.dpb != profile.filesystem_config
+        or fs.inferred_layouts
+        or len(getattr(driver, "layout_candidates", ())) > 1
+        or fs.get_validity_score() < fs.validity_threshold
+    ):
+        raise ValueError("Choose a confirmed CP/M layout before writing")
+    _check_boot_sector(bytes(driver.image_data[: geometry.bytes_per_sector]), profile)
+    if fs.filesystem_type == "HDOS":
+        _check_hdos_label(bytes(driver.image_data[9 * 256 : 10 * 256]), profile)
     return profile
 
 

@@ -1,10 +1,14 @@
 """A physical write must use a complete, unambiguous snapshot of the image."""
 
 from dataclasses import replace
+from pathlib import Path
+from struct import pack_into
 
 import pytest
 
 from fatfloppy.core.controller import DiskController
+from fatfloppy.core.drivers.greaseweazle import supports_physical_profile
+from fatfloppy.core.filesystem_registry import FilesystemRegistry
 from fatfloppy.core.soft_sector_recording import (
     soft_sector_image_format,
     soft_sector_image_recording,
@@ -77,8 +81,6 @@ def test_never_guess_a_raw_recording_from_size_alone(mounted, fault):
 
 
 def test_changed_source_requires_reopening_before_freezing(mounted):
-    from pathlib import Path
-
     Path(mounted.driver.file_path).write_bytes(b"another disk")
     with pytest.raises(OSError, match="changed"):
         soft_sector_image_recording(mounted)
@@ -115,3 +117,99 @@ def test_direct_construction_cannot_bypass_track_validation(mounted):
             replace(recording, tracks=invalid).validate_for_write()
     with pytest.raises(ValueError):
         replace(recording, profile_name="cbm_1541_d64").validate_for_write()
+
+
+def _profiles():
+    return sorted(
+        {
+            p.name
+            for p in FilesystemRegistry.get_all_formats().values()
+            if supports_physical_profile(p)
+        }
+    )
+
+
+def _confirm_h37(raw, geometry):
+    # HDOS 3.02 Appendix 13-E. Image-only formatting omits this extension.
+    label = memoryview(raw)[9 * 256 : 10 * 256]
+    flags = 1 if geometry.cylinders == 40 else 3
+    pack_into("<BHHHB", label, 9, 0x30, 10, geometry.total_sectors, 256, flags)
+    label[79] = 10
+
+
+@pytest.mark.parametrize("name", _profiles())
+def test_all_known_soft_profiles_keep_every_physical_payload(tmp_path, name):
+    controller = DiskController()
+    path = tmp_path / "source.img"
+    assert controller.format_disk_media(name, file_path=str(path))
+    assert controller.write_file("/HELLO.TXT", b"hello")
+    geometry = controller.physical_format
+    raw = bytearray(path.read_bytes())
+    if name.startswith("hdos_5.25"):
+        assert soft_sector_image_format(controller) is None
+        _confirm_h37(raw, geometry)
+    controller.close_disk()
+    # Give the last track distinct payloads to expose any inverted mappings.
+    tf = geometry.track_formats[-1]
+    n = tf.bytes_per_sector
+    raw[-n * tf.sectors_per_track :] = b"".join(
+        bytes([i]) * n for i in range(1, tf.sectors_per_track + 1)
+    )
+    path.write_bytes(raw)
+    assert controller.open_disk(str(path), format_info={"format_name": name})
+    assert soft_sector_image_format(controller) == name
+    recording = soft_sector_image_recording(controller)
+    assert recording.physical_format == geometry
+    assert recording.drive_size == controller.known_formats[name].media_sizes[0]
+    restored = bytearray()
+    for track in recording.tracks:
+        sectors = track.payloads_by_id()
+        for sector_id in sorted(sectors):
+            restored.extend(sectors[sector_id])
+    assert restored == raw
+    last = recording.tracks[-1]
+    assert tuple(d[0] for d in last.data) == last.sector_ids
+    if name in ("ibm_3.5_1.68m", "ibm_3.5_1.72m"):
+        assert last.sector_ids == tuple(range(1, 22))
+        assert tf.rotational_interleave == 2
+    if name == "cpm_8_ssdd_imsai_mixed":
+        first = recording.tracks[0]
+        assert first.sector_ids[:3] == (1, 7, 13)
+        assert last.sector_ids[:3] == (1, 10, 19)
+        assert len(first.data[0]) == 128 and len(last.data[0]) == 256
+
+
+def test_ambiguous_cpm_requires_explicit_mapping():
+    path = Path(__file__).parents[1] / "resources/CPM/disk1.img"
+    c = DiskController()
+    assert c.open_disk(str(path))
+    assert len(c.driver.layout_candidates) > 1
+    assert soft_sector_image_format(c) is None
+    with pytest.raises(ValueError, match="CP/M layout"):
+        soft_sector_image_recording(c)
+    c.close_disk()
+    assert c.open_disk(str(path), format_info={"format_name": "cpm_8_sssd_250k"})
+    recording = soft_sector_image_recording(c)
+    assert recording.profile_name == "cpm_8_sssd_250k_interleave6"
+    assert recording.tracks[0].sector_ids[:3] == (1, 7, 13)
+
+
+def test_inferred_pre_bpb_geometry_is_not_proof_of_sides_or_cylinders():
+    path = Path(__file__).parents[1] / "resources/nobpb_fat12/msdos125_compaq_320k.img"
+    c = DiskController()
+    assert c.open_disk(str(path))
+    assert c.filesystem.filesystem_type == "FAT12"
+    assert soft_sector_image_format(c) is None
+
+
+def test_h37_needs_exact_label_and_excludes_hard_sector_containers(tmp_path):
+    c = DiskController()
+    name = "hdos_5.25_200k_dssd"
+    assert c.format_disk_media(name, file_path=str(tmp_path / "source.img"))
+    _confirm_h37(c.driver.image_data, c.physical_format)
+    assert soft_sector_image_format(c) == name
+    c.driver.image_data[9 * 256 + 16] = 3
+    assert soft_sector_image_format(c) is None
+    c.driver.image_data[9 * 256 + 16] = 1
+    c.driver.file_path = str(tmp_path / "disk.h8d")
+    assert soft_sector_image_format(c) is None
