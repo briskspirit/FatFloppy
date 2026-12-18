@@ -114,3 +114,82 @@ def test_options_reject_mixed_recordings_and_profiles():
             "test", "physical", drive_size="5.25", mits_format="mits.mini", **extra
         )
         assert "hard-sector recording" in c.last_open_error
+
+
+@pytest.fixture
+def writes(monkeypatch):
+    """Emulate just the verified physical update; exercise the real image transaction."""
+    from fatfloppy.core.mits_mount import can_write_mits
+
+    applied = []
+
+    def enable(driver, filesystem):
+        if can_write_mits(driver, filesystem):
+            driver.write_block_reason = None
+
+    def apply(driver, data):
+        assert not driver.read_only and not driver.write_block_reason
+        applied.append(data)
+        driver.install_mits_capture(MITSRecording(driver.mits_format, data))
+
+    monkeypatch.setattr(GreaseweazleDriver, "enable_filesystem_writes", enable)
+    monkeypatch.setattr(GreaseweazleDriver, "apply_mits_image", apply, raising=False)
+    return applied
+
+
+@pytest.mark.parametrize("mini", [True, False])
+def test_catalog_changes_commit_once_per_action_and_preserve_frames(
+    mount, writes, mini
+):
+    disk = AltairDisk(mini)
+    original = MITSRecording("mits.mini" if mini else "mits.8", bytes(disk.raw))
+    c = mount(original, writable=True)
+    assert c.filesystem and not c.write_block_reason
+    assert c._mutate(lambda _fs: False) is False
+    assert not writes
+    content = b"sample" * 57
+    assert c.import_file("/", "TEST", content)
+    assert c.read_stored_file("/TEST") == content
+    assert c.write_file("/TEST", content[::-1])
+    assert c.read_stored_file("/TEST") == content[::-1]
+    assert c.delete_item("/TEST")
+    assert not c.list_directory_strict()
+    assert len(writes) == 3
+    assert c.driver.image_data == writes[-1]
+    for data in writes:
+        assert len(data) == len(original.data)
+        if not mini:
+            assert data[: 6 * 32 * 137] == original.data[: 6 * 32 * 137]
+        for pos in (0, 1, 135, 136):
+            assert data[pos::137] == original.data[pos::137]
+
+
+def test_application_failure_invalidates_physical_capture(mount, writes, monkeypatch):
+    c = mount(MITSRecording("mits.mini", bytes(AltairDisk(True).raw)), writable=True)
+
+    def fail(_data):
+        raise OSError("media changed")
+
+    monkeypatch.setattr(c.driver, "apply_mits_image", fail)
+    with pytest.raises(OSError, match="media changed"):
+        c.import_file("/", "TEST", b"data")
+    assert c.filesystem is None and c.driver.read_only and not c.driver.image_data
+    assert not writes
+    with pytest.raises(OSError):
+        c.driver.read_sector(0, 0, 0)
+
+
+def test_boot_track_tampering_during_staging_aborts_before_writing(mount, writes):
+    data = bytes(AltairDisk().raw)
+    c = mount(MITSRecording("mits.8", data), writable=True)
+
+    def damage(filesystem):
+        # A valid boot-frame checksum cannot authorize changing even a
+        # single byte of an otherwise unused boot trailer.
+        driver = filesystem.disk.driver
+        driver.image_data[136] ^= 1
+        driver.dirty = True
+
+    with pytest.raises(OSError, match="system tracks"):
+        c._mutate(damage)
+    assert not writes and c.driver.image_data == data and not c.write_block_reason

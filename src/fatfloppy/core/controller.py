@@ -20,7 +20,7 @@ from .format_profile import FormatProfile
 from .h17_mount import can_write_h17, is_h17_drive, valid_h17_catalog
 from .h17_recording import H17Recording
 from .image_verification import conversion_payload, inventory, verify_conversion
-from .mits_mount import is_mits_drive
+from .mits_mount import can_write_mits, is_mits_drive, validate_mits_edit
 from .mits_recording import MITSRecording
 from .northstar_mount import can_write_northstar, capture_bytes, is_northstar_drive
 from .physical_format import PhysicalFormat, TrackFormat
@@ -1059,11 +1059,14 @@ class DiskController:
     def _requires_archive_verification(self) -> bool:
         # These profiles require the original hard-sector container. Mutating
         # a single sector outside a transaction could change format detection.
-        return is_h17_drive(self.driver) or getattr(
-            self.physical_format, "read_only_image", None
-        ) in (
-            "IMG",
-            "MITS_DSK",
+        return (
+            is_mits_drive(self.driver)
+            or is_h17_drive(self.driver)
+            or getattr(self.physical_format, "read_only_image", None)
+            in (
+                "IMG",
+                "MITS_DSK",
+            )
         )
 
     @staticmethod
@@ -1103,7 +1106,11 @@ class DiskController:
         nested_target = self._write_target.get()
         if nested_target is not None:
             return operation(nested_target) is not False
-        if is_northstar_drive(self.driver) or is_h17_drive(self.driver):
+        if (
+            is_northstar_drive(self.driver)
+            or is_h17_drive(self.driver)
+            or is_mits_drive(self.driver)
+        ):
             return self._mutate_capture(operation)
         if self.driver.driver_category == "physical":
             return operation(self.filesystem) is not False
@@ -1177,11 +1184,20 @@ class DiskController:
         driver = self.driver
         filesystem = self.filesystem
         heath = is_h17_drive(driver)
-        snapshot = H17Recording.from_driver if heath else capture_bytes
-        can_write = can_write_h17 if heath else can_write_northstar
+        mits = is_mits_drive(driver)
+        if mits:
+            snapshot, can_write = MITSRecording.from_driver, can_write_mits
+        elif heath:
+            snapshot, can_write = H17Recording.from_driver, can_write_h17
+        else:
+            snapshot, can_write = capture_bytes, can_write_northstar
         original = snapshot(driver)
         with tempfile.TemporaryDirectory(prefix=".fatfloppy-capture-") as staging_dir:
-            if heath:
+            if mits:
+                staged = Path(staging_dir) / "capture.dsk"
+                original.save(staged)
+                candidate = self._check_mits_copy(staged, original)
+            elif heath:
                 staged = Path(staging_dir) / "capture.h17disk"
                 original.save(staged)
                 candidate = self._check_h17_copy(staged, original)
@@ -1191,7 +1207,14 @@ class DiskController:
             try:
                 if not candidate._mutate(operation):
                     return False
-                if heath:
+                if mits:
+                    edited = replace(original, data=candidate.driver.image_bytes())
+                    check = self._check_mits_copy(staged, edited)
+                    try:
+                        validate_mits_edit(original, edited, check.filesystem)
+                    finally:
+                        check.close_disk()
+                elif heath:
                     # The independently reopened copy must preserve every
                     # recorded header, slot position and reserved system byte.
                     edited = H17Recording.from_driver(candidate.driver)
@@ -1225,7 +1248,9 @@ class DiskController:
             raise OSError("The active disk changed during the operation")
         self._require_writable()
         try:
-            if heath:
+            if mits:
+                driver.apply_mits_image(edited.data)
+            elif heath:
                 driver.apply_h17_image(edited.data)
             else:
                 driver.apply_northstar_image(edited)
