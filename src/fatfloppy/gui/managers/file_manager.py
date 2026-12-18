@@ -188,6 +188,74 @@ class FileManager(QObject):
                 )
                 self.logger.exception(f"Error creating directory {full_path}.")
 
+    def replacement_block_reason(self, node) -> Optional[str]:
+        """An external file can replace a preview, but never pending edits."""
+        c = self.parent.controller
+        if reason := c.write_block_reason:
+            return reason
+        if self.parent.editor_manager.has_unsaved_changes():
+            return "Save or discard the text changes before replacing a file."
+        fs = c.filesystem
+        if fs.filesystem_type == "NSDOS":
+            return fs.file_write_block_reason(node.path)
+        if fs.filesystem_type == "CPM" and "R" in node.attributes.split("-"):
+            return "This CP/M file is read-only."
+        return None
+
+    def replace_from_computer(self, node) -> None:
+        """Replace one existing S-100 file with stored bytes, keeping its identity."""
+        reason = self.replacement_block_reason(node)
+        if reason:
+            QMessageBox.warning(self.parent, "Cannot Replace", reason)
+            return
+        c = self.parent.controller
+        fs = c.filesystem
+        path = node.path
+        source, _ = QFileDialog.getOpenFileName(self.parent, "Select Replacement File")
+        if not source:
+            return
+        try:
+            # A host file larger than the whole disk cannot possibly fit.
+            limit = c.physical_format.total_bytes
+            with Path(source).open("rb") as stream:
+                data = stream.read(limit + 1)
+            if len(data) > limit:
+                raise OSError("The selected file is larger than the entire disk.")
+            if c is not self.parent.controller or c.filesystem is not fs:
+                raise OSError("The active image changed. Select the file again.")
+            original = c.read_stored_file(path)
+            if original is None:
+                raise OSError("The original file could not be read.")
+            answer = QMessageBox.question(
+                self.parent,
+                "Replace File",
+                f"Replace {path} ({len(original):,} stored bytes) with "
+                f"{Path(source).name} ({len(data):,} bytes)?\n\n"
+                "This updates the disk image immediately. The file keeps its "
+                "name and type. Supply bytes in the original computer's format.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            if (
+                c is not self.parent.controller
+                or c.filesystem is not fs
+                or c.read_stored_file(path) != original
+            ):
+                raise OSError("The active file changed. Select the file again.")
+            if not c.save_file_to_image(path, data):
+                raise OSError("The image could not be updated.")
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self.parent, "Replacement Failed", str(exc))
+            return
+        editor = self.parent.editor_manager
+        editor.clear_text_viewer_state()
+        editor.clear_hex_viewer_state()
+        self.refresh_needed.emit(self.parent.current_path)
+        self.parent.view_file_content()
+        self.operation_complete.emit(f"Replaced {node.name}")
+
     def deletion_block_reason(self) -> Optional[str]:
         """Check the whole selection before any individual deletion commits."""
         controller = self.parent.controller

@@ -20,6 +20,8 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import QMenu, QMessageBox, QTreeWidget, QWidget
 
+from fatfloppy.core.northstar import is_northstar
+
 from .extraction import Extraction, Output, _host_extraction_path
 from .managers.file_manager import _node_source_path
 
@@ -312,8 +314,26 @@ class DragDropTreeWidget(QTreeWidget):
         extract_action.triggered.connect(lambda: self._context_extract())
         menu.addAction(extract_action)
 
+        controller = self.parent_widget.controller
+        manager = self.parent_widget.file_manager
+        if (
+            not node.is_dir
+            and self.selectedItems() == [item]
+            and (
+                controller.filesystem.filesystem_type == "ALTAIR"
+                or is_northstar(controller.physical_format)
+            )
+        ):
+            replace = menu.addAction("Replace from Computer…")
+            reason = manager.replacement_block_reason(node)
+            replace.setEnabled(not reason)
+            replace.setStatusTip(
+                reason or "Replace this file using its original format"
+            )
+            replace.triggered.connect(lambda: manager.replace_from_computer(node))
+
         delete_action = QAction("Delete", self)
-        reason = self.parent_widget.file_manager.deletion_block_reason()
+        reason = manager.deletion_block_reason()
         delete_action.setEnabled(not reason)
         delete_action.setStatusTip(reason or "Delete selection")
         delete_action.triggered.connect(lambda: self._context_delete())

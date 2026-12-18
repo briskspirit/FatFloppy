@@ -136,3 +136,79 @@ def test_altair_random_records_stay_preview_only(browser, tmp_path):
     w.view_file_content()
     assert w.text_viewer.isReadOnly()
     assert "fixed record" in w.text_viewer.toolTip()
+
+
+@pytest.mark.parametrize("kind", ["NSDOS", "CPM", "ALTAIR"])
+def test_replace_from_context_menu_preserves_file_identity(
+    browser, tmp_path, monkeypatch, kind
+):
+    from PyQt6.QtWidgets import QMenu
+
+    w, messages = browser
+    path = tmp_path / ("native.dsk" if kind == "ALTAIR" else "native.nsi")
+    if kind == "NSDOS":
+        path.write_bytes(image())
+        name = "CHESS/SD"
+    elif kind == "CPM":
+        path.write_bytes(_image(0xF0)[0])
+        name = "SAMPLE.BIN"
+    else:
+        path.write_bytes(NATIVE[kind].read_bytes())
+        name = "HELLO"
+    open_image(w, path)
+    item = select_file(w, name)
+    address = item.node.path
+    before = path.read_bytes()
+    w.view_file_content()
+    host = tmp_path / "replacement"
+    payload = bytes(range(256)) * 4
+    host.write_bytes(payload)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(host), ""))
+    choices = iter((QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes))
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: next(choices))
+
+    def replace(menu, _position):
+        action = next(a for a in menu.actions() if a.text() == "Replace from Computer…")
+        assert action.isEnabled()
+        action.trigger()
+
+    monkeypatch.setattr(QMenu, "exec", replace)
+    point = w.file_list.visualItemRect(item).center()
+    w.file_list._show_context_menu(point)
+    assert path.read_bytes() == before
+    w.file_list._show_context_menu(point)
+    assert w.controller.read_stored_file(address) == payload, messages
+    assert w.hex_viewer.toPlainText() == format_hex_dump(payload)
+    assert w._selected_map_path() == address
+    if kind == "NSDOS":
+        assert path.read_bytes()[:2048] == before[:2048]
+    if kind == "CPM":
+        assert address.startswith("/U3:")
+    assert w.controller.open_disk(str(path))
+    assert w.controller.read_stored_file(address) == payload
+
+
+def test_replace_cannot_overwrite_pending_text_or_change_basic_size(
+    browser, tmp_path, monkeypatch
+):
+    w, messages = browser
+    path = tmp_path / "test.nsi"
+    path.write_bytes(image())
+    open_image(w, path)
+    assert w.controller.import_file("/", "NOTES", b"text")
+    w.refresh_filesystem_ui()
+    before = path.read_bytes()
+    item = select_file(w, "NOTES")
+    w.view_file_content()
+    w.text_viewer.setPlainText("pending")
+    w.file_manager.replace_from_computer(item.node)
+    assert "discard" in messages[-1][1]
+    assert w.text_viewer.toPlainText() == "pending"
+    w.editor_manager.discard_changes()
+    item = select_file(w, "CHESS/SD")
+    host = tmp_path / "wrong-size"
+    host.write_bytes(b"changed")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(host), ""))
+    w.file_manager.replace_from_computer(item.node)
+    assert "exactly 1024" in messages[-1][1]
+    assert path.read_bytes() == before
