@@ -235,6 +235,13 @@ def _is_cp437_safe(ch: str) -> bool:
     return True
 
 
+def _short_name_key(name: str) -> str:
+    """Fold only single-byte CP437 pairs. DOS treats ß and SS as different names."""
+    if name.isascii():
+        return name.upper()
+    return "".join(ch.upper() if _is_cp437_safe(ch) else ch for ch in name)
+
+
 class FATFilesystem(Filesystem):
     """
     Provides an interface to a FAT12 filesystem on a disk image.
@@ -1899,36 +1906,34 @@ class FATFilesystem(Filesystem):
         """
         if not self._init_completed:
             raise ValueError("Filesystem not initialized")
-        name_upper = name_to_find.upper()
-
-        def find_in_data(
-            data: bytes, cluster_num: int
-        ) -> Optional[tuple[FileInfo, tuple[int, int]]]:
-            for i in range(0, len(data), 32):
-                entry_data = data[i : i + 32]
-                if len(entry_data) < 32 or entry_data[0] == ENTRY_UNUSED:
-                    break
-                if entry_data[0] == ENTRY_DELETED:
-                    continue
-                entry = self._parse_single_directory_entry(entry_data)
-                if entry and entry.name.upper() == name_upper:
-                    return entry, (cluster_num, i)
-            return None
-
-        if dir_cluster == 0:
-            dir_data = self._read_bytes(self.root_dir_start_offset, self.root_dir_bytes)
-            result = find_in_data(dir_data, 0)
-            if result:
-                return result
-        elif dir_cluster >= 2:
-            cluster_chain = self._get_cluster_chain(dir_cluster)
-            for c in cluster_chain:
-                cluster_data = self._read_bytes(
-                    self._cluster_to_offset(c), self.allocation_unit_size
-                )
-                result = find_in_data(cluster_data, c)
-                if result:
-                    return result
+        key = _short_name_key(name_to_find)
+        chain = self._get_cluster_chain(dir_cluster) if dir_cluster else []
+        data = (
+            self._read_cluster_chain_data(chain)
+            if dir_cluster
+            else self._read_bytes(self.root_dir_start_offset, self.root_dir_bytes)
+        )
+        # Search the same directory extent as the browser, stopping at its
+        # first end marker even when later clusters still hold stale slots.
+        match = None
+        for offset in range(0, len(data), 32):
+            slot = data[offset : offset + 32]
+            if len(slot) < 32 or slot[0] == ENTRY_UNUSED:
+                break
+            if slot[0] == ENTRY_DELETED:
+                continue
+            entry = self._parse_single_directory_entry(slot)
+            if entry is None or _short_name_key(entry.name) != key:
+                continue
+            if match is not None:
+                raise OSError(f"Ambiguous FAT directory entry: {name_to_find}")
+            if dir_cluster:
+                index, position = divmod(offset, self.allocation_unit_size)
+                match = entry, (chain[index], position)
+            else:
+                match = entry, (0, offset)
+        if match is not None:
+            return match
 
         raise FileNotFoundError(
             f"Entry '{name_to_find}' not found in directory cluster {dir_cluster}"
@@ -2048,24 +2053,15 @@ class FATFilesystem(Filesystem):
         current_cluster = 0
         current_entry_info: Optional[FileInfo] = None
 
-        for part_name in parts:
-            found_entry: Optional[FileInfo] = None
-            entries_in_current = self._list_directory_by_cluster(current_cluster)
-            for entry in entries_in_current:
-                if entry.name.upper() == part_name.upper():
-                    found_entry = entry
-                    break
-            if found_entry:
-                if not found_entry.is_dir and part_name != parts[-1]:
-                    raise NotADirectoryError(
-                        f"Path component '{part_name}' is not a directory"
-                    )
-                current_entry_info = found_entry
-                current_cluster = found_entry.starting_cluster
-            else:
-                raise FileNotFoundError(
-                    f"Path component '{part_name}' not found in '{path}'"
+        for index, part_name in enumerate(parts):
+            current_entry_info, _ = self._find_entry_in_directory(
+                current_cluster, part_name
+            )
+            if not current_entry_info.is_dir and index < len(parts) - 1:
+                raise NotADirectoryError(
+                    f"Path component '{part_name}' is not a directory"
                 )
+            current_cluster = current_entry_info.starting_cluster
 
         return current_entry_info
 

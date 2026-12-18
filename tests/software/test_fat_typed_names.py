@@ -77,3 +77,45 @@ def test_extended_name_does_not_break_legacy_fat_detection(tmp_path):
         assert controller.read_file("/COMMAND.COM") == original
     finally:
         controller.close_disk()
+
+
+def test_existing_sharp_s_is_distinct_from_two_ascii_letters(disk):
+    controller, image = disk
+    assert controller.write_file("/A.TXT", b"sharp s")
+    assert controller.write_file("/SS.TXT", b"double s")
+    controller.close_disk()
+    # CP437 E1 is a legitimate one-byte name on older disks.
+    raw = image.read_bytes()
+    assert raw.count(b"A       TXT") == 1
+    image.write_bytes(raw.replace(b"A       TXT", b"\xe1       TXT"))
+    assert controller.open_disk(str(image))
+    assert controller.read_file("/ß.TXT") == b"sharp s"
+    assert controller.read_file("/ss.txt") == b"double s"
+    assert controller.get_file_allocation_units(
+        "/ß.TXT"
+    ) != controller.get_file_allocation_units("/SS.TXT")
+    assert controller.write_file("/SS.TXT", b"new double s")
+    assert controller.read_file("/ss.txt") == b"new double s"
+    assert controller.read_file("/ß.TXT") == b"sharp s"
+    assert controller.delete_item("/ss.txt")
+    controller.close_disk()
+    assert controller.open_disk(str(image))
+    assert [row["name"] for row in controller.list_directory()] == ["ß.TXT"]
+    assert controller.read_file("/ß.TXT") == b"sharp s"
+
+
+def test_duplicate_dos_name_does_not_silently_pick_one_entry(disk):
+    controller, image = disk
+    assert controller.write_file("/A.TXT", b"one")
+    assert controller.write_file("/B.TXT", b"two")
+    controller.close_disk()
+    raw = image.read_bytes().replace(b"B       TXT", b"a       TXT")
+    image.write_bytes(raw)
+    assert controller.open_disk(str(image))
+    with pytest.raises(OSError, match="Ambiguous FAT"):
+        controller.filesystem.read_file("/a.txt")
+    with pytest.raises(OSError, match="Ambiguous FAT"):
+        controller.write_file("/A.TXT", b"new")
+    with pytest.raises(OSError, match="Ambiguous FAT"):
+        controller.delete_item("/A.TXT")
+    assert image.read_bytes() == raw
