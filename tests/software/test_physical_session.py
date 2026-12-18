@@ -207,3 +207,52 @@ def test_missing_index_releases_port_without_opening_a_guessed_disk(
     board.no_index = False
     w.open_physical_floppy()
     assert w.controller is not old and w.controller.driver.read_only
+
+
+def test_sector_inspection_map_and_search_on_read_only_drive(
+    sector_window, tmp_path, monkeypatch
+):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QFileDialog
+
+    from fatfloppy.gui.search_dialog import CONTENTS, DISK, NAMES
+
+    w = sector_window
+    board = mount_drive(w, tmp_path, monkeypatch)
+    main = get_ident()
+    reads = []
+    board.before_read = lambda *_: reads.append(get_ident())
+    raw = (tmp_path / "work.img").read_bytes()
+    last = len(raw) // 512 - 1
+    w.sectors.jump(last)
+    assert not reads and w.disk_map.selected_lba == last
+    w.sectors.inspect_current()
+    assert reads and w.sectors.inspector.sector.data == raw[-512:]
+    count = len(reads)
+    w.sectors.jump(last - 12)
+    assert len(reads) == count and w.sectors.inspector.sector is None
+    w.sectors.inspect_current()
+    assert len(reads) > count
+    target = tmp_path / "sector.bin"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: (str(target), ""))
+    w.sectors.export_sector()
+    assert target.read_bytes() == raw[-13 * 512 : -12 * 512]
+
+    dialog = w.search
+    for scope in (NAMES, CONTENTS, DISK):
+        dialog.open_find()
+        dialog.scope.setCurrentText(scope)
+        dialog.encoding.setCurrentText("ASCII")
+        dialog.query.setText("SECOND.BIN" if scope == NAMES else "sample")
+        QTest.keyClick(dialog.query, Qt.Key.Key_Return)
+        assert dialog.results.topLevelItemCount() == 1, dialog.status.text()
+        if scope != NAMES:
+            hit = dialog.results.topLevelItem(0)
+            assert hit.childCount() == 1
+            dialog.results.setCurrentItem(hit.child(0))
+            dialog.navigate()
+            assert w.disk_map.selected_lba == raw.index(b"sample") // 512 + 1
+            assert w.sectors.inspector.sector.data.startswith(b"ample")
+    assert main not in reads
+    assert not board.writes and not board.selected and not board.motor
