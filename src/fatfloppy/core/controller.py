@@ -62,6 +62,9 @@ class DiskController:
         """Explain the current mount's mutation policy to both UI and API callers."""
         if not self.driver or not self.filesystem:
             return "No writable filesystem mounted"
+        fs_reason = getattr(self.filesystem, "write_block_reason", None)
+        if isinstance(fs_reason, str) and fs_reason:
+            return fs_reason
         if getattr(self.driver, "read_only", False) is True:
             if self.driver.driver_category == "physical":
                 return "Physical drive opened read-only"
@@ -724,6 +727,8 @@ class DiskController:
             self.filesystem = self._create_filesystem_with_config()
 
             self.physical_format = self.disk.physical_format
+            if self.filesystem and self.physical_format.read_only_image:
+                self.driver.enable_filesystem_writes(self.filesystem)
             try:
                 self.active_filesystem_config = (
                     self.filesystem.get_specific_config() if self.filesystem else None
@@ -853,6 +858,8 @@ class DiskController:
             self.logger.error("write_file called but no filesystem is active.")
             return False
         self._require_writable()
+        if self._write_target.get() is None and self._requires_archive_verification():
+            return self._mutate(lambda fs: fs.write_file(path, data))
         try:
             filesystem = self._write_target.get() or self.filesystem
             filesystem.write_file(path, data)
@@ -925,6 +932,38 @@ class DiskController:
 
         return self._mutate(write)
 
+    def _requires_archive_verification(self) -> bool:
+        # These profiles require the original hard-sector container. Mutating
+        # a single sector outside a transaction could change format detection.
+        return getattr(self.physical_format, "read_only_image", None) in (
+            "IMG",
+            "MITS_DSK",
+        )
+
+    @staticmethod
+    def _verify_archive_edit(staged: Path, filesystem: Filesystem) -> None:
+        """Prove that a fresh automatic open still sees the edited catalog."""
+        check = DiskController()
+        try:
+            if not check.open_disk(str(staged)) or not check.filesystem:
+                raise OSError("The edited image could not be reopened automatically")
+            disk = filesystem.disk
+            if (
+                check.driver.driver_type != disk.driver.driver_type
+                or check.driver.image_data != disk.driver.image_data
+                or check.physical_format != disk.physical_format
+                or check.filesystem.filesystem_type != filesystem.filesystem_type
+                or not filesystem.configs_match(
+                    filesystem.get_specific_config(), check.active_filesystem_config
+                )
+                or check.write_block_reason
+            ):
+                raise OSError(
+                    "The edited image would reopen with a different or unverified layout"
+                )
+        finally:
+            check.close_disk()
+
     def _mutate(self, operation: Callable[[Filesystem], Optional[bool]]) -> bool:
         """Commit one logical mutation, including any intermediate driver flushes.
 
@@ -967,15 +1006,22 @@ class DiskController:
                 driver.remember_image()
                 driver.dirty = True
                 driver.flush()
+                archive = self._requires_archive_verification()
+                if archive:
+                    driver._staged_image_write = True
                 filesystem._staged_image_write = True
                 try:
                     if operation(filesystem) is False:
                         return False
                 finally:
                     filesystem._staged_image_write = False
+                    if archive:
+                        driver._staged_image_write = False
                 driver.flush()
                 if driver.dirty or not staged.is_file():
                     raise OSError("Image mutation was not flushed")
+                if archive:
+                    self._verify_archive_edit(staged, filesystem)
                 if target.exists():
                     shutil.copymode(target, staged)
                 driver.remember_image()

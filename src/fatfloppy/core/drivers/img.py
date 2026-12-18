@@ -2,7 +2,7 @@ import copy
 from pathlib import Path
 from typing import Any, ClassVar, Optional
 
-from ..northstar import NSI_SIZES, is_northstar
+from ..northstar import NSI_SIZES, is_northstar, northstar_geometry
 from ..physical_format import PhysicalFormat
 from ..sectors import SectorMetadata
 from ..utils.atomic_io import atomic_write
@@ -165,7 +165,19 @@ class IMGImageDriver(DiskIODriver):
         Returns:
             True if this raw layout allows writing.
         """
-        return not self.read_only
+        return not self.read_only and not is_northstar(self.physical_format)
+
+    def enable_filesystem_writes(self, filesystem) -> None:
+        # Detection tries several candidate filesystems and mappings. Only
+        # authorize the final, verified mount, never a probe or a raw NSI.
+        if is_northstar(self.physical_format):
+            self.read_only = not (
+                getattr(filesystem, "filesystem_type", None) in ("CPM", "NSDOS")
+                and filesystem.disk.driver is self
+                and len(self.image_data) == self.physical_format.total_bytes
+                and self.physical_format == northstar_geometry(len(self.image_data))
+                and getattr(filesystem, "read_only", True) is False
+            )
 
     def validate_conversion_source(self) -> None:
         if self._nsi_file or is_northstar(self.physical_format):
@@ -427,6 +439,10 @@ class IMGImageDriver(DiskIODriver):
 
         if self.read_only:
             raise PermissionError("Image is read-only")
+        if is_northstar(self.physical_format) and not getattr(
+            self, "_staged_image_write", False
+        ):
+            raise PermissionError("North Star writes require a staged file operation")
         bytes_per_sector = self.physical_format.get_bytes_per_sector(cylinder, head)
         if bytes_per_sector <= 0:
             raise ValueError(f"Invalid sector size: {bytes_per_sector}")

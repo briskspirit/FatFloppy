@@ -76,6 +76,10 @@ class DiskIODriver(ABC):
             if self._mounted_version is not None:
                 self.remember_image()
 
+    def enable_filesystem_writes(self, filesystem) -> None:
+        """Allow a restricted image driver to validate its mounted filesystem."""
+        del filesystem
+
     @property
     def allows_geometry_override(self) -> bool:
         """
