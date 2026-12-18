@@ -240,3 +240,13 @@ def test_physical_northstar_exports_preserve_nsi_order(
         else:
             with pytest.raises(ValueError, match="nsi"):
                 dialog.get_selection()
+
+
+def test_sa400_step_interval_is_separate_from_belt_preset(drive_dialog):
+    dialog = DriveSettingsDialog(DriveSettings(pin2=False), drive_dialog)
+    dialog.sa400_button.click()
+    assert dialog.get_settings() == DriveSettings(50000, 40000, 15, 1000, False)
+    dialog.belt_button.click()
+    assert dialog.get_settings() == DriveSettings(50000, 25000, 15, 1000, False)
+    dialog.reset_button.click()
+    assert dialog.get_settings() == DriveSettings()

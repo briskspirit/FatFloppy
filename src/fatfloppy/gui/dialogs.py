@@ -250,7 +250,16 @@ class DriveSettingsDialog(QDialog):
         self.belt_button = QPushButton("Belt drive preset")
         self.belt_button.setAutoDefault(False)
         self.belt_button.clicked.connect(self._belt_preset)
-        form.addRow(self.belt_button)
+        self.sa400_button = QPushButton("Shugart SA400 preset")
+        self.sa400_button.setAutoDefault(False)
+        self.sa400_button.setToolTip(
+            "40 ms between steps, 15 ms extra settling, 1 s motor spin-up"
+        )
+        self.sa400_button.clicked.connect(self._sa400_preset)
+        presets = QHBoxLayout()
+        presets.addWidget(self.belt_button)
+        presets.addWidget(self.sa400_button)
+        form.addRow(presets)
         layout.addWidget(timing)
 
         pin_form = QFormLayout()
@@ -308,10 +317,12 @@ class DriveSettingsDialog(QDialog):
         self.pin2.setCurrentIndex(self.pin2.findData(settings.pin2))
 
     def _belt_preset(self) -> None:
-        self.select_us.setValue(50000)
-        self.step_us.setValue(25000)
-        self.settle_ms.setValue(15)
-        self.motor_ms.setValue(1000)
+        self._load(DriveSettings(50000, 25000, 15, 1000, self.pin2.currentData()))
+
+    def _sa400_preset(self) -> None:
+        # SA400 OEM manual, figures 3 and 4. GW delays after every step
+        # (including the last), then waits for the additional settle delay.
+        self._load(DriveSettings(50000, 40000, 15, 1000, self.pin2.currentData()))
 
     def get_settings(self) -> DriveSettings:
         def delay(spin):
