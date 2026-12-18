@@ -288,6 +288,9 @@ class Filesystem(ABC):
           absent, the map uses (LBA - first_data_sector) // allocation_unit_size_sectors
           for sectors at or after first_data_sector and a positive unit size.
         - 'type_color_map': (Optional) Dict[str, str] (maps type string to color)
+        - 'control_label': Optional legend text for filesystems implementing
+          get_file_map_units(path) -> (data units, control units). Control units
+          receive an outline and must use the same identities as data units.
 
         Returns:
             A dictionary containing the layout information.

@@ -230,6 +230,9 @@ read-only previews.
 - **Writes**: rewriting an existing name uses scratch-and-replace semantics
   (like CBM DOS `@0:`), and REL files get proper side sectors (plus super
   side sectors on the 1581).
+- Selecting a REL file fills its data blocks in bright green and outlines
+  the side sectors and super side sectors in amber. These index blocks are
+  searchable in **Disk bytes** and excluded from **File contents**.
 - **Partitions (D81 only)**: creating a folder named `NAME,<sectors>` makes a
   1581 partition formatted as a browsable sub-directory (`NAME` alone
   defaults to 120 sectors; the size must be at least 120 sectors and a

@@ -44,11 +44,13 @@ class DiskManager(QObject):
         self.total_space: int = 0
         self.selected_file_path: Optional[str] = None
         self.selected_file_units: list[int] = []
+        self.selected_control_units: list[int] = []
 
     def clear_file_selection(self) -> None:
         """Clears the currently selected file highlighting on disk map."""
         self.selected_file_path = None
         self.selected_file_units = []
+        self.selected_control_units = []
         self.map_update_needed.emit()
 
     def create_disk_image(self) -> None:
@@ -171,6 +173,7 @@ class DiskManager(QObject):
             "free_space": self.free_space,
             "total_space": self.total_space,
             "selected_file_units": self.selected_file_units,
+            "selected_control_units": self.selected_control_units,
             "selected_file_path": self.selected_file_path,
         }
 
@@ -502,9 +505,12 @@ class DiskManager(QObject):
         """
         self.selected_file_path = file_path
         self.selected_file_units = []
+        self.selected_control_units = []
 
         if file_path and self.parent.controller:
-            units = self.parent.controller.get_file_allocation_units(file_path)
+            units, self.selected_control_units = (
+                self.parent.controller.get_file_map_units(file_path)
+            )
             if units:
                 self.selected_file_units = units
                 units_preview = f"{units[:10]}{'...' if len(units) > 10 else ''}"

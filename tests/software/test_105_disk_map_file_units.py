@@ -538,3 +538,42 @@ def test_cbm_logical_map_and_physical_sides(
         and item.text().startswith("All tracks")
         for item in window.disk_map.scene.items()
     )
+
+
+def test_rel_selection_outlines_index_and_keeps_payload_green(window):
+    path = Path(__file__).parents[1] / "resources" / "CBM" / "1571_demo.d71"
+    controller = window.controller = DiskController()
+    assert controller.open_disk(str(path))
+    window.refresh_filesystem_ui()
+    view = window.disk_map
+    sectors = view.view._sectors
+    index = sectors[691]
+    original = (index.pen(), index.brush(), index.toolTip(), index.zValue())
+    assert not view._control_legend[1].isVisible()
+
+    for row in range(window.file_list.topLevelItemCount()):
+        item = window.file_list.topLevelItem(row)
+        if item.node.name == "SYS.USERFILES":
+            window.file_list.setCurrentItem(item)
+            break
+    assert _selected_lbas(window) == {683, 693, 699, 686, 694, 700}
+    assert all(
+        sectors[lba].brush().color().name() == "#00ff00"
+        for lba in _selected_lbas(window)
+    )
+    assert window.disk_manager.selected_control_units == [691]
+    assert index.brush() == original[1]
+    assert index.pen().color().name() == "#ffb000"
+    assert index.pen().isCosmetic()
+    assert "REL index: SYS.USERFILES" in index.toolTip()
+    assert all(item.isVisible() for item in view._control_legend)
+
+    view.select_sector(691)
+    window.draw_disk_map()
+    index = view.view._sectors[691]
+    assert index.pen().color().name() == "#ffb000"
+    window.file_list.clearSelection()
+    assert view.selected_lba == 691
+    assert not window.disk_manager.selected_control_units
+    assert not any(item.isVisible() for item in view._control_legend)
+    assert (index.pen(), index.brush(), index.toolTip(), index.zValue()) == original

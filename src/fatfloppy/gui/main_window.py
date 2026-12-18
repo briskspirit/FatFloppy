@@ -246,6 +246,7 @@ class FileBrowserApp(QMainWindow):
             self.app_font,
             text_color,
             selected_file_units=map_data["selected_file_units"],
+            selected_control_units=map_data["selected_control_units"],
             selected_file_path=map_data["selected_file_path"],
             selection_only=selection_only,
         )

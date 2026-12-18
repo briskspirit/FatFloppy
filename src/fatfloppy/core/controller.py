@@ -525,6 +525,17 @@ class DiskController:
             self.logger.error(f"Error getting allocation units for {file_path}: {e}")
             return None
 
+    def get_file_map_units(self, file_path: str) -> tuple[list[int], list[int]]:
+        """Separate file allocations from optional supporting control units."""
+        mapping = getattr(self.filesystem, "get_file_map_units", None)
+        if mapping is None:
+            return self.get_file_allocation_units(file_path) or [], []
+        try:
+            return mapping(file_path)
+        except Exception as exc:
+            self.logger.error("Error mapping file %r: %s", file_path, exc)
+            return [], []
+
     def get_format_by_name(self, name: str) -> Optional[FormatProfile]:
         """
         Retrieves a format profile by its unique name.

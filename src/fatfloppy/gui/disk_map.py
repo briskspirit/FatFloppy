@@ -53,6 +53,7 @@ ARC_POINTS_COUNT = 20
 DEFAULT_COLOR = "#BEBEBE"
 ERROR_COLOR = "#8B0000"
 SELECTED_FILE_COLOR = "#00FF00"
+CONTROL_OUTLINE = "#FFB000"
 INDEX_HOLE_COLOR = "#008B8B"
 
 
@@ -209,7 +210,11 @@ class ResizableGraphicsView(QGraphicsView):
         # across both high-density screens and different map zoom levels.
         ratio = painter.device().devicePixelRatioF()
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        for color, width in ((Qt.GlobalColor.black, 3), (Qt.GlobalColor.white, 1)):
+        # Keep a control sector's amber outline visible under the cursor.
+        accent = item.pen().color()
+        if accent != QColor(CONTROL_OUTLINE):
+            accent = QColor(Qt.GlobalColor.white)
+        for color, width in ((Qt.GlobalColor.black, 3), (accent, 1)):
             pen = QPen(color, width * ratio)
             pen.setCosmetic(True)
             painter.setPen(pen)
@@ -359,8 +364,10 @@ class DiskMapView:
         self.view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._unit_items: dict[int, list[tuple[QGraphicsPolygonItem, QBrush, str]]] = {}
         self._selected_units: set[int] = set()
+        self._selected_controls: set[int] = set()
         self._damage_brushes: dict[str, QBrush] = {}
         self._selection_legend = ()
+        self._control_legend = ()
         self._scene_key = None
 
     @property
@@ -381,7 +388,9 @@ class DiskMapView:
         self.view.clear_sectors()
         self._unit_items.clear()
         self._selected_units.clear()
+        self._selected_controls.clear()
         self._selection_legend = ()
+        self._control_legend = ()
         self._scene_key = None
         self.scene.clear()
 
@@ -397,6 +406,7 @@ class DiskMapView:
         selected_file_units: Optional[list[int]] = None,
         selected_file_path: Optional[str] = None,
         *,
+        selected_control_units: Optional[list[int]] = None,
         selection_only: bool = False,
     ) -> None:
         """
@@ -411,6 +421,7 @@ class DiskMapView:
             app_font: The font to use for text rendering.
             text_color: The color for text rendering.
             selected_file_units: Optional list of allocation units for selected file.
+            selected_control_units: Supporting metadata units to outline separately.
             selected_file_path: Optional path of the selected file for tooltip.
             selection_only: Reuse the scene if only the file selection changed.
         """
@@ -466,7 +477,9 @@ class DiskMapView:
             if selected_file_path
             else None
         )
-        self._highlight_units(set(selected_file_units or ()), name)
+        self._highlight_units(
+            set(selected_file_units or ()), name, set(selected_control_units or ())
+        )
 
     def _damage_brush(self, color: str) -> QBrush:
         """Keep damage visible even when the sector is selected."""
@@ -483,8 +496,16 @@ class DiskMapView:
             self._damage_brushes[color] = brush
         return self._damage_brushes[color]
 
-    def _highlight_units(self, units: set[int], name: Optional[str]) -> None:
+    def _highlight_units(
+        self, units: set[int], name: Optional[str], controls: Optional[set[int]] = None
+    ) -> None:
         """Update the old and new file's polygons without rebuilding the disk."""
+        controls = (controls or set()) - units
+        for unit in self._selected_controls - controls:
+            for polygon, _, tooltip in self._unit_items.get(unit, ()):
+                polygon.setPen(QPen(Qt.GlobalColor.black, 0.5))
+                polygon.setZValue(0)
+                polygon.setToolTip(tooltip)
         for unit in self._selected_units - units:
             for polygon, brush, tooltip in self._unit_items.get(unit, ()):
                 polygon.setBrush(brush)
@@ -500,7 +521,21 @@ class DiskMapView:
                 polygon.setToolTip(
                     f"{tooltip}\n★ Selected File: {name}" if name else tooltip
                 )
+        # Leave metadata and damage brushes intact. Raise the outline above
+        # the track grid and keep its width constant when zooming.
+        if controls:
+            pen = QPen(QColor(CONTROL_OUTLINE), 1.5 * self.view.devicePixelRatioF())
+            pen.setCosmetic(True)
+            label = self._control_legend[1].text() if self._control_legend else "Index"
+            for unit in controls:
+                for polygon, _, tooltip in self._unit_items.get(unit, ()):
+                    polygon.setPen(pen)
+                    polygon.setZValue(1)
+                    polygon.setToolTip(f"{tooltip}\n{label}: {name}")
+        self._selected_controls = controls
         self._selected_units = units
+        for item in self._control_legend:
+            item.setVisible(bool(controls))
         for item in self._selection_legend:
             item.setVisible(bool(units))
 
@@ -601,7 +636,16 @@ class DiskMapView:
 
         # Reserve the selection swatch even while hidden. Selecting a file
         # must not change the disk size or shift existing labels.
-        legend_items.append(("★ Selected File", SELECTED_FILE_COLOR))
+        selection_index = len(legend_items)
+        control_label = layout_info.get("control_label")
+        legend_items.append(
+            (
+                "★ Selected data" if control_label else "★ Selected File",
+                SELECTED_FILE_COLOR,
+            )
+        )
+        if control_label:
+            legend_items.append((control_label, CONTROL_OUTLINE))
         damage_color = layout_info.get("type_color_map", {}).get("damaged")
         text_offset = LEGEND_SQUARE_SIZE + LEGEND_TEXT_OFFSET
         for i, (label, color_hex) in enumerate(legend_items):
@@ -620,9 +664,12 @@ class DiskMapView:
                 LEGEND_SQUARE_SIZE,
                 QPen(Qt.GlobalColor.black, 0.5),
             )
-            if i == len(legend_items) - 1:
+            if i == selection_index:
                 rect_item.setBrush(QBrush(QColor(SELECTED_FILE_COLOR)))
                 self._selection_legend = (rect_item, text_item)
+            elif i == selection_index + 1:
+                rect_item.setPen(QPen(QColor(CONTROL_OUTLINE), 2))
+                self._control_legend = (rect_item, text_item)
             elif color_hex == damage_color:
                 rect_item.setBrush(self._damage_brush(color_hex))
             else:

@@ -3,7 +3,9 @@
 import pytest
 
 from fatfloppy.core.controller import DiskController
-from fatfloppy.core.ownership import FileSpan
+from fatfloppy.core.ownership import Entry, FileSpan, OwnershipIndex
+from fatfloppy.core.search import search_contents, search_disk
+from fatfloppy.core.search_pattern import BytePattern
 
 from .test_42_cbm_filesystem_read import d64_with_file, formatted_d81_bytes, open_fs
 
@@ -135,6 +137,18 @@ def test_rel_side_sectors_are_separate_from_stored_records(
         assert span.lba not in data
         assert FileSpan(span.lba, 0, 2, None, "link") in spans
     assert len(data) + len(controls) == item.extra_data["sectors"]
+    mapped_data, mapped_controls = controller.get_file_map_units(item.path)
+    assert set(mapped_data) == data
+    assert mapped_controls == [span.lba for span in controls]
+    # Index bytes remain visible only to a raw disk search.
+    pattern = BytePattern(fs.disk.inspect_sector(mapped_controls[0]).data[2:20])
+    index = OwnershipIndex(fs, [Entry(item.path, item.name, "/", size=item.size)])
+    assert not index.errors
+    assert not search_contents(fs.disk, index, pattern).matches
+    assert any(
+        hit.parts[0].lba == mapped_controls[0]
+        for hit in search_disk(fs.disk, pattern).matches
+    )
 
 
 def test_invalid_rel_side_pointer_does_not_hide_readable_data():
@@ -146,4 +160,5 @@ def test_invalid_rel_side_pointer_does_not_hide_readable_data():
     path = fs.list_directory("/")[0].path
     spans = list(fs.iter_file_spans(path))
     assert all(s.role != "control" for s in spans)
+    assert fs.get_file_map_units(path) == ([16 * 21], [])
     assert reconstruct(fs, spans) == fs.read_file(path) == b"records"

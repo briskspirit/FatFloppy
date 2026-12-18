@@ -1034,10 +1034,11 @@ class CBMFilesystem(Filesystem):
             "legend": [
                 ("BAM/Header", colors["system"]),
                 ("Directory", colors["directory"]),
-                ("File Data", colors["file"]),
+                ("Allocated", colors["file"]),
                 ("Free", colors["free"]),
             ],
             "get_sector_type": get_sector_type,
+            "control_label": "REL index",
             "allocation_unit_size_sectors": 1,
             "first_data_sector": 0,
             "type_color_map": colors,
@@ -1908,32 +1909,48 @@ class CBMFilesystem(Filesystem):
                 yield FileSpan(lba, 2 + used, PAYLOAD - used, None, "slack")
 
         if file_type == 4:
-            # A broken REL index must not hide its independently readable data.
-            seen = set(chain)
-            try:
-                for track, sector in self._iter_side_sectors(entry[0x15], entry[0x16]):
-                    if (track, sector) in seen:
-                        raise ValueError(f"Repeated side sector {track}/{sector}")
-                    seen.add((track, sector))
-                    lba = geometry.sector_lba(track - 1, 0, sector)
-                    yield FileSpan(lba, 0, 2, None, "link")
-                    yield FileSpan(lba, 2, PAYLOAD, None, "control")
-            except (OSError, ValueError) as exc:
-                self.logger.warning("Incomplete REL index for %r: %s", path, exc)
+            for lba in self._rel_index_units(path, entry, chain):
+                yield FileSpan(lba, 0, 2, None, "link")
+                yield FileSpan(lba, 2, PAYLOAD, None, "control")
+
+    def _rel_index_units(
+        self, path: str, entry: bytes, chain: list[tuple[int, int]]
+    ) -> Iterator[int]:
+        """A broken REL index must not hide or relabel readable data."""
+        seen = set(chain)
+        try:
+            for track, sector in self._iter_side_sectors(entry[0x15], entry[0x16]):
+                if (track, sector) in seen:
+                    raise ValueError(f"Repeated side sector {track}/{sector}")
+                seen.add((track, sector))
+                yield self.disk.physical_format.sector_lba(track - 1, 0, sector)
+        except (OSError, ValueError) as exc:
+            self.logger.warning("Incomplete REL index for %r: %s", path, exc)
 
     def get_file_allocation_units(self, path: str) -> list[int]:
+        return self.get_file_map_units(path)[0]
+
+    def get_file_map_units(self, path: str) -> tuple[list[int], list[int]]:
+        """Resolve payload and separate index blocks in one chain walk."""
         try:
             part, inner = self._resolve(path)
             if part is not None:
-                return self._sub_fs(part).get_file_allocation_units("/" + inner)
+                return self._sub_fs(part).get_file_map_units("/" + inner)
             _t, _s, _k, entry = self._find_entry(path)
-            if (entry[2] & 0x0F) == 5:
+            file_type = entry[2] & 0x0F
+            if file_type == 5:
                 blocks = self._partition_ts_list(entry)
             else:
                 blocks = self._follow_chain(entry[3], entry[4])
-            return [self.layout.linear_index(t, s) for t, s in blocks]
+            data = [self.layout.linear_index(t, s) for t, s in blocks]
+            controls = (
+                list(self._rel_index_units(path, entry, blocks))
+                if file_type == 4
+                else []
+            )
+            return data, controls
         except (FileNotFoundError, NotADirectoryError, ValueError):
-            return []
+            return [], []
 
     def write_file(self, path: str, data: bytes) -> None:
         """Writes a file, with c1541-style type suffixes (',p' PRG default,
