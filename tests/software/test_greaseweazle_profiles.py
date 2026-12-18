@@ -65,6 +65,35 @@ def test_supported_physical_profiles_have_working_track_definitions():
         assert driver.using_custom_diskdef, name
 
 
+@pytest.mark.parametrize(
+    "name, cylinder, second_id, rotation",
+    [
+        ("cpm_8_sssd_250k_sequential", 0, 2, 1),
+        ("cpm_8_sssd_250k_interleave4", 0, 5, 1),
+        ("cpm_8_ssdd_imsai_mixed", 0, 7, 1),
+        ("cpm_8_ssdd_imsai_mixed", 1, 10, 1),
+        ("ibm_3.5_1.68m", 0, 2, 2),
+        ("ibm_3.5_1.72m", 0, 2, 2),
+    ],
+)
+def test_software_sector_id_is_independent_of_rotational_order(
+    name, cylinder, second_id, rotation
+):
+    profile = FilesystemRegistry.get_all_formats()[name]
+    driver = gw.GreaseweazleDriver(drive_size=profile.media_sizes[0])
+    driver.set_physical_format(profile.physical_format)
+    assert driver.describe_sector(cylinder, 0, 1).sector_id == second_id
+    assert driver.fmt_cls.track_map[cylinder, 0].interleave == rotation
+
+
+def test_software_skew_with_duplicate_ids_cannot_authorize_writes():
+    pf = FilesystemRegistry.get_all_formats()["cpm_8_sssd_250k"].physical_format
+    track = replace(pf.track_formats[0], sector_translation_table=[1] * 26)
+    driver = gw.GreaseweazleDriver(drive_size="8")
+    driver.set_physical_format(replace(pf, track_formats=[track]))
+    assert not driver.using_custom_diskdef
+
+
 def test_detector_ignores_image_only_profile_with_identical_sector_geometry(
     monkeypatch,
 ):

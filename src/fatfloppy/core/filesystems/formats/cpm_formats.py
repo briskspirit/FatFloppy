@@ -168,13 +168,23 @@ def _create_8inch_sssd_variants() -> list[tuple[str, PhysicalFormat]]:
 
     pf_i6 = replace(base)
     pf_i6.track_formats = [
-        replace(base.track_formats[0], interleave=6, sector_translation_table=None)
+        replace(
+            base.track_formats[0],
+            interleave=6,
+            software_interleave=True,
+            sector_translation_table=None,
+        )
     ]
     variants.append(("interleave6", pf_i6))
 
     pf_i4 = replace(base)
     pf_i4.track_formats = [
-        replace(base.track_formats[0], interleave=4, sector_translation_table=None)
+        replace(
+            base.track_formats[0],
+            interleave=4,
+            software_interleave=True,
+            sector_translation_table=None,
+        )
     ]
     variants.append(("interleave4", pf_i4))
 
@@ -213,6 +223,7 @@ def _create_8inch_ssdd_imsai_mixed() -> PhysicalFormat:
                 encoding="FM",
                 rate=250,
                 interleave=6,
+                software_interleave=True,
                 iam_present=True,
                 gap3_bytes=26,
             ),
@@ -226,6 +237,7 @@ def _create_8inch_ssdd_imsai_mixed() -> PhysicalFormat:
                 encoding="MFM",
                 rate=500,
                 interleave=9,
+                software_interleave=True,
                 iam_present=True,
                 gap3_bytes=54,
             ),

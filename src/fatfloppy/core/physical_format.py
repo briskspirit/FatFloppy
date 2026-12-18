@@ -42,6 +42,8 @@ class TrackFormat:
         iam_present: Whether an Index Address Mark is present.
         gap1_bytes, gap2_bytes, gap3_bytes: Optional gap sizes in bytes.
         cskew, hskew: Optional cylinder and head skew values.
+        software_interleave: The controller reads translated sector IDs from
+            a sequential recording instead of spacing IDs around the track.
     """
 
     track_start: int
@@ -61,6 +63,12 @@ class TrackFormat:
     gap3_bytes: Optional[int] = None
     cskew: Optional[int] = None
     hskew: Optional[int] = None
+    software_interleave: bool = False
+
+    @property
+    def rotational_interleave(self) -> Optional[int]:
+        """Spacing of sector IDs on the medium, independent of software skew."""
+        return 1 if self.software_interleave else self.interleave
 
     def __post_init__(self):
         """

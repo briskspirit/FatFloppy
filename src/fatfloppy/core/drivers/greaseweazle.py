@@ -231,7 +231,11 @@ def create_greaseweazle_diskdef(
             track_def.add_param("bps", str(tf.bytes_per_sector))
             track_def.add_param("rate", str(tf.rate))
             track_def.add_param("rpm", str(physical_format.rpm))
-            track_def.add_param("interleave", str(tf.interleave))
+            if tf.software_interleave and sorted(tf.sector_translation_table) != list(
+                range(tf.id_start, tf.id_start + tf.sectors_per_track)
+            ):
+                raise ValueError("Software interleave must map each sector ID once")
+            track_def.add_param("interleave", str(tf.rotational_interleave))
             track_def.add_param("id", str(tf.id_start))
             track_def.add_param("iam", "yes" if tf.iam_present else "no")
 
@@ -784,10 +788,9 @@ class GreaseweazleDriver(DiskIODriver):
         """
         Maps a 0-based logical sector index to its on-disk IDAM id.
 
-        The project contract delivers 0-based logical sector indices to drivers
-        (see Disk.read_sector). The Greaseweazle codec stamps sector ids
-        sequentially from id_start and handles interleave as a physical
-        placement concern, so the logical->id map is the linear id_start + index.
+        Ordinary rotational interleave affects only the positions of IDs on
+        the track. Software-interleaved CP/M profiles instead translate the
+        requested logical sector to an ID on a sequential track.
 
         Args:
             cylinder: The cylinder number.
@@ -800,9 +803,10 @@ class GreaseweazleDriver(DiskIODriver):
         id_start = 1
         if self.physical_format:
             with contextlib.suppress(ValueError):
-                id_start = self.physical_format.get_track_format(
-                    cylinder, head
-                ).id_start
+                tf = self.physical_format.get_track_format(cylinder, head)
+                if tf.software_interleave:
+                    return tf.logical_to_physical_sector(logical_sector)
+                id_start = tf.id_start
         return id_start + logical_sector
 
     def describe_sector(self, cylinder: int, head: int, sector: int) -> SectorMetadata:
@@ -1107,7 +1111,7 @@ class GreaseweazleDriver(DiskIODriver):
                     tf.id_start,
                     tf.bytes_per_sector,
                     tf.sectors_per_track,
-                    tf.interleave,
+                    tf.rotational_interleave,
                     tf.iam_present,
                     tf.gap1_bytes,
                     tf.gap2_bytes,

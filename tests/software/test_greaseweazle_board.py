@@ -1,5 +1,8 @@
 """Exercise a complete disk session through the unmocked Greaseweazle USB client."""
 
+from dataclasses import replace
+from pathlib import Path
+
 import pytest
 
 from fatfloppy.core.controller import DiskController
@@ -16,13 +19,9 @@ def _seed(tmp_path, profile, contents):
     assert source.format_disk_media(profile, file_path=str(path))
     assert source.write_file("/HELLO.TXT", contents)
     geometry = source.physical_format
-    # IMG storage may be interleaved. The board accepts sector-ID order.
-    data = b"".join(
-        source.disk.read_sector(*geometry.sector_chs(lba), strict=True)
-        for lba in range(geometry.total_sectors)
-    )
     source.close_disk()
-    return geometry, data
+    # IMG bytes already occupy physical sector-ID order on these disks.
+    return geometry, path.read_bytes()
 
 
 @pytest.mark.parametrize(
@@ -89,11 +88,27 @@ def test_double_step_reads_40_track_disk_in_360_rpm_drive(monkeypatch, tmp_path)
     assert not board.writes
 
 
+def _sequential_recording(pf):
+    """Record sector IDs 1..26 around the spindle without any BIOS skew."""
+    return replace(
+        pf,
+        track_formats=[
+            replace(
+                tf,
+                interleave=1,
+                sector_translation_table=None,
+                software_interleave=False,
+            )
+            for tf in pf.track_formats
+        ],
+    )
+
+
 def test_mixed_fm_mfm_cpm_round_trip(monkeypatch, tmp_path):
     name = "cpm_8_ssdd_imsai_mixed"
     original = bytes(range(128)) * 5
     pf, image = _seed(tmp_path, name, original)
-    board = SimulatedBoard(monkeypatch, pf, image, drive="0")
+    board = SimulatedBoard(monkeypatch, _sequential_recording(pf), image, drive="0")
     c = DiskController()
     assert c.open_disk(None, "physical", "0", "8", allow_physical_writes=True)
     assert c.detect_format()[0] == name
@@ -103,6 +118,55 @@ def test_mixed_fm_mfm_cpm_round_trip(monkeypatch, tmp_path):
     assert board.reads[0, 0] and board.writes
     assert c.open_disk(None, "physical", "0", "8")
     assert c.read_file("/HELLO.TXT") == original[::-1]
+    c.close_disk()
+
+
+@pytest.mark.parametrize(
+    "filename, name, count",
+    [
+        ("disk1.img", "cpm_8_sssd_250k_interleave6", 30),
+        ("disk17.imd", "cpm_8_ssdd_imsai_mixed", 36),
+    ],
+)
+def test_cpm_software_skew_preserves_real_files(monkeypatch, filename, name, count):
+    path = Path(__file__).parents[1] / "resources" / "CPM" / filename
+    image = DiskController()
+    assert image.open_disk(str(path))
+    expected = {
+        f["name"]: image.read_file("/" + f["name"]) for f in image.list_directory()
+    }
+    assert len(expected) == count and None not in expected.values()
+    pf = _sequential_recording(image.physical_format)
+    if path.suffix == ".imd":
+        # Take the records directly by ID. Using filesystem-level reads to
+        # seed the board would silently apply the skew before the test began.
+        assert all(
+            list(t.sector_num_map) == list(range(1, 27))
+            for t in image.driver.tracks.values()
+        )
+        data = b"".join(
+            image.driver._read_original_sector(cyl, 0, sector_id)
+            for cyl in range(pf.cylinders)
+            for sector_id in range(1, 27)
+        )
+    else:
+        data = path.read_bytes()
+    image.close_disk()
+
+    board = SimulatedBoard(monkeypatch, pf, data)
+    c = DiskController()
+    assert c.open_disk(None, "physical", "A", "8", allow_physical_writes=True)
+    assert c.detect_format()[0] == name
+    assert {f["name"] for f in c.list_directory()} == expected.keys()
+    assert not board.writes
+    assert c.write_file("/NEWTEST.TXT", b"T" * 512)
+    c.close_disk()
+    assert board.writes
+
+    assert c.open_disk(None, "physical", "A", "8")
+    assert c.read_file("/NEWTEST.TXT") == b"T" * 512
+    for filename, original in expected.items():
+        assert c.read_file("/" + filename) == original, filename
     c.close_disk()
 
 
