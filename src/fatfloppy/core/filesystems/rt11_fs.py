@@ -46,12 +46,13 @@ as reads.
 """
 
 import datetime
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from typing import Any, ClassVar, Optional
 
 from ..disk import Disk
 from ..format_profile import FormatProfile
+from ..ownership import FileSpan
 from ..physical_format import PhysicalFormat
 from ..rt11_layout import (
     BLOCK_SIZE,
@@ -474,7 +475,8 @@ class RT11Filesystem(Filesystem):
             raise FileNotFoundError(f"RT-11 has no directories: {path}")
         return [self._entry_to_fileinfo(entry) for entry in self._live_entries()]
 
-    def read_file(self, path: str) -> bytes:
+    def _file_blocks(self, path: str) -> range:
+        """Resolve a contiguous file, including any RT-11 prefix blocks."""
         self._initialize()
         entry = self._find_entry(path)
         end = entry.start_block + entry.length
@@ -483,11 +485,21 @@ class RT11Filesystem(Filesystem):
                 f"{path}: blocks {entry.start_block}-{end - 1} overrun the "
                 f"{self._total_blocks}-block volume"
             )
-        # Contiguous run; prefix (E.PRE) blocks are part of it and returned
-        # raw, like PUTR does. The PRE attribute flags such files.
-        return b"".join(
-            self._read_block(block) for block in range(entry.start_block, end)
-        )
+        return range(entry.start_block, end)
+
+    def read_file(self, path: str) -> bytes:
+        return b"".join(self._read_block(block) for block in self._file_blocks(path))
+
+    def iter_file_spans(self, path: str) -> Iterator[FileSpan]:
+        """Expand full 512-byte blocks in the mounted view's sector order."""
+        geometry = self.disk.physical_format
+        offset = 0
+        for block in self._file_blocks(path):
+            for cylinder, head, index in self._block_chs_list(self._view, block):
+                lba = geometry.sector_lba(cylinder, head, index)
+                size = geometry.get_bytes_per_sector(cylinder, head)
+                yield FileSpan(lba, 0, size, offset)
+                offset += size
 
     def get_file_allocation_units(self, path: str) -> list[int]:
         self._initialize()
