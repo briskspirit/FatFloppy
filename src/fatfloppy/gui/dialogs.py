@@ -51,14 +51,17 @@ MITS_RECORDINGS = {
 }
 
 
-def mits_media_hint(recording: str) -> str:
+def mits_media_hint(recording: str, *, double_step: bool = False) -> str:
     if recording == "mits.8":
         return (
             "Use a disk with 32 sector holes plus an index hole. "
             "Check that the adapter passes both signals to the index input. "
-            "Check pin 2 wiring before writing."
+            "Check pin 2 wiring before writing. Drive settings include a Pertec FD400 preset."
         )
-    return "Use a disk with 16 sector holes plus an index hole."
+    media = "Use a disk with 16 sector holes plus an index hole."
+    if double_step:
+        return f"{media} Double stepping also supports 360 RPM drives."
+    return f"{media} Drive settings include an Altair 88-MDS preset."
 
 
 def recording_label(key: str) -> str:
@@ -623,7 +626,8 @@ class DriveSelectionDialog(QDialog):
         if recording in MITS_RECORDINGS:
             tracks = 77 if recording == "mits.8" else 35
             _, layout = MITS_RECORDINGS[recording]
-            self.recording_hint.setText(f"{layout}. {mits_media_hint(recording)}")
+            hint = mits_media_hint(recording, double_step=self.double_step.isChecked())
+            self.recording_hint.setText(f"{layout}. {hint}")
         elif recording:
             if recording in H17_FORMATS:
                 tracks, _ = H17_FORMATS[recording]

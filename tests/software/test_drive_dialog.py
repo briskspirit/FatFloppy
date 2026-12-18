@@ -356,12 +356,16 @@ def test_altair_picker_requires_correct_drive_and_explicit_recording(
         assert (
             "pin 2" in d.recording_hint.text() and "adapter" in d.recording_hint.text()
         )
+        assert "FD400 preset" in d.recording_hint.text()
     else:
+        assert "88-MDS preset" in d.recording_hint.text()
         assert d.double_step.isVisible() and "35-track" in d.double_step.text()
         d.allow_writes.click()
         d.double_step.click()
         assert d.mits_format == recording and not d.allow_writes.isEnabled()
         assert not d.allow_writes.isChecked()
+        assert "360 RPM" in d.recording_hint.text()
+        assert "88-MDS" not in d.recording_hint.text()
     d.size_combo.setCurrentIndex(
         d.size_combo.findData("8" if size == "5.25" else "5.25")
     )
