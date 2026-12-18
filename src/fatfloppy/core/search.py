@@ -6,7 +6,7 @@ from fnmatch import fnmatchcase
 from typing import Optional
 
 from .disk import Disk
-from .ownership import Entry
+from .ownership import Entry, OwnershipIndex
 from .search_pattern import BytePattern
 from .sectors import DecodedSector
 
@@ -149,4 +149,46 @@ def search_disk(
         last_track = track
         if not scanner.feed(sector, 0, info.size):
             break
+    return report
+
+
+def search_contents(
+    disk: Disk,
+    index: OwnershipIndex,
+    pattern: BytePattern,
+    *,
+    progress_callback=None,
+    is_cancelled=None,
+) -> SearchReport:
+    """Follow filesystem order. Never cross holes, slack or file boundaries."""
+    report = SearchReport()
+    scanner = _Scanner(pattern, report)
+    files = [e for e in index.entries.values() if not e.is_dir]
+    for number, entry in enumerate(files):
+        if is_cancelled and is_cancelled():
+            break
+        if progress_callback:
+            progress_callback(
+                number, len(files), f"File {number + 1:,} of {len(files):,}"
+            )
+        scanner.reset()
+        position = 0
+        for span in index.spans_for(entry.path):
+            if span.role != "data" or span.file_offset is None:
+                continue
+            if is_cancelled and is_cancelled():
+                return report
+            if span.file_offset != position:
+                scanner.reset()
+                report.gaps += 1
+            sector = disk.inspect_sector(span.lba)
+            if not scanner.feed(
+                sector, span.sector_offset, span.length, entry, span.file_offset
+            ):
+                return report
+            position = span.file_offset + span.length
+        if entry.path in index.errors or (not position and entry.size):
+            report.skipped_files += 1
+        elif position < entry.size:
+            report.gaps += 1
     return report

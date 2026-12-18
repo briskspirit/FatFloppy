@@ -19,7 +19,11 @@ def browser_entries(root):
         directory, parent = stack.pop()
         for node in parent.children:
             entry = Entry(
-                _node_source_path(directory, node), node.name, directory, node.is_dir
+                _node_source_path(directory, node),
+                node.name,
+                directory,
+                node.is_dir,
+                node.size,
             )
             yield entry
             if node.is_dir:

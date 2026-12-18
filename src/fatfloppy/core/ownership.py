@@ -35,6 +35,7 @@ class Entry:
     name: str
     directory: str
     is_dir: bool = False
+    size: int = 0
 
     @property
     def display_path(self) -> str:
@@ -44,12 +45,14 @@ class Entry:
 class OwnershipIndex:
     """A snapshot of a mounted directory tree. Retain shared allocations."""
 
-    def __init__(self, filesystem, entries: Iterable[Entry]):
+    def __init__(self, filesystem, entries: Iterable[Entry], *, is_cancelled=None):
         self.entries = {entry.path: entry for entry in entries}
         self._spans: dict[str, tuple[FileSpan, ...]] = {}
         self._owners: dict[int, list[tuple[Entry, FileSpan]]] = defaultdict(list)
         self.errors: dict[str, str] = {}
         for entry in self.entries.values():
+            if is_cancelled and is_cancelled():
+                raise InterruptedError("File lookup canceled")
             try:
                 spans = tuple(filesystem.iter_file_spans(entry.path))
                 for span in spans:
