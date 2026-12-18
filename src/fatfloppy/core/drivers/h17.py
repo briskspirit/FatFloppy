@@ -7,6 +7,7 @@ from typing import Any, ClassVar, Optional
 
 from ..format_profile import cpm_profile_hint
 from ..physical_format import PhysicalFormat, TrackFormat
+from ..sectors import SectorMetadata
 from ..utils.atomic_io import atomic_write
 from ..utils.logging_config import get_logger
 from .base_driver import DiskIODriver
@@ -516,6 +517,42 @@ class H17ImageDriver(DiskIODriver):
             return None
         meta = self.sector_metadata.get((cylinder, head, sector))
         return meta.status if meta else None
+
+    def describe_sector(self, cylinder: int, head: int, sector: int) -> SectorMetadata:
+        """Report capture evidence for a zero-based H17 logical address."""
+        meta = self.sector_metadata.get((cylinder, head, sector))
+        if meta is None:
+            return SectorMetadata(sector, frozenset({"missing"}), "No H17 record")
+        if self._inferred_addresses:
+            return SectorMetadata(
+                sector,
+                frozenset({"inferred"}),
+                "Address inferred from H8DB without SecM",
+            )
+
+        flags = set()
+        details = []
+        if meta.offset_to_data < 0 or meta.status & STATUS_SECTOR_UNREADABLE:
+            flags.add("unreadable")
+            details.append("H17 could not locate or read this sector")
+        elif meta.valid_bytes < H17_BYTES_PER_SECTOR:
+            flags.add("truncated")
+            details.append(f"{meta.valid_bytes} of {H17_BYTES_PER_SECTOR} valid bytes")
+        elif meta.offset_to_data + H17_BYTES_PER_SECTOR > len(self.file_data):
+            flags.add("truncated")
+            details.append("Incomplete H17 sector data")
+
+        if meta.status & ~STATUS_SECTOR_UNREADABLE:
+            flags.add("damaged")
+            details.append(f"H17 capture status 0x{meta.status:02X}")
+        if meta.sector != sector:
+            # In v2, the H8DB offset determines the logical address even if
+            # the header contains a different recorded ID.
+            flags.add("damaged")
+            details.append(
+                f"Header ID {meta.sector} differs from logical sector {sector}"
+            )
+        return SectorMetadata(meta.sector, frozenset(flags), " · ".join(details))
 
     def get_sector_volume(self, cylinder: int, head: int, sector: int) -> Optional[int]:
         """
