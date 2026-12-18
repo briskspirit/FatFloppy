@@ -18,6 +18,7 @@ from fatfloppy.gui.progress_dialog import ProgressDialog
 
 from .mits_board import FD400Board, MiniDiskBoard, MITSBoard
 from .sector_fixtures import make_sector_window  # noqa: F401
+from .test_61_editor_transitions import select_file
 
 RESOURCES = Path(__file__).parents[1] / "resources/mits"
 MINI = "synthetic_altair_mini.dsk"
@@ -349,3 +350,132 @@ def test_cancel_mini_capture_drops_partial_floppy_and_preserves_image(
     assert w.write_mits_action.isEnabled() and old.driver.file_path == str(path)
     assert b.closed and not b.motor and not b.selected and b.pin2
     assert len(b.reads) < 35 and not b.writes
+
+
+def _open_for_edit(monkeypatch, w):
+    b = MiniDiskBoard(
+        monkeypatch,
+        mits_geometry("mits.mini"),
+        (RESOURCES / MINI).read_bytes(),
+        drive="2",
+    )
+    picks = _mount(monkeypatch, "mits.mini", writable=True)
+    w.open_physical_floppy()
+    assert w.controller.driver.native_framing
+    assert w.controller.filesystem.filesystem_type == "ALTAIR"
+    assert not w.controller.write_block_reason and w.file_list.acceptDrops()
+    assert not w.write_mits_action.isEnabled()
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    return b, picks
+
+
+def test_mini_text_edit_import_and_delete_survive_a_fresh_capture(
+    browser, monkeypatch, tmp_path
+):
+    w, errors = browser
+    b, picks = _open_for_edit(monkeypatch, w)
+    main = get_ident()
+    threads = []
+    b.before_read = b.before_write = lambda *_: threads.append(get_ident())
+    select_file(w, "HELLO")
+    w.view_file_content()
+    assert not w.text_viewer.isReadOnly()
+    w.text_viewer.setPlainText('10 PRINT "MITS"\n20 END\n')
+    assert w.save_file()
+    edited = b'10 PRINT "MITS"\r\n20 END\r\n'
+    assert not errors and w.controller.read_stored_file("/HELLO") == edited
+
+    game = tmp_path / "GAME"
+    game.write_bytes(bytes(range(256)) * 5)
+    tmp = tmp_path / "TMP"
+    tmp.write_bytes(b"temporary")
+    w.import_multiple_paths([str(game), str(tmp)], "/")
+    assert not errors and w.controller.read_stored_file("/GAME") == game.read_bytes()
+    select_file(w, "TMP")
+    w.delete_selected_items()
+    assert not errors and b.writes and threads and main not in threads
+
+    w.choose_profile_action.trigger()
+    assert not errors and len(picks) == 2 and picks[0][3] and not picks[1][3]
+    assert w.controller.driver.read_only and not w.file_list.acceptDrops()
+    assert w.controller.read_stored_file("/HELLO") == edited
+    assert w.controller.read_stored_file("/GAME") == game.read_bytes()
+    assert "TMP" not in [row["name"] for row in w.controller.list_directory("/")]
+
+
+def test_write_protection_stales_the_mini_capture_but_keeps_unsaved_text(
+    browser, monkeypatch
+):
+    w, errors = browser
+    b, _ = _open_for_edit(monkeypatch, w)
+    select_file(w, "HELLO")
+    w.view_file_content()
+    w.text_viewer.setPlainText("keep this edit")
+    b.write_protected = True
+    assert not w.save_file()
+    assert not b.writes and not b.motor and not b.selected
+    [(_title, text)] = errors
+    assert "Write Protected" in text and "Reopen" in text
+    assert "Reopen" in w.media_label.text()
+    assert not w.controller.filesystem and not w.controller.driver.image_data
+    assert not w.file_list.topLevelItemCount() and not w.file_list.acceptDrops()
+    assert w.close_disk_action.isEnabled() and w.choose_profile_action.isEnabled()
+    assert not w.search.action.isEnabled() and not w.sectors.go_action.isEnabled()
+    assert not w.save_as_action.isEnabled() and not w.write_mits_action.isEnabled()
+    assert not w.save_action.isEnabled() and w.save_copy_action.isEnabled()
+    assert (
+        w.text_viewer.isReadOnly() and w.text_viewer.toPlainText() == "keep this edit"
+    )
+
+
+def test_binary_replacement_crosses_fd400_write_current_boundary(
+    browser, monkeypatch, tmp_path
+):
+    from PyQt6.QtWidgets import QFileDialog
+
+    from .test_altair_fs import AltairDisk, entry
+
+    w, errors = browser
+    disk = AltairDisk()
+    disk.frame(disk.directory, 0, data=entry(b"GAME", 42, 0) + b"\xff")
+    # Sequential chains can skip slots. Odd sectors occupy the other half-track.
+    for track in (42, 43):
+        disk.frame(track, 0, 1, bytes(128), (track, 1))
+        disk.frame(track, 1, 1, bytes(128), (43, 0) if track == 42 else (0, 0))
+    b = FD400Board(
+        monkeypatch,
+        mits_geometry("mits.8"),
+        bytes(disk.raw),
+        drive="2",
+        cold=True,
+        tg43=True,
+    )
+    _mount(monkeypatch, "mits.8", writable=True)
+    w.open_physical_floppy()
+    assert not errors and not w.controller.write_block_reason
+    assert w.controller.read_stored_file("/GAME") == bytes(512)
+    game = tmp_path / "game.bin"
+    payload = b"".join(bytes([i]) * 128 for i in range(1, 5))
+    game.write_bytes(payload)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(game), ""))
+    item = select_file(w, "GAME")
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.No
+    )
+    w.file_manager.replace_from_computer(item.node)
+    assert not errors and not b.writes
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    w.file_manager.replace_from_computer(item.node)
+    assert not errors and b.pin2 and not b.motor
+    assert b.pin2_at_write == [(43, False), (42, True)]
+    for i, track in enumerate((42, 43)):
+        raw = b.recorded_track(track, 0)
+        assert (
+            raw[7:135] + raw[17 * 137 + 7 : 17 * 137 + 135]
+            == payload[i * 256 : (i + 1) * 256]
+        )
+    assert w.controller.read_stored_file("/GAME") == payload
