@@ -2,7 +2,7 @@
 
 from typing import Optional
 
-from PyQt6.QtCore import QSize, Qt
+from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QPalette, QTextCursor
 from PyQt6.QtWidgets import (
     QApplication,
@@ -67,11 +67,6 @@ class SectorInspector(QDockWidget):
         self.setWidget(pane)
         self.sector: Optional[DecodedSector] = None
         self.clear()
-
-    def sizeHint(self) -> QSize:  # noqa: N802
-        size = super().sizeHint()
-        size.setHeight(self.dump.fontMetrics().lineSpacing() * 16 + 105)
-        return size
 
     def copy_hex(self):
         if self.sector and self.sector.data is not None:

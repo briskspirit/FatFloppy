@@ -2,6 +2,7 @@
 
 from pathlib import Path
 
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QApplication, QDialog, QFileDialog, QMenu, QMessageBox
 
 from fatfloppy.core.sectors import SectorInfo
@@ -32,6 +33,7 @@ class SectorBrowser:
         toolbar.addAction(self.go_action)
         self.locations = FileLocations(window)
         self.inspector = SectorInspector(window)
+        self._first_inspection = True
         self.inspector.owner.triggered.connect(self.locations.show_owners)
         self.inspect_action = window.view_menu.addAction("Inspect Sector")
         self.inspect_action.setShortcut("Ctrl+I")
@@ -136,6 +138,13 @@ class SectorBrowser:
                 return
         self.inspector.show()
         self.inspector.raise_()
+        if self._first_inspection and not self.inspector.isFloating():
+            self._first_inspection = False
+            files = self.window.file_list_dock
+            if not self.window.restore_layout_action.isChecked():
+                self.window.resizeDocks(
+                    [files, self.inspector], [5, 4], Qt.Orientation.Vertical
+                )
         self._read(lba)
 
     def _read(self, lba):
