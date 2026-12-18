@@ -128,7 +128,7 @@ def test_write_and_read_punched_blank(monkeypatch, recording):
     assert board.hard_sector_ticks == [int(board.ticks / 10)] * n
     assert board.closed and not board.motor and not board.selected
     assert len(board.writes) == n and set(board.writes.values()) == {1}
-    assert sum(board.reads.values()) == 1 + 2 * n
+    assert sum(board.reads.values()) == 1 + 3 * n
     # Decode the retained magnetic transitions with the simulator's independent decoder.
     order = [(i, 0) for i in range(35)]
     if n == 70:
@@ -259,3 +259,30 @@ def test_older_firmware_can_read_but_never_issues_writes(monkeypatch):
         c.import_file("/", "NEW", b"hello")
     c.close_disk()
     assert not board.writes and board.motor_starts == 1 and board.closed
+
+
+@pytest.mark.parametrize("recording", ["northstar.fm.ss", "northstar.mfm.ss"])
+def test_writes_check_fb_timing_even_when_every_byte_decodes(monkeypatch, recording):
+    driver, board, data = _drive(monkeypatch, recording, blank=True)
+    driver.read_only = False
+    board.passive_writes = True
+    # A 0.55% slowdown *during* a track advances its last FB sync by
+    # almost 1 ms. GW can still find it with a whole-sector search.
+    board.before_write = lambda *_: board.set_rpm(298.35)
+    with pytest.raises(OSError, match="sync timing"):
+        driver.write_northstar_disk(data, confirm_overwrite=True)
+    assert board.closed and len(board.writes) == 1
+
+
+def test_fresh_spindle_measurement_at_each_write(monkeypatch):
+    driver, board, data = _drive(monkeypatch, blank=True)
+    driver.read_only = False
+
+    def speed_changed(c, _head):
+        if c == 34 and not board.writes:
+            board.set_rpm(298.35)
+
+    board.before_read = speed_changed
+    driver.write_northstar_disk(data, confirm_overwrite=True)
+    assert len(board.writes) == 35
+    assert board.hard_sector_ticks == [int(board.ticks / 10)] * 35

@@ -45,6 +45,36 @@ def identify_northstar(flux, double_step: bool) -> int:
     )
 
 
+def _verify_sync(track, flux):
+    """Check new records against their physical holes, not just decoded bytes.
+
+    The MDS-A-D starts writing after a 96 µs command window and a reader
+    starts locking its PLL partway through the zero preamble. Nominal FB
+    is at 1120 µs (GW writes at ~1088 µs). This is a conservative software
+    acceptance band around those targets, not a specified controller limit.
+    """
+    from greaseweazle.track import PLLTrack
+
+    raw = PLLTrack(clock=track.clock, data=flux, time_per_rev=track.time_per_rev)
+    if not raw.revolutions:
+        raise OSError("Missing North Star revolution during timing verification")
+    for rev, turn in enumerate(raw.revolutions):
+        bits, times = raw.get_revolution(rev)
+        start = 0
+        for sector, count in enumerate(turn.hardsector_bits):
+            offset = bits[start : start + count].find(track.sync)
+            # GW's sync pattern starts one 16-cell zero byte before FB.
+            delay = sum(times[start : start + offset + 16]) if offset >= 0 else 0
+            # Compare at nominal 300 RPM, independent of readback drive speed.
+            if not 0.0008 <= delay <= 0.0014:
+                raise OSError(
+                    f"North Star sync timing failed on cylinder {track.cyl}, "
+                    f"head {track.head}, sector {sector} ({delay * 1e6:.0f} µs). "
+                    "Check spindle speed and the sector holes."
+                )
+            start += count
+
+
 class NorthStarDrive:
     """One uninterrupted operation using the pinned controller codec."""
 
@@ -74,16 +104,18 @@ class NorthStarDrive:
         self.board.seek(cylinder * (2 if self.double_step else 1), head)
         return cylinder, head
 
-    def read_track(self, logical):
+    def _read_flux(self):
+        # Bound the request in firmware too. If the index signal drops
+        # out after the first pulse, flux data can still arrive over USB.
+        flux = self.board.read_track(revs=_PULSES, ticks=self.board.sample_freq // 2)
+        if identify_northstar(flux, self.double_step) != self.rpm:
+            raise OSError("North Star drive speed changed during capture")
+        return flux
+
+    def read_track(self, logical, *, verify_timing=False):
         cylinder, head = self._seek(logical)
         for attempt in range(2):
-            # Bound the request in firmware too. If the index signal drops
-            # out after the first pulse, flux data can still arrive over USB.
-            flux = self.board.read_track(
-                revs=_PULSES, ticks=self.board.sample_freq // 2
-            )
-            if identify_northstar(flux, self.double_step) != self.rpm:
-                raise OSError("North Star drive speed changed during capture")
+            flux = self._read_flux()
             if not flux.list:
                 raise OSError(f"No recorded flux on cylinder {cylinder}, head {head}")
             # Never use the codec's BAD SECTOR padding, nor carry recovered
@@ -93,6 +125,8 @@ class NorthStarDrive:
             if not track.nr_missing():
                 data = b"".join(track.sector)
                 if len(data) == self.track_bytes:
+                    if verify_timing:
+                        _verify_sync(track, flux)
                     return data
             if not attempt:
                 drive_activity(f"Retrying cylinder {cylinder}, head {head}")
@@ -128,15 +162,19 @@ class NorthStarDrive:
         track = self.definition.mk_track(cylinder, head)
         if len(data) != self.track_bytes or track.set_img_track(data) != len(data):
             raise ValueError("Incomplete North Star track")
+        # Even a small change in speed during a disk-long operation shifts
+        # the final record relative to its hole. Retime after every seek.
+        timing = self._read_flux()
+        ticks = timing.ticks_per_rev
         flux = track.master_track().flux_for_writeout(cue_at_index=True)
         # Unlike an IBM index, the firmware must recognize the *second*
         # short interval as sector zero. The parameter is one sector period.
         self.write_started = True
         self.board.write_track(
-            flux_list=drive_intervals(flux, self.ticks),
+            flux_list=drive_intervals(flux, ticks),
             cue_at_index=True,
             terminate_at_index=True,
-            hard_sector_ticks=int(self.ticks / 10),
+            hard_sector_ticks=int(ticks / 10),
         )
 
     def _record(self, data, tracks, *, completed=0):
@@ -151,14 +189,16 @@ class NorthStarDrive:
             self._write_track(logical, payload)
             completed += 1
             drive_activity(f"Verifying {location}", completed, total)
-            if self.read_track(logical) != payload:
+            if self.read_track(logical, verify_timing=True) != payload:
                 raise OSError(f"North Star write verification failed on {location}")
             completed += 1
         for logical in range(self.geometry.cylinders):
             cylinder, head = northstar_ch(logical, self.geometry.logical_view_sides)
             location = f"cylinder {cylinder}, head {head}"
             drive_activity(f"Final check of {location}", completed, total)
-            if self.read_track(logical) != self._track_data(data, logical):
+            if self.read_track(
+                logical, verify_timing=logical in tracks
+            ) != self._track_data(data, logical):
                 raise OSError(f"Final North Star verification failed on {location}")
             completed += 1
         drive_activity("North Star disk verified", completed, total)
