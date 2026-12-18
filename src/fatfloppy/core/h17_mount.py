@@ -126,18 +126,28 @@ def detect_h17_capture(disk, driver):
 
 def can_write_h17(driver, filesystem) -> bool:
     """Require a matching recording, layout and complete, consistent catalog."""
-    from .filesystems.cpm_fs import CPMFilesystem
-    from .filesystems.hdos_fs import HDOSFilesystem
-
     if (
         not is_h17_drive(driver)
-        or not isinstance(filesystem, (HDOSFilesystem, CPMFilesystem))
+        or not filesystem
         or filesystem.disk.driver is not driver
         or filesystem.disk.physical_format != driver.physical_format
     ):
         return False
     try:
-        recording = H17Recording.from_driver(driver)
+        return valid_h17_catalog(H17Recording.from_driver(driver), filesystem)
+    except (OSError, ValueError):
+        return False
+
+
+def valid_h17_catalog(recording: H17Recording, filesystem) -> bool:
+    """Apply the same allocation checks to a physical capture and its edited copy."""
+    from .filesystems.cpm_fs import CPMFilesystem
+    from .filesystems.hdos_fs import HDOSFilesystem
+
+    if not isinstance(filesystem, (HDOSFilesystem, CPMFilesystem)):
+        return False
+    geometry = filesystem.disk.physical_format
+    try:
         if isinstance(filesystem, CPMFilesystem):
             config = bios_cpm_config(filesystem.disk)
             return (
@@ -146,12 +156,12 @@ def can_write_h17(driver, filesystem) -> bool:
                 and filesystem.dpb == config
                 and not any(recording.volumes)
             )
-        if not confirmed_hdos(recording.data, driver.physical_format):
+        if not confirmed_hdos(recording.data, geometry):
             return False
         filesystem._prepare_mutation()
         # H17 cylinder zero uses volume zero. A distribution disk may use
         # zero everywhere, including the HDOS label itself.
-        first = driver.physical_format.heads * 10
+        first = geometry.heads * 10
         return recording.volumes == bytes(first) + bytes(
             [filesystem.label.volume_number]
         ) * (len(recording.volumes) - first)

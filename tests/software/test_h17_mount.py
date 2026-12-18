@@ -18,6 +18,8 @@ from fatfloppy.core.h17_mount import (
 from fatfloppy.core.h17_recording import H17Recording, h17_geometry
 from fatfloppy.core.image_verification import inventory
 
+from .h17_board import H17Board
+
 _RESOURCES = Path(__file__).parents[1] / "resources"
 _HDOS = _RESOURCES / "HDOS" / "HDOS_2-0_TEST.h17disk"
 _CPM = _RESOURCES / "cpm_h17" / "cpm22_h17_disk_1.h17disk"
@@ -294,3 +296,144 @@ def test_h17_export_rejects_changed_headers_before_publication(
     assert target.read_bytes() == b"prior"
     assert H17Recording.from_driver(c.driver) == recording and c.driver.initialized
     assert list(tmp_path.iterdir()) == [target]
+
+
+@pytest.fixture
+def applied(monkeypatch):
+    records = []
+
+    def apply(driver, replacement):
+        assert not driver.read_only and not driver.write_block_reason
+        records.append(replacement)
+        driver.image_data = replacement
+
+    monkeypatch.setattr(GreaseweazleDriver, "apply_h17_image", apply)
+    return records
+
+
+@pytest.mark.parametrize(
+    "source,remove,reserved", [("CPM", "/U0:ASM.COM", 30), ("HDOS", "/KEEP.TXT", 10)]
+)
+def test_h17_stage_each_edit_preserving_headers_and_other_files(
+    mount, applied, tmp_path, source, remove, reserved
+):
+    recording = _recording(_CPM) if source == "CPM" else _double_sided(tmp_path, 40)
+    recording = replace(
+        recording, order=bytes(reversed(range(10))) * (len(recording.order) // 10)
+    )
+    c = mount(recording, writable=True)
+    expected = inventory(c.filesystem)
+    del expected[remove]
+    assert c.delete_item(remove)
+    assert c.import_file("/", "NEW.TXT", b"initial")
+    assert c.read_file("/NEW.TXT").startswith(b"initial")
+    assert c.write_file("/NEW.TXT", b"replacement")
+    assert c.read_file("/NEW.TXT").startswith(b"replacement")
+    assert len(applied) == 3
+    assert all(
+        item[: reserved * 256] == recording.data[: reserved * 256] for item in applied
+    )
+    assert not c.pending_physical_writes and not c.write_block_reason
+    target = tmp_path / "edited.h17disk"
+    assert c.export_disk(str(target), "H17")
+    assert _recording(target) == replace(recording, data=applied[-1])
+    actual = inventory(c.filesystem)
+    del actual["/U0:NEW.TXT" if source == "CPM" else "/NEW.TXT"]
+    assert actual == expected
+
+
+def test_h17_preflight_detects_corrupt_edited_catalog_before_drive_writes(
+    mount, applied, monkeypatch, tmp_path
+):
+    protected = mount(_recording(_HDOS), writable=True)
+    with pytest.raises(PermissionError, match="write-protected"):
+        protected.delete_item("/ASM.ABS")
+    original = _double_sided(tmp_path, 40)
+    c = mount(original, writable=True)
+    check = c._check_h17_copy
+
+    def changed_copy(path, recording):
+        copy = check(path, recording)
+        if recording.data != original.data:
+            # Force the final allocation check to see a conflicting chain.
+            def corrupt():
+                raise OSError("Corrupt GRT")
+
+            monkeypatch.setattr(copy.filesystem, "_prepare_mutation", corrupt)
+        return copy
+
+    monkeypatch.setattr(c, "_check_h17_copy", changed_copy)
+    with pytest.raises(OSError, match="allocation map"):
+        c.delete_item("/KEEP.TXT")
+    assert not applied
+    assert H17Recording.from_driver(c.driver) == original
+    assert c.read_file("/KEEP.TXT") and not c.write_block_reason
+
+
+def test_h17_failed_physical_apply_invalidates_files_and_exports(
+    mount, monkeypatch, tmp_path
+):
+    recording = _recording(_CPM_I)
+    c = mount(recording, writable=True)
+
+    def failed_write(_data):
+        raise OSError("Changed media")
+
+    monkeypatch.setattr(c.driver, "apply_h17_image", failed_write)
+    with pytest.raises(OSError, match="Changed media"):
+        c.import_file("/", "NEW.TXT", b"test")
+    assert not c.filesystem and c.write_block_reason and not c.pending_physical_writes
+    assert c.disk.inspect_sector(0).data is None
+    target = tmp_path / "stale.h17disk"
+    with pytest.raises(OSError, match="Reopen"):
+        c.export_disk(str(target), "H17")
+    assert not target.exists()
+
+
+def test_stock_cpm_edit_survives_usb_flux_and_preserves_shuffled_slots(monkeypatch):
+    order = bytes([1, 3, 5, 7, 9, 0, 2, 4, 6, 8]) * 40
+    recording = replace(_recording(_CPM_I), order=order)
+    board = H17Board(
+        monkeypatch,
+        h17_geometry(recording.format),
+        recording.data,
+        order=order,
+        volumes=recording.volumes,
+        tracks=recording.tracks,
+        first_sector=8,
+        drive="1",
+    )
+    c = DiskController()
+    try:
+        assert c.open_disk(
+            "simulated",
+            "physical",
+            drive_size="5.25",
+            drive_letter="1",
+            h17_format=recording.format,
+            allow_physical_writes=True,
+        ), c.last_open_error
+        assert H17Recording.from_driver(c.driver) == recording
+        prior = inventory(c.filesystem)
+        assert c.import_file("/", "NEW.TXT", b"p" * 384)
+        assert c.read_stored_file("/NEW.TXT") == b"p" * 384
+        current = inventory(c.filesystem)
+        del current["/U0:NEW.TXT"]
+        assert current == prior
+        changed = {
+            (track, 0)
+            for track in range(40)
+            if recording.data[track * 2560 : (track + 1) * 2560]
+            != c.driver.image_data[track * 2560 : (track + 1) * 2560]
+        }
+        assert changed and board.writes == dict.fromkeys(changed, 1)
+        assert all(track >= 3 for track, _ in changed)
+        assert (
+            b"".join(board.recorded_track(i, 0) for i in range(40))
+            == c.driver.image_data
+        )
+        for track, head in changed:
+            headers = board.recorded_headers(track, head)
+            assert bytes(h[2] for h in headers) == order[track * 10 : (track + 1) * 10]
+    finally:
+        c.close_disk()

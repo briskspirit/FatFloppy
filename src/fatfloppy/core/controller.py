@@ -17,7 +17,7 @@ from .drivers.base_driver import image_publication
 from .filesystem_factory import create_filesystem, get_filesystem_class_by_type
 from .filesystems.fs_base import Filesystem
 from .format_profile import FormatProfile
-from .h17_mount import is_h17_drive
+from .h17_mount import can_write_h17, is_h17_drive, valid_h17_catalog
 from .h17_recording import H17Recording
 from .image_verification import conversion_payload, inventory, verify_conversion
 from .northstar_mount import can_write_northstar, capture_bytes, is_northstar_drive
@@ -1036,7 +1036,9 @@ class DiskController:
     def _requires_archive_verification(self) -> bool:
         # These profiles require the original hard-sector container. Mutating
         # a single sector outside a transaction could change format detection.
-        return getattr(self.physical_format, "read_only_image", None) in (
+        return is_h17_drive(self.driver) or getattr(
+            self.physical_format, "read_only_image", None
+        ) in (
             "IMG",
             "MITS_DSK",
         )
@@ -1078,8 +1080,8 @@ class DiskController:
         nested_target = self._write_target.get()
         if nested_target is not None:
             return operation(nested_target) is not False
-        if is_northstar_drive(self.driver):
-            return self._mutate_northstar(operation)
+        if is_northstar_drive(self.driver) or is_h17_drive(self.driver):
+            return self._mutate_capture(operation)
         if self.driver.driver_category == "physical":
             return operation(self.filesystem) is not False
         original_driver = self.driver
@@ -1145,39 +1147,70 @@ class DiskController:
             self.logger.warning(f"Image saved, but staging cleanup failed: {exc}")
         return True
 
-    def _mutate_northstar(
+    def _mutate_capture(
         self, operation: Callable[[Filesystem], Optional[bool]]
     ) -> bool:
-        """Validate a complete NSI edit before asking the drive to write any track."""
+        """Validate a hard-sector edit before asking the drive to write any track."""
         driver = self.driver
         filesystem = self.filesystem
-        original = capture_bytes(driver)
-        with tempfile.TemporaryDirectory(prefix=".fatfloppy-nsi-") as staging_dir:
-            staged = Path(staging_dir) / "capture.nsi"
-            candidate = self._open_northstar_copy(staged, original)
+        heath = is_h17_drive(driver)
+        snapshot = H17Recording.from_driver if heath else capture_bytes
+        can_write = can_write_h17 if heath else can_write_northstar
+        original = snapshot(driver)
+        with tempfile.TemporaryDirectory(prefix=".fatfloppy-capture-") as staging_dir:
+            if heath:
+                staged = Path(staging_dir) / "capture.h17disk"
+                original.save(staged)
+                candidate = self._check_h17_copy(staged, original)
+            else:
+                staged = Path(staging_dir) / "capture.nsi"
+                candidate = self._open_northstar_copy(staged, original)
             try:
-                # The regular NSI transaction also reopens the *edited* image
-                # and verifies its complete bytes, filesystem and allocation map.
                 if not candidate._mutate(operation):
                     return False
-                replacement = candidate.driver.image_bytes()
+                if heath:
+                    # The independently reopened copy must preserve every
+                    # recorded header, slot position and reserved system byte.
+                    edited = H17Recording.from_driver(candidate.driver)
+                    reserved = (30 if filesystem.filesystem_type == "CPM" else 10) * 256
+                    if (
+                        edited != replace(original, data=edited.data)
+                        or edited.data[:reserved] != original.data[:reserved]
+                    ):
+                        raise OSError(
+                            "H17 headers or system tracks changed during editing"
+                        )
+                    check = self._check_h17_copy(staged, edited)
+                    try:
+                        if not valid_h17_catalog(edited, check.filesystem):
+                            raise OSError(
+                                "Could not validate the edited H17 allocation map"
+                            )
+                    finally:
+                        check.close_disk()
+                else:
+                    # NSI's own image transaction already checks a fresh reopen.
+                    edited = candidate.driver.image_bytes()
             finally:
                 candidate.close_disk()
 
         if (
             self.driver is not driver
             or self.filesystem is not filesystem
-            or capture_bytes(driver) != original
+            or snapshot(driver) != original
         ):
             raise OSError("The active disk changed during the operation")
         self._require_writable()
         try:
-            driver.apply_northstar_image(replacement)
+            if heath:
+                driver.apply_h17_image(edited.data)
+            else:
+                driver.apply_northstar_image(edited)
             refreshed = self._create_filesystem_with_config()
-            if capture_bytes(driver) != replacement or not can_write_northstar(
-                driver, refreshed
-            ):
-                raise OSError("Could not verify the updated North Star disk")
+            if snapshot(driver) != edited or not can_write(driver, refreshed):
+                raise OSError(
+                    "Could not verify the updated disk. Reopen it to check its contents."
+                )
             self.filesystem = refreshed
         except Exception:
             # A partial physical write cannot be rolled back or retried safely.
