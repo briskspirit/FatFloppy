@@ -421,13 +421,21 @@ class GreaseweazleDriver(DiskIODriver):
 
         # Validate every affected track before changing any part of the medium.
         prepared = {}
-        tracks = self.dirty_tracks if self._formatting else self.dirty_tracks | {(0, 0)}
+        tracks = set(self.dirty_tracks)
+        if not self._formatting:
+            tracks.add((0, 0))
+            # Identical boot tracks are common. Recheck at most one more
+            # previously read track (often the directory) for a disk swap.
+            for track_id, data in self.track_data.items():
+                if data and track_id != (0, 0) and track_id not in self._pending_marks:
+                    tracks.add(track_id)
+                    break
         for cylinder, head in sorted(tracks):
             try:
                 if (cylinder, head) in self.dirty_tracks:
                     prepared[cylinder, head] = self._prepare_track(cylinder, head)
                 else:
-                    self._inspect_track(cylinder, head)
+                    self._preflight_track(cylinder, head)
             except Exception as error:
                 raise OSError(
                     f"Pre-write scan failed for C:{cylinder} H:{head} ({error})"
@@ -477,6 +485,21 @@ class GreaseweazleDriver(DiskIODriver):
                 raise OSError("Boot parameters disagree with the selected layout")
         return payloads, marks
 
+    def _preflight_track(self, cylinder: int, head: int):
+        """Check the mounted contents before overlaying edits, never on read-back."""
+        payloads, marks = self._inspect_track(cylinder, head)
+        track_id = (cylinder, head)
+        # A failed physical write may have changed *any* sector on that
+        # track. Its complete buffered copy must remain usable for a retry.
+        if not self._formatting and track_id not in self._pending_marks:
+            for sector_id, original in self.track_data.get(track_id, {}).items():
+                if payloads.get(sector_id) != original:
+                    raise OSError(
+                        "Disk contents changed or became unreadable. "
+                        "Check that the original disk is in the drive before retrying."
+                    )
+        return payloads, marks
+
     def _prepare_track(self, cylinder: int, head: int):
         track_id = (cylinder, head)
         dirty = self.dirty_sectors[track_id]
@@ -485,7 +508,7 @@ class GreaseweazleDriver(DiskIODriver):
             ids = range(tf.id_start, tf.id_start + tf.sectors_per_track)
             if dirty.keys() == set(ids):
                 return dict(dirty), dict.fromkeys(ids, ibm.Mark.DAM)
-        intended, marks = self._inspect_track(cylinder, head)
+        intended, marks = self._preflight_track(cylinder, head)
         intended.update(dirty)
         if intended.keys() != marks.keys():
             raise OSError("Unrecovered or unexpected sector IDs")
