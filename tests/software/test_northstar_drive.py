@@ -303,3 +303,21 @@ def test_fit_records_to_nonuniform_holes(monkeypatch, recording):
     driver.initialize()
     assert driver.image_data == data
     driver.close()
+
+
+def test_bad_second_sync_cannot_pass_mfm_verification(monkeypatch):
+    driver, board, data = _drive(monkeypatch, "northstar.mfm.ss", blank=True)
+    driver.read_only = False
+
+    def damage_second_fb(c, h):
+        if board.writes:
+            # Replace the penultimate data bit of the second FB with a clock
+            # transition (F9). Every payload and check byte remains correct.
+            cells = board.tracks[c, h]
+            at = (35 * 16 + 14) * 48  # 24 MHz at 2 µs per cell
+            cells[cells.index(at)] -= 48
+
+    board.before_read = damage_second_fb
+    with pytest.raises(OSError, match="second North Star sync"):
+        driver.write_northstar_disk(data, confirm_overwrite=True)
+    assert len(board.writes) == 1 and board.closed

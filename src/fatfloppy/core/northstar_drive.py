@@ -82,7 +82,12 @@ def _verify_sync(track, flux):
     is at 1120 µs (GW writes at ~1088 µs). This is a conservative software
     acceptance band around those targets, not a specified controller limit.
     """
+    from greaseweazle.codec.ibm.ibm import encode, mfm_encode
     from greaseweazle.track import PLLTrack
+
+    # GW's decoder searches for the first FB and skips over the second.
+    # Require both on a newly written double-density disk.
+    sync = mfm_encode(encode(bytes([0, 0xFB, 0xFB]))) if track.sync_bytes == 2 else None
 
     raw = PLLTrack(clock=track.clock, data=flux, time_per_rev=track.time_per_rev)
     if not raw.revolutions:
@@ -101,6 +106,13 @@ def _verify_sync(track, flux):
                     f"head {track.head}, sector {sector} ({delay * 1e6:.0f} µs). "
                     "Check spindle speed and the sector holes."
                 )
+            if sync is not None:
+                pos = start + offset
+                if bits[pos : pos + 48].tobytes() != sync:
+                    raise OSError(
+                        f"Bad second North Star sync byte on cylinder {track.cyl}, "
+                        f"head {track.head}, sector {sector}"
+                    )
             start += count
 
 
