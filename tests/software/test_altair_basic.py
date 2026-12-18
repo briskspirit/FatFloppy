@@ -93,7 +93,7 @@ def test_inconsistent_load_address_or_truncated_tail_hides_entire_listing():
         _program((10, b"\x91"), (10, b"\x81")),
         _program((65530, b"\x90")),
         _program((10, b"\x91")) + b"junk",
-        _program((10, b"\x91")) + bytes(65536),
+        pytest.param(_program((10, b"\x91")) + bytes(65536), id="oversized-padding"),
         _program((10, b"\xff\x01")),
         _program((10, b"\xb2")),
         _program((10, b"\x10")),
