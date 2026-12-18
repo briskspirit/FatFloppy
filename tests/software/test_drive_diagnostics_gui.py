@@ -3,6 +3,7 @@
 from threading import get_ident
 from unittest.mock import Mock
 
+import pytest
 from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
@@ -17,8 +18,9 @@ from .greaseweazle_board import SimulatedBoard
 from .sector_fixtures import make_sector_window  # noqa: F401
 
 
+@pytest.mark.parametrize("device", ["", "chosen-port"])
 def test_diagnostics_and_retry_keep_current_disk_and_settings(
-    sector_window, monkeypatch
+    sector_window, monkeypatch, device
 ):
     window = sector_window
     c = window.controller
@@ -39,11 +41,12 @@ def test_diagnostics_and_retry_keep_current_disk_and_settings(
         if not calls:
             picker.size_combo.setCurrentIndex(picker.size_combo.findData("5.25"))
             picker.drive_combo.setCurrentIndex(picker.drive_combo.findData("2"))
-            picker.device.setText("simulated")
+            picker.device.setText(device)
             picker.set_drive_settings(timing_presets("5.25")["Tandon TM100-1 / -2"])
             picker.check_head_1.click()
         else:
             assert len(calls) == 1
+            assert picker.device.text() == (device or "simulated")
             assert (
                 picker.drive_settings.motor_ms == 500
                 and picker.check_head_1.isChecked()
@@ -65,6 +68,8 @@ def test_diagnostics_and_retry_keep_current_disk_and_settings(
         dialog.copy_button.click()
         calls.append(clipboard.setText.call_args[0][0])
         if len(calls) == 1:
+            # A retry must still reach the selected port without discovery.
+            monkeypatch.setattr("greaseweazle.tools.util.comports", lambda: [])
             board.no_index = False
             return 1
         return 0
@@ -77,6 +82,7 @@ def test_diagnostics_and_retry_keep_current_disk_and_settings(
     window.drive_diagnostics_action.trigger()
     assert not errors
     warning, report = calls
+    assert (device or "simulated") in report and board.device == (device or "simulated")
     assert "Check these items" in warning and "No index" in warning
     assert "299.5 RPM" in report and "pin 28 low" in report and "C0/H1" in report
     assert "Check these items" not in report

@@ -52,6 +52,7 @@ class DrivePort(Serial):
 class DriveUnit(usb.Unit):
     """Bound index-counted reads even when the USB stream never goes quiet."""
 
+    port_name: str
     _selected_head: Optional[int] = None
     _wait_for_read = False
 
@@ -85,15 +86,17 @@ class DriveUnit(usb.Unit):
         return flux
 
 
-def open_board(device: Optional[str]) -> usb.Unit:
+def open_board(device: Optional[str]) -> DriveUnit:
     """Perform the normal firmware handshake without switching firmware modes."""
+    device = device or discover_board_port().device
     port = DrivePort(
-        device or discover_board_port().device,
+        device,
         timeout=IO_TIMEOUT_SECONDS,
         write_timeout=IO_TIMEOUT_SECONDS,
     )
     try:
         unit = DriveUnit(port)
+        unit.port_name = device
         if unit.update_mode:
             raise OSError(
                 "Greaseweazle is in firmware update mode. Restart it in normal mode."

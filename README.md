@@ -228,7 +228,7 @@ images, are real.
    **Save As…** copies decoded sectors to an image and verifies the result.
    Cancel during copying to stop after the current track and keep the drive open.
 5. Use **File > Close Disk** before changing media. **Reopen with profile…**
-   keeps the drive connection settings and resets the write opt-in. Choose a
+   keeps the resolved port and drive settings and resets the write opt-in. Choose a
    profile only if you know the disk layout. Changing the port, drive
    select line or drive size clears timing, pin overrides and write permission.
 
@@ -259,7 +259,8 @@ The report shows firmware, write protection when available, index timing
 and speed variation. With suitable media it checks track zero, seeks one
 logical cylinder, then returns and compares the two reads. A hard-sector
 hole pattern alone cannot identify a filesystem. Use **Copy report** to
-save the readings or **Adjust and retry…** to try another setting.
+save the readings or **Adjust and retry…** to try another setting on
+the same port. Clear the port field to run discovery again.
 This read-only check cannot measure track pitch, prove full head travel
 or test the write circuit.
 

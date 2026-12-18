@@ -780,6 +780,11 @@ class GreaseweazleDriver(DiskIODriver):
         self.logger.debug(f"Opening USB device: {self.device_name or 'default'}")
         drive_activity(f"Connecting to Greaseweazle · drive {self.drive}")
         self.usb = open_board(self.device_name)
+        # Reopening a profile must keep timing and pin overrides on this
+        # port, even if the set of discoverable boards changes.
+        port = getattr(self.usb, "port_name", None)
+        if isinstance(port, str):
+            self.device_name = port
 
     def initialize(self) -> None:
         """

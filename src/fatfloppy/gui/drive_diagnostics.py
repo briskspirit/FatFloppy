@@ -1,6 +1,6 @@
 """A short, read-only drive check that leaves the current image mounted."""
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QSignalBlocker, Qt
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -162,6 +162,11 @@ def show_drive_diagnostics(window):
             try:
                 if not report.exec():
                     return
+                # Showing the port just used is not a target change. Keep
+                # the selected head and timing for this retry only.
+                if not options["device_name"] and results[0].device_name:
+                    with QSignalBlocker(picker.device):
+                        picker.device.setText(results[0].device_name)
             finally:
                 report.deleteLater()
     finally:

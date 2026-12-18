@@ -362,8 +362,12 @@ def test_drive_settings_from_picker_reach_first_read_and_follow_same_drive(
     def pick(dialog):
         if not opened:
             choose_drive(dialog)
+            dialog.device.clear()
             dialog.drive_combo.setCurrentIndex(dialog.drive_combo.findData("2"))
             dialog.settings_button.click()
+        else:
+            assert dialog.device.text() == "simulated"
+            monkeypatch.setattr(gw.util, "comports", lambda: [])
         opened.append(dialog.drive_settings)
         return 1
 

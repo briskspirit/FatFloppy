@@ -22,6 +22,7 @@ class DriveReport:
     summary: str
     details: str
     warnings: tuple[str, ...]
+    device_name: Optional[str] = None
 
 
 def _check_cancelled():
@@ -64,7 +65,9 @@ class _Probe:
         self.summary = [f"Drive {driver.drive}"]
         self.lines = [
             f"Greaseweazle firmware {self.unit.major}.{self.unit.minor} · "
-            f'{driver.drive_size}" drive\n{driver.drive_settings.summary}\n'
+            f'{driver.drive_size}" drive',
+            f"Port: {driver.device_name}",
+            f"{driver.drive_settings.summary}\n",
         ]
         self.warnings: list[str] = []
 
@@ -98,7 +101,10 @@ class _Probe:
             "\nRead-only sample. Write operation and full travel were not tested."
         )
         return DriveReport(
-            " · ".join(self.summary), "\n".join(self.lines), tuple(self.warnings)
+            " · ".join(self.summary),
+            "\n".join(self.lines),
+            tuple(self.warnings),
+            self.driver.device_name,
         )
 
     def _write_protect(self):
