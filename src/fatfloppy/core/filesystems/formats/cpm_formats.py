@@ -1,12 +1,14 @@
 from dataclasses import replace
 
 from ...format_profile import FormatProfile
+from ...northstar import northstar_geometry
+from ...northstar_cpm import NORTHSTAR_CPM_LAYOUTS
 from ...physical_format import PhysicalFormat, TrackFormat
 from ...physical_formats_library import (
     create_8inch_sssd_base,
     create_525_sssd_base,
 )
-from ..cpm_fs import CPMDiskParameterBlock
+from ..cpm_fs import CPMDiskParameterBlock, CPMFilesystem
 
 DPB_8INCH_SSSD = CPMDiskParameterBlock(
     spt=26,
@@ -375,3 +377,27 @@ CPM_FORMATS["cpm_5.25_100k"] = FormatProfile(
     physical_format=pf_525,
     filesystem_config=DPB_525_SSSD,
 )
+
+# NSI stores the ten hard sectors of each track in numerical order. Double
+# density CP/M addresses them as 0,5,1,6,2,7,3,8,4,9. Keep that permutation
+# in the DPB so raw sector inspection and native NS-DOS remain unskewed.
+for name, size, bsh in NORTHSTAR_CPM_LAYOUTS.values():
+    geometry = northstar_geometry(size)
+    single_density = geometry.bytes_per_sector == 256
+    CPM_FORMATS[name] = FormatProfile(
+        name=name,
+        media_sizes=("5.25",),
+        description=(
+            f'North Star 5.25" CP/M ({size / 1024:g} KiB, {1 << (bsh - 3)} KiB blocks)'
+        ),
+        physical_format=geometry,
+        filesystem_config=CPMFilesystem.create_config_from_params(
+            {
+                "bsh": bsh,
+                "off": 3 if single_density else 2,
+                "skew": 1 if single_density else 5,
+                "cks": 16,
+            },
+            geometry,
+        ),
+    )

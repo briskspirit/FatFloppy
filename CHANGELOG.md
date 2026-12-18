@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Identify four North Star CP/M layouts and translate their allocated blocks
+  to the original controller sectors for the disk map and extraction.
 - Browse, inspect, search and extract North Star DOS sector images read-only,
   including double-sided Horizon disks and shared allocations.
 - Preview tokenized Altair BASIC programs with the original bytes in Hex.

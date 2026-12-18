@@ -1,0 +1,158 @@
+"""North Star CP/M sector-order checks independent of FatFloppy's DPB code.
+
+Lifeboat CP/M2 on North Star Disk (pp. 19, 21) gives the FORMAT bytes
+and skip table. NSI images from the single-density 2.2b BIOS and the
+double-density Horizon archive were also used to verify these offsets.
+https://deramp.com/downloads/north_star/software/manuals/Lifeboat%20CPM%2022.pdf
+https://deramp.com/downloads/north_star/horizon/single_density_controller/disk_images/cpm/BIOS.ASM
+"""
+
+import pytest
+
+from fatfloppy.core.controller import DiskController
+from fatfloppy.core.filesystems.cpm_fs import CPMFilesystem
+
+# Raw image size, directory sectors in CP/M order, block number, physical
+# sectors of that block. Block 82 straddles the side change on a quad disk.
+LAYOUTS = {
+    0x10: (89_600, list(range(30, 38)), 2, [38, 39, 40, 41]),
+    0x90: (179_200, [20, 25, 21, 26], 2, [22, 27]),
+    0xB0: (179_200, [20, 25, 21, 26], 2, [24, 29, 30, 35]),
+    0xF0: (358_400, [20, 25, 21, 26], 82, [344, 349, 350, 355]),
+}
+
+
+@pytest.fixture
+def controller():
+    controller = DiskController()
+    yield controller
+    controller.close_disk()
+
+
+def _image(marker):
+    size, directory, block, sectors = LAYOUTS[marker]
+    bps = 256 if marker == 0x10 else 512
+    image = bytearray(size)
+    image[: 4 * bps] = b" " * (4 * bps)
+    image[0x50:0x60] = b"FORMAT  " + bytes(4) + bytes([marker, 0, 32, 0])
+    for lba in directory:
+        image[lba * bps : (lba + 1) * bps] = b"\xe5" * bps
+
+    # Put a file in the final directory slot. Different bytes in every
+    # record expose a misplaced sector even if a directory still looks OK.
+    records = len(sectors) * bps // 128 - 1
+    end = (directory[-1] + 1) * bps
+    image[end - 32 : end] = (
+        b"\x03SAMPLE  BIN" + bytes([0, 0, 0, records, block]) + bytes(15)
+    )
+    data = b"".join(bytes([n + 1]) * 128 for n in range(records))
+    padded = data + b"!" * 128
+    for n, lba in enumerate(sectors):
+        image[lba * bps : (lba + 1) * bps] = padded[n * bps : (n + 1) * bps]
+    return image, data
+
+
+@pytest.mark.parametrize(
+    "marker,variant,dsm",
+    [
+        (0x10, "sssd", 79),
+        (0x90, "ssdd_1k", 164),
+        (0xB0, "ssdd_2k", 81),
+        (0xF0, "dsdd", 169),
+    ],
+)
+def test_northstar_cpm_file_bytes_and_map(controller, tmp_path, marker, variant, dsm):
+    image, data = _image(marker)
+    if marker == 0x90:
+        # A Lifeboat compatibility catalog also lists native-looking files.
+        image[:16] = b"CPM     " + bytes.fromhex("04 00 10 00 81 00 3c 20")
+    elif marker == 0xB0:
+        image[0x50:0x58] = b"DOUBLE-D"
+    elif marker == 0xF0:
+        image[0x50:0x58] = b"QUAD.CAP"
+    path = tmp_path / "renamed.img"
+    path.write_bytes(image)
+
+    assert controller.open_disk(str(path))
+    fs = controller.filesystem
+    assert isinstance(fs, CPMFilesystem)
+    assert controller.detect_format()[0] == "cpm_5.25_northstar_" + variant
+    assert fs.dpb.dsm == dsm
+    target = "/U3:SAMPLE.BIN"
+    assert controller.read_stored_file(target) == data
+    size, directory, block, sectors = LAYOUTS[marker]
+    assert controller.physical_format.total_bytes == size
+    assert controller.get_file_allocation_units(target) == [block]
+    layout = fs.get_disk_map_layout()
+    assert all(layout["get_sector_type"](n) == "directory" for n in directory)
+    assert all(layout["get_allocation_unit"](n) == block for n in sectors)
+    spans = list(fs.iter_file_spans(target))
+    assert [s.lba for s in spans if s.role == "data"] == sectors
+    assert spans[-1].role == "slack" and spans[-1].length == 128
+    assert path.read_bytes() == image
+
+
+@pytest.mark.parametrize("truncated", [False, True])
+def test_unlabelled_single_density_bios_dpb(controller, tmp_path, truncated):
+    image, data = _image(0x10)
+    image[:1024] = bytes(1024)
+    image[8:24] = b"Digital Research"
+    image[0x1DB0:0x1DBF] = bytes.fromhex("14 00 03 07 00 4f 00 3f 00 c0 00 10 00 03 00")
+    path = tmp_path / "horizon.img"
+    path.write_bytes(image[:-128] if truncated else image)
+    assert controller.open_disk(str(path))
+    if truncated:
+        assert controller.filesystem is None
+        assert controller.driver.read_only
+        assert "truncated" in controller.disk.sector_info(349).flags
+    else:
+        assert controller.read_file("/U3:SAMPLE.BIN") == data
+
+
+@pytest.mark.parametrize(
+    "error",
+    ["no_marker", "wrong_size", "wrong_block_size", "out_of_range", "shared", "blank"],
+)
+def test_nsi_requires_matching_format_and_complete_allocations(
+    controller, tmp_path, error
+):
+    image, _ = _image(0x90)
+    end = 27 * 512
+    if error == "no_marker":
+        image[0x50:0x60] = b" " * 16
+    elif error == "wrong_size":
+        image[0x5C] = 0xF0  # only half a quad image
+    elif error == "wrong_block_size":
+        image[0x5C] = 0xB0
+        image[end - 15] = 3  # surplus pointer for a seven-record extent
+    elif error == "out_of_range":
+        image[end - 16] = 165
+    elif error == "shared":
+        image[end - 64 : end - 32] = image[end - 32 : end]
+        image[end - 64] = 1
+    else:
+        image[end - 32 : end] = b"\xe5" * 32
+    path = tmp_path / "damaged.nsi"
+    path.write_bytes(image)
+    assert controller.open_disk(str(path))
+    assert controller.filesystem is None
+    assert controller.physical_format.total_bytes == len(image)
+    assert controller.driver.read_only
+
+
+def test_cpm_nsi_copy_only(controller, tmp_path):
+    image, _ = _image(0xF0)
+    path = tmp_path / "capture.nsi"
+    path.write_bytes(image)
+    assert controller.open_disk(str(path))
+    assert controller.write_block_reason
+    with pytest.raises(PermissionError):
+        controller.write_file("/NEW.TXT", b"change")
+    with pytest.raises(PermissionError):
+        controller.driver.write_sector(2, 0, 0, bytes(512))
+    with pytest.raises(OSError):
+        controller.export_disk(str(tmp_path / "new.imd"), "IMD")
+    copy = tmp_path / "copy.nsi"
+    assert controller.export_disk(str(copy), "IMG")
+    assert controller.write_block_reason
+    assert path.read_bytes() == copy.read_bytes() == image

@@ -1874,6 +1874,15 @@ class CPMFilesystem(Filesystem):
             raise ValueError("DPB not set for initialization.")
         self.dpb.validate(self.disk.physical_format)
 
+    def has_consistent_file_allocations(self) -> bool:
+        """Check that this layout accounts for at least one data block."""
+        try:
+            entries = self._read_directory_entries(require_complete=True)
+            used = self._validate_mutation_allocation(entries)
+        except (OSError, ValueError):
+            return False
+        return len(used) > self.dpb.directory_blocks
+
     def _validate_mutation_allocation(
         self, entries: list[CPMDirectoryEntry]
     ) -> set[int]:

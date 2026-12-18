@@ -6,7 +6,8 @@ from typing import Any, Optional
 from ...filesystem_factory import get_filesystem_class_by_type
 from ...format_detection import FormatDetector
 from ...format_profile import FormatProfile
-from ...northstar import NSI_SIZES, northstar_geometry
+from ...northstar import NSI_SIZES, is_northstar, northstar_geometry
+from ...northstar_cpm import northstar_cpm_layout
 from ...physical_format import PhysicalFormat, TrackFormat
 from ...utils.logging_config import get_logger
 
@@ -101,14 +102,15 @@ class IMGFormatDetector(FormatDetector):
             return result
 
         size = len(self.driver.image_data)
-        if (
+        layout = northstar_cpm_layout(self.driver.image_data)
+        if (layout and size <= layout[1]) or (
             size in NSI_SIZES
             and Path(getattr(self.driver, "file_path", "") or "").suffix.lower()
             == ".nsi"
         ):
             # A damaged or unlabelled NSI can still be inspected safely.
-            # The filename alone never supplies a filesystem.
-            pf = northstar_geometry(size)
+            # The filename alone never supplies a filesystem or block size.
+            pf = northstar_geometry(size if size in NSI_SIZES else layout[1])
             self.disk.set_geometry(pf)
             return None, None, pf
 
@@ -350,6 +352,7 @@ class IMGFormatDetector(FormatDetector):
             return None, None, None
 
         image_size = len(self.driver.image_data)
+        layout = northstar_cpm_layout(self.driver.image_data)
         logger.debug(f"Image size: {image_size} bytes")
 
         geometry_groups = self._group_formats_by_base_geometry()
@@ -377,10 +380,20 @@ class IMGFormatDetector(FormatDetector):
                     if abs(image_size - expected_size) > SIZE_TOLERANCE_BYTES:
                         continue
 
+                    fs_type = profile.get_filesystem_type()
+                    northstar = is_northstar(profile.physical_format)
+                    if northstar and (
+                        image_size != expected_size
+                        or (
+                            fs_type == "CPM"
+                            and (not layout or profile.name != layout[0])
+                        )
+                    ):
+                        continue
+
                     temp_format = copy.deepcopy(profile.physical_format)
                     self.disk.set_geometry(temp_format)
 
-                    fs_type = profile.get_filesystem_type()
                     if not fs_type:
                         logger.debug(f"Profile {profile.name}: no filesystem type")
                         continue
@@ -437,6 +450,11 @@ class IMGFormatDetector(FormatDetector):
 
                     if fs_type == "CPM":
                         if image_size != expected_size:
+                            continue
+                        # The two North Star SSDD profiles share the same
+                        # directory sectors. A filename score can't tell
+                        # whether the block size agrees with the extents.
+                        if northstar and not fs.has_consistent_file_allocations():
                             continue
                         # Descriptions, aliases and rotation rates can differ
                         # without changing how logical addresses map to bytes.

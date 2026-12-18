@@ -37,6 +37,7 @@ with a color-coded logical disk map on the right.*
 | **FAT12** (DOS 1.x–3.x) | ✓ | ✓ | IMG, IMD, TD0 | incl. no-BPB DOS 1.x, DEC Rainbow RX50, 86-DOS |
 | **CP/M 2.2** | ✓ | ✓ | IMG, IMD, H17, MITS DSK, TD0 | many OEM layouts; unknown DPBs inferred from the disk |
 | **Altair DOS / Disk BASIC** | ✓ | — | MITS DSK | 8" and 5.25" Mini-Disk, including data-only media |
+| **North Star CP/M** | ✓ | — | NSI, raw IMG/DSK | single density, double density with 1 or 2 KiB blocks, double-sided |
 | **North Star DOS** | ✓ | — | NSI, raw IMG/DSK | Horizon single and double density, one or two sides |
 | **HDOS** (Heath/Zenith) | ✓ | ✓ | IMG (H8D), H17 | H17/H37/H47 controller geometries |
 | **CBM DOS** (Commodore 1541/1571/1581) | ✓ | ✓ | D64, D71, D81 | REL files, 1581 partitions; error-byte variants preserved; 42-track D64 read-only |
@@ -313,6 +314,13 @@ directory aliases and counts of shared sectors. Extraction preserves whole
 sectors, including any unused bytes at the end of a BASIC program. A slash
 in a name such as `CHESS/SD` belongs to that file. FatFloppy substitutes a
 safe character when saving it to the host.
+
+For CP/M, FatFloppy checks the format marker or a known single-density
+BIOS parameter block against the file allocations. This distinguishes the
+two 175 KiB layouts. Double-density CP/M uses sector order
+`0 5 1 6 2 7 3 8 4 9`. The sector inspector still shows the controller order.
+See the [Lifeboat CP/M supplement](https://deramp.com/downloads/north_star/software/manuals/Lifeboat%20CPM%2022.pdf#page=22)
+and [single-density BIOS source](https://deramp.com/downloads/north_star/horizon/single_density_controller/disk_images/cpm/BIOS.ASM).
 
 A supported-size `.nsi` with no trustworthy directory still opens for sector
 inspection. See [System Software, Appendix A](https://deramp.com/downloads/north_star/software/manuals/System%20Software%20(NSDOS%205.x).pdf#page=29),
