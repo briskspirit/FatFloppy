@@ -1,4 +1,4 @@
-"""Drive session for ten-sector media with a double pulse at index."""
+"""Drive session for hard-sectored media with a double pulse at index."""
 
 from abc import ABC, abstractmethod
 from itertools import accumulate
@@ -6,54 +6,67 @@ from statistics import mean, median
 
 from .drive_activity import drive_activity, drive_cancelled
 
-# A ten-sector SA107 disk has nine full intervals and two half intervals
-# between the leading edges of successive holes. The second short interval
-# ends at sector 0. Capture two turns so even a mid-sector start includes
-# a complete index-to-index revolution.
-_PATTERN = (1,) * 9 + (0.5, 0.5)
-_PULSES = 2 * len(_PATTERN)
 
+def identify_hard_sectors(
+    flux,
+    double_step: bool,
+    name: str,
+    *,
+    sectors: int = 10,
+    rpm: int = 300,
+    turns: int = 2,
+) -> int:
+    """Validate raw intervals before letting GW group the hole pairs.
 
-def identify_hard_sectors(flux, double_step: bool, name: str) -> int:
-    """Validate *raw* index timing before letting GW group the hole pairs."""
+    The extra index hole bisects the last sector. The second short interval
+    ends on the leading edge of physical slot zero. The first turn may be
+    partial if capture started away from the index.
+    """
+    pattern = (1,) * (sectors - 1) + (0.5, 0.5)
     # The first delay is from command start to the first pulse.
     intervals = flux.index_list[0 if flux.index_cued else 1 :]
-    error = "Expected a 10-sector hard-sectored disk (11 pulses per revolution)"
-    if len(intervals) < _PULSES:
+    error = f"Expected a {sectors}-sector hard-sectored disk ({sectors + 1} pulses per revolution). Check the disk, index signal and index mask."
+    if len(intervals) < turns * len(pattern):
         raise OSError(error)
     full = median(intervals)
     # Accept a capture starting at any hole. Allow modest variation in
     # individual spacings, but never a missing, duplicate or misplaced hole.
     if full <= 0 or not any(
         all(
-            abs(ticks - full * _PATTERN[(i + start) % len(_PATTERN)]) <= full * 0.05
+            abs(ticks - full * pattern[(i + start) % len(pattern)]) <= full * 0.05
             for i, ticks in enumerate(intervals)
         )
-        for start in range(len(_PATTERN))
+        for start in range(len(pattern))
     ):
         raise OSError(error)
     flux.identify_hard_sectors()
     flux.cue_at_index()
-    if not flux.sector_list or any(len(turn) != 10 for turn in flux.sector_list):
+    if (
+        not flux.sector_list
+        or len(flux.sector_list) < turns - 1
+        or any(len(turn) != sectors for turn in flux.sector_list)
+    ):
         raise OSError(error)
-    rpm = 60 * flux.sample_freq / flux.ticks_per_rev
-    for nominal in (300, 360) if double_step else (300,):
-        if abs(rpm - nominal) <= nominal * 0.03:
+    measured = 60 * flux.sample_freq / flux.ticks_per_rev
+    for nominal in (rpm, 360) if double_step else (rpm,):
+        if abs(measured - nominal) <= nominal * 0.03:
             return nominal
-    raise OSError(
-        f"{name} requires a 300 RPM drive (measured {rpm:.1f} RPM). "
-        "360 RPM is supported only for double-step reading."
-    )
+    message = f"{name} requires a {rpm} RPM drive (measured {measured:.1f} RPM)."
+    if rpm == 300:
+        message += " 360 RPM is supported only for double-step reading."
+    raise OSError(message)
 
 
 def align_gaps(master, timing, minimum: int, name: str):
     """Fit the encoded records to the measured positions of the punched holes."""
-    # GW emits ten equal slots. Preserve the encoded clock and all data.
+    # The codecs emit equal slots. Preserve the encoded clock and all data.
     # Adjust only trailing zero runs, by complete clock/data pairs. Round
     # the absolute position of each hole so errors cannot accumulate.
     periods = [mean(values) for values in zip(*timing.sector_list)]
     length = len(master.bits)
-    width = length // 10
+    width, remainder = divmod(length, len(periods))
+    if remainder or [width] * len(periods) != master.hardsector_bits:
+        raise ValueError(f"Wrong {name} sector layout")
     ends = [2 * round(t * length / (2 * sum(periods))) for t in accumulate(periods)]
     widths = [end - start for start, end in zip([0] + ends[:-1], ends)]
     if widths == master.hardsector_bits:
@@ -79,11 +92,13 @@ class HardSectorDrive(ABC):
     """One selected, spinning drive. Subclasses define track order and codec."""
 
     name: str
+    capture_turns = 2
 
     def __init__(self, board, geometry, double_step: bool):
         self.board = board
         self.geometry = geometry
         self.track_count = geometry.cylinders * geometry.heads
+        self.sectors = geometry.get_sectors_per_track(0, 0)
         self.double_step = double_step
         self.write_started = False
 
@@ -111,31 +126,42 @@ class HardSectorDrive(ABC):
     def _fits(self, data):
         """Validate a complete source against the selected recording."""
 
+    def _sample(self, *, measure=False):
+        # Bound the request in firmware too. If the index signal drops
+        # out, flux data can still arrive over USB. Allow half a turn
+        # extra at 300 RPM to cover the first pulse and spindle variation.
+        pulses = (self.sectors + 1) * self.capture_turns
+        timeout = self.board.sample_freq * (2 * self.capture_turns + 1) // 10
+        flux = self.board.read_track(revs=0 if measure else pulses, ticks=timeout)
+        rpm = identify_hard_sectors(
+            flux,
+            self.double_step,
+            self.name,
+            sectors=self.sectors,
+            rpm=self.geometry.rpm,
+            turns=self.capture_turns,
+        )
+        if measure:
+            self.rpm = rpm
+            self.ticks = flux.ticks_per_rev
+        elif rpm != self.rpm:
+            raise OSError(f"{self.name} drive speed changed during capture")
+        return flux
+
     def measure(self):
         drive_activity(f"Checking {self.name} index holes and spindle speed")
         self.board.seek(0, 0)
-        # Time limit even if this is a soft-sectored or unpunched disk.
-        flux = self.board.read_track(revs=0, ticks=self.board.sample_freq // 2)
-        self.rpm = identify_hard_sectors(flux, self.double_step, self.name)
-        self.ticks = flux.ticks_per_rev
+        self._sample(measure=True)
 
     def _seek(self, logical):
         cylinder, head = self._ch(logical)
         self.board.seek(cylinder * (2 if self.double_step else 1), head)
         return cylinder, head
 
-    def _read_flux(self):
-        # Bound the request in firmware too. If the index signal drops
-        # out after the first pulse, flux data can still arrive over USB.
-        flux = self.board.read_track(revs=_PULSES, ticks=self.board.sample_freq // 2)
-        if identify_hard_sectors(flux, self.double_step, self.name) != self.rpm:
-            raise OSError(f"{self.name} drive speed changed during capture")
-        return flux
-
     def read_track(self, logical, *, verify_timing=False):
         cylinder, head = self._seek(logical)
         for attempt in range(2):
-            flux = self._read_flux()
+            flux = self._sample()
             try:
                 return self._decode(logical, flux, verify_timing)
             except UnreadableSectorError:
@@ -165,7 +191,7 @@ class HardSectorDrive(ABC):
         master, minimum = self._make_master(cylinder, head, data)
         # Even a small change in speed during a disk-long operation shifts
         # the final record relative to its hole. Retime after every seek.
-        timing = self._read_flux()
+        timing = self._sample()
         # A new seek can miss even after the full-disk preflight passed.
         # Check the same flux used for alignment, without another seek or
         # retry. Only a confirmed whole-disk replacement accepts a blank.
@@ -186,7 +212,7 @@ class HardSectorDrive(ABC):
             flux_list=drive_intervals(flux, ticks),
             cue_at_index=True,
             terminate_at_index=True,
-            hard_sector_ticks=int(ticks / 10),
+            hard_sector_ticks=int(ticks / self.sectors),
         )
 
     def _record(self, data, tracks, *, completed=0, original=None):
