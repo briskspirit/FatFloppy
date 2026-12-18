@@ -10,6 +10,24 @@ from pathlib import Path
 from . import __version__
 
 
+def _check_northstar_codecs() -> None:
+    """Exercise the packaged FM/MFM codecs and timing checks without a board."""
+    from .core.northstar import NORTHSTAR_FORMATS
+    from .core.northstar_drive import NorthStarDrive, _verify_sync
+
+    for recording in NORTHSTAR_FORMATS:
+        drive = NorthStarDrive(None, recording, False)
+        track = drive.definition.mk_track(0, 0)
+        payload = bytes(range(256)) * (drive.track_bytes // 256)
+        track.set_img_track(payload)
+        flux = track.master_track().flux()
+        decoded = drive.definition.mk_track(0, 0)
+        decoded.decode_flux(flux)
+        if decoded.nr_missing() or b"".join(decoded.sector) != payload:
+            raise RuntimeError(f"Greaseweazle codec failed for {recording}")
+        _verify_sync(decoded, flux)
+
+
 def inventory() -> dict:
     from .core.detector_registry import DetectorRegistry
     from .core.driver_factory import DriverFactory
@@ -24,6 +42,7 @@ def inventory() -> dict:
     if not backend.GREASEWEAZLE_AVAILABLE or not backend.codec.get_diskdef("ibm.360"):
         raise RuntimeError("Greaseweazle codec or definitions are missing")
 
+    _check_northstar_codecs()
     return {
         "assets": {
             name: hashlib.sha256(
