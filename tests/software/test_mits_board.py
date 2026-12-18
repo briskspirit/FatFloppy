@@ -6,9 +6,10 @@ from pathlib import Path
 import pytest
 from greaseweazle.tools.util import with_drive_selected
 
+from fatfloppy.core.drive_settings import DriveSettings, temporary_drive_settings
 from fatfloppy.core.physical_format import PhysicalFormat, TrackFormat
 
-from .mits_board import MITSBoard
+from .mits_board import FD400Board, MiniDiskBoard, MITSBoard
 
 MEDIA = Path(__file__).parents[1] / "resources" / "mits"
 
@@ -173,4 +174,78 @@ def test_adapter_requires_inner_track_current_selection(monkeypatch):
     with_drive_selected(write, unit, board.drive)
     assert board.pin2_at_write == [(42, True), (43, True), (43, False)]
     assert board.writes == {(42, 0): 1, (43, 0): 1}
+    unit.ser.close()
+
+
+@pytest.mark.parametrize(
+    "sectors,settings",
+    [
+        (16, DriveSettings(50000, 45000, 5, 1000)),
+        (32, DriveSettings(50000, 10000, 20, 5000)),
+        (32, DriveSettings(40000, 10000, 20, 0)),
+    ],
+)
+def test_mechanism_seek_and_spin_time(monkeypatch, sectors, settings):
+    pf = _geometry(sectors)
+    if sectors == 16:
+        board = MiniDiskBoard(monkeypatch, pf, None)
+    else:
+        board = FD400Board(monkeypatch, pf, None, cold=bool(settings.motor_ms))
+    unit = board.connect(None)
+    original = board.delays
+
+    def exercise():
+        unit.seek(0, 0)
+        unit.read_track(revs=0, ticks=board.ticks)
+        unit.seek(pf.cylinders - 1, 0)
+        unit.read_track(revs=0, ticks=board.ticks)
+        with pytest.raises(OSError, match="has only one head"):
+            unit.seek(0, 1)
+        with pytest.raises(OSError, match="tracks"):
+            unit.seek(pf.cylinders, 0)
+
+    with temporary_drive_settings(unit, settings):
+        with_drive_selected(exercise, unit, board.drive)
+    assert board.steps == 2 * (pf.cylinders - 1)
+    assert board.elapsed_us == (
+        settings.select_us
+        + 1000 * settings.motor_ms
+        + board.steps * settings.step_us
+        + 2 * 1000 * settings.settle_ms
+        + 2 * round(60_000_000 / pf.rpm)
+    )
+    assert board.delays == original and not board.writes and not board.motor
+    unit.ser.close()
+
+
+@pytest.mark.parametrize(
+    "sectors,settings,reason",
+    [
+        (16, DriveSettings(50000, 45000, 5, 999), "spin up"),
+        (16, DriveSettings(50000, 44999, 6, 1000), "between steps"),
+        (16, DriveSettings(50000, 45000, 4, 1000), "final step"),
+        (32, DriveSettings(50000, 10000, 20, 4999), "spin up"),
+        (32, DriveSettings(50000, 9999, 21, 5000), "between steps"),
+        (32, DriveSettings(50000, 10000, 19, 5000), "final step"),
+        (32, DriveSettings(39999, 10000, 20, 0), "head needs"),
+    ],
+)
+def test_mechanism_rejects_short_delays(monkeypatch, sectors, settings, reason):
+    pf = _geometry(sectors)
+    board = (
+        MiniDiskBoard(monkeypatch, pf, None)
+        if sectors == 16
+        else FD400Board(monkeypatch, pf, None, cold=bool(settings.motor_ms))
+    )
+    unit = board.connect(None)
+    original = board.delays
+
+    def exercise():
+        unit.read_track(revs=0, ticks=board.ticks)
+        unit.seek(2, 0)
+        unit.read_track(revs=0, ticks=board.ticks)
+
+    with temporary_drive_settings(unit, settings), pytest.raises(OSError, match=reason):
+        with_drive_selected(exercise, unit, board.drive)
+    assert board.delays == original and not board.writes and not board.motor
     unit.ser.close()

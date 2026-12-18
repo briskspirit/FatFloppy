@@ -16,9 +16,15 @@ class SingleHeadMechanism:
     underspecified delay gives a diagnostic instead of predicting lost steps.
     """
 
-    def __init__(self, monkeypatch, pf, data, *, drive="2", rpm=300, **kwargs):
+    spin_ms = 1000
+    sector_bytes = 256
+
+    def __init__(self, monkeypatch, pf, data, *, drive="2", rpm=None, **kwargs):
         super().__init__(monkeypatch, pf, data, drive=drive, rpm=rpm, **kwargs)
-        assert pf.cylinders == self.track_count and pf.bytes_per_sector == 256
+        assert (
+            pf.cylinders == self.track_count
+            and pf.bytes_per_sector == self.sector_bytes
+        )
         assert pf.heads == self.step == 1
         self.elapsed_us = 0
         self.head_loaded = self.at_speed = self.settled = 0
@@ -35,7 +41,7 @@ class SingleHeadMechanism:
             self.head_loaded = self.elapsed_us + self.load_ms * 1000
             self.elapsed_us += select
         elif command == Cmd.Motor and data[3]:
-            self.at_speed = self.elapsed_us + 1_000_000
+            self.at_speed = self.elapsed_us + self.spin_ms * 1000
             self.elapsed_us += motor * 1000
         elif command == Cmd.Seek:
             if data[2] >= self.track_count:
@@ -55,7 +61,9 @@ class SingleHeadMechanism:
             if self.elapsed_us < self.head_loaded:
                 raise OSError(f"{self.model} head needs {self.load_ms} ms to load")
             if self.elapsed_us < self.at_speed:
-                raise OSError(f"{self.model} motor needs 1 s to spin up")
+                raise OSError(
+                    f"{self.model} motor needs {self.spin_ms / 1000:g} s to spin up"
+                )
             if self.elapsed_us < self.settled:
                 raise OSError(
                     f"{self.model} needs {self.access_ms} ms from the final step to data"

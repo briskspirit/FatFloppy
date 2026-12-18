@@ -17,6 +17,7 @@ https://deramp.com/downloads/altair/hardware/foley_8800b_computer/8800bdm-sm.pdf
 
 from bitarray import bitarray
 
+from .drive_mechanics import SingleHeadMechanism
 from .hard_sector_board import HardSectorBoard, sample_cells
 
 _FRAME = 137
@@ -116,3 +117,31 @@ class MITSBoard(HardSectorBoard):
             assert end <= len(slot), "MITS frame crosses sector hole"
             result.extend(slot[sync:end].tobytes())
         return bytes(result)
+
+
+class MiniDiskBoard(SingleHeadMechanism, MITSBoard):
+    # 88-MDDR, controller TP-4 enforces 45 ms between steps. The drive
+    # needs 50 ms for track-to-track access. See pp. 70, 90 and 112.
+    model = "88-MDDR"
+    track_count = 35
+    sector_bytes = 128
+    step_ms = 45
+    access_ms = 50
+    load_ms = 50
+
+
+class FD400Board(SingleHeadMechanism, MITSBoard):
+    # FD400 table 1-1. A 10 ms adjacent seek precedes 20 ms settling.
+    # https://deramp.com/downloads/floppy_drives/pertec/FD400,%20FD5xx%20Drive%20Manual.pdf#page=17
+    model = "Pertec FD400"
+    track_count = 77
+    sector_bytes = 128
+    step_ms = 10
+    access_ms = 30
+    load_ms = 40
+
+    def __init__(self, *args, cold=False, **kwargs):
+        # The AC spindle can already be running. A cold-start test assumes
+        # the maximum specified startup time after the motor request.
+        self.spin_ms = 5000 if cold else 0
+        super().__init__(*args, **kwargs)
