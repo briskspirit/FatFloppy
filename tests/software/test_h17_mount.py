@@ -1,23 +1,22 @@
 """Physical H17 filesystem evidence and controller operations."""
 
 import struct
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from fatfloppy.core.controller import DiskController
-from fatfloppy.core.disk import Disk
+from fatfloppy.core.drivers.greaseweazle import GreaseweazleDriver
 from fatfloppy.core.drivers.h17 import H17ImageDriver
-from fatfloppy.core.filesystems.hdos_fs import HDOSFilesystem
 from fatfloppy.core.h17_mount import (
     can_write_h17,
     confirmed_cpm,
     confirmed_hdos,
-    detect_h17_capture,
 )
 from fatfloppy.core.h17_recording import H17Recording, h17_geometry
-from fatfloppy.core.sectors import SectorMetadata
+from fatfloppy.core.image_verification import inventory
 
 _RESOURCES = Path(__file__).parents[1] / "resources"
 _HDOS = _RESOURCES / "HDOS" / "HDOS_2-0_TEST.h17disk"
@@ -125,40 +124,107 @@ def _double_sided(tmp_path, tracks):
     )
 
 
-@pytest.mark.parametrize("tracks", [40, 80])
-def test_h17_hdos_detects_both_sides_of_image_and_capture(tmp_path, tracks):
-    recording = _double_sided(tmp_path, tracks)
-    path = tmp_path / "two.h17disk"
-    recording.save(path)
+@pytest.fixture
+def mount(monkeypatch):
+    """Replace only the hardware capture. All filesystem checks run on the driver."""
     c = DiskController()
-    assert c.open_disk(str(path))
-    assert c.filesystem.filesystem_type == "HDOS"
-    assert c.read_file("/KEEP.TXT").startswith(b"preserve")
+
+    def open_capture(recording, *, writable=False):
+        def initialize(driver):
+            if driver.initialized:
+                return
+            assert driver.h17_format == recording.format
+            driver.initialized = True
+            driver.usb = SimpleNamespace(major=1, minor=6)
+            driver.measured_rpm = 300
+            driver.physical_format = h17_geometry(recording.format)
+            driver.image_data = recording.data
+            driver.h17_volumes = recording.volumes
+            driver.h17_order = recording.order
+            driver.h17_tracks = recording.tracks
+            driver.write_block_reason = "Unverified H17 filesystem"
+
+        monkeypatch.setattr(GreaseweazleDriver, "initialize", initialize)
+        assert c.open_disk(
+            "test",
+            "physical",
+            drive_size="5.25",
+            h17_format=recording.format,
+            allow_physical_writes=writable,
+        ), c.last_open_error
+        return c
+
+    yield open_capture
     c.close_disk()
 
-    geometry = h17_geometry(recording.format)
 
-    def read(cylinder, head, sector):
-        pos = ((2 * cylinder + head) * 10 + sector) * 256
-        return recording.data[pos : pos + 256]
+@pytest.mark.parametrize("source", [_HDOS, _CPM, _CPM_I])
+def test_physical_h17_matches_stock_image_and_requires_write_opt_in(mount, source):
+    recording = _recording(source)
+    c = mount(recording)
+    reference = DiskController()
+    try:
+        assert reference.open_disk(str(source))
+        assert inventory(c.filesystem) == inventory(reference.filesystem)
+        assert c.filesystem.disk.driver is c.driver
+        assert c.driver.h17_raw_export
+        with pytest.raises(PermissionError):
+            c.delete_item(next(iter(inventory(c.filesystem))))
+    finally:
+        reference.close_disk()
+    assert c.physical_format == h17_geometry(recording.format)
+    with pytest.raises(ValueError, match="H17"):
+        c.set_format(c.known_formats["hdos_5.25_100k"])
+    with pytest.raises(ValueError, match="H17"):
+        c.set_geometry(h17_geometry("h17.80.ss"))
+    assert c.disk.physical_format == c.driver.physical_format
+    c = mount(recording, writable=True)
+    assert not c.write_block_reason
 
-    drive = SimpleNamespace(
-        driver_category="physical",
-        h17_format=recording.format,
-        physical_format=geometry,
-        image_data=recording.data,
-        h17_order=recording.order,
-        h17_tracks=recording.tracks,
-        h17_volumes=recording.volumes,
-        get_recorded_sector_size=lambda *_: 256,
-        describe_sector=lambda _c, _h, s: SectorMetadata(s),
-        read_sector=read,
-    )
-    disk = Disk(drive)
-    _, config, detected = detect_h17_capture(disk, drive)
-    assert detected == geometry
-    filesystem = HDOSFilesystem(disk, config)
-    assert can_write_h17(drive, filesystem)
-    assert filesystem.read_file("/KEEP.TXT").startswith(b"preserve")
-    drive.h17_volumes = bytes(len(recording.volumes))
-    assert not can_write_h17(drive, filesystem)
+
+@pytest.mark.parametrize("tracks", [40, 80])
+def test_double_sided_hdos_retains_exact_head_mapping(mount, tracks, tmp_path):
+    recording = _double_sided(tmp_path, tracks)
+    c = mount(recording, writable=True)
+    assert not c.write_block_reason
+    assert c.read_file("/KEEP.TXT").startswith(b"preserve")
+    assert _payload(c) == recording.data
+    c.driver.h17_volumes = bytes(len(recording.volumes))
+    assert not can_write_h17(c.driver, c.filesystem)
+    image = tmp_path / "two.h17disk"
+    recording.save(image)
+    assert c.open_disk(str(image))
+    assert c.filesystem.filesystem_type == "HDOS"
+    assert c.read_file("/KEEP.TXT").startswith(b"preserve")
+
+
+@pytest.mark.parametrize("defect", ["volumes", "label", "free_chain", "bios"])
+def test_h17_doubtful_layout_is_not_writable(mount, defect):
+    recording = _recording(_CPM if defect == "bios" else _HDOS)
+    data = bytearray(recording.data)
+    if defect == "volumes":
+        recording = replace(recording, volumes=recording.volumes[:-1] + b"\x01")
+    elif defect == "label":
+        data[9 * 256 + 16] ^= 1
+    elif defect == "free_chain":
+        grt = struct.unpack_from("<H", data, 9 * 256 + 5)[0]
+        data[grt * 256] = 255
+    else:
+        data[6908] ^= 1
+    c = mount(replace(recording, data=bytes(data)), writable=True)
+    assert c.filesystem and c.write_block_reason
+    with pytest.raises(PermissionError):
+        c.import_file("/", "NO.TXT", b"blocked")
+    assert not c.pending_physical_writes
+
+
+def test_h17_manual_filesystem_cannot_bypass_drive_detection():
+    c = DiskController()
+    for options in (
+        {"northstar_format": "northstar.fm.ss"},
+        {"format_info": {"format_name": "hdos_5.25_100k"}},
+    ):
+        assert not c.open_disk(
+            "test", "physical", drive_size="5.25", h17_format="h17.40.ss", **options
+        )
+        assert not c.driver

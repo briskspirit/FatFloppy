@@ -17,6 +17,7 @@ from .drivers.base_driver import image_publication
 from .filesystem_factory import create_filesystem, get_filesystem_class_by_type
 from .filesystems.fs_base import Filesystem
 from .format_profile import FormatProfile
+from .h17_mount import is_h17_drive
 from .image_verification import conversion_payload, verify_conversion
 from .northstar_mount import can_write_northstar, capture_bytes, is_northstar_drive
 from .physical_format import PhysicalFormat, TrackFormat
@@ -684,6 +685,7 @@ class DiskController:
         double_step: bool = False,
         drive_settings: Optional[DriveSettings] = None,
         northstar_format: Optional[str] = None,
+        h17_format: Optional[str] = None,
     ) -> bool:
         """
         Opens a disk source and prepares it for use.
@@ -700,6 +702,7 @@ class DiskController:
             drive_settings: Temporary overrides for each physical drive selection.
             northstar_format: Explicit North Star hard-sector recording, independent
                 of the operating system detected in the captured sectors.
+            h17_format: Explicit Heathkit H17 cylinder and head configuration.
 
         Returns:
             True if disk opened successfully, False otherwise.
@@ -709,11 +712,14 @@ class DiskController:
             self.close_disk()
 
         try:
-            if northstar_format is not None and (
+            if northstar_format is not None and h17_format is not None:
+                raise ValueError("Choose only one hard-sector recording")
+            hard_sectored = northstar_format is not None or h17_format is not None
+            if hard_sectored and (
                 (disk_type or "").upper() != "PHYSICAL" or format_info
             ):
                 raise ValueError(
-                    "Choose a North Star recording only on a physical drive "
+                    "Choose a hard-sector recording only on a physical drive "
                     "without a separate filesystem profile."
                 )
             # A driver buffers the image during construction. Never pair that
@@ -729,6 +735,7 @@ class DiskController:
                 drive_letter=drive_letter,
                 drive_size=drive_size,
                 **({"double_step": True} if double_step else {}),
+                **({"h17_format": h17_format} if h17_format is not None else {}),
                 **(
                     {"northstar_format": northstar_format}
                     if northstar_format is not None
@@ -743,6 +750,11 @@ class DiskController:
 
             if self.driver.driver_category == "physical":
                 self.driver.read_only = double_step or not allow_physical_writes
+                if h17_format is not None and (
+                    not is_h17_drive(self.driver)
+                    or self.driver.h17_format != h17_format
+                ):
+                    raise ValueError("Unsupported Heathkit H17 recording")
                 if northstar_format is not None and (
                     not is_northstar_drive(self.driver)
                     or self.driver.northstar_format != northstar_format
@@ -777,11 +789,7 @@ class DiskController:
 
             if not success or not self.disk or not self.disk.physical_format:
                 requirements = self.driver.get_format_requirements()
-                if (
-                    format_info
-                    or northstar_format
-                    or requirements["needs_format_for_io"]
-                ):
+                if format_info or hard_sectored or requirements["needs_format_for_io"]:
                     raise ValueError(
                         self.last_open_error or "Could not determine the disk geometry"
                     )
@@ -793,7 +801,9 @@ class DiskController:
             self.filesystem = self._create_filesystem_with_config()
 
             self.physical_format = self.disk.physical_format
-            if self.filesystem and self.physical_format.read_only_image:
+            if self.filesystem and (
+                self.physical_format.read_only_image or is_h17_drive(self.driver)
+            ):
                 self.driver.enable_filesystem_writes(self.filesystem)
             try:
                 self.active_filesystem_config = (
@@ -807,6 +817,7 @@ class DiskController:
 
             if (
                 self.driver.driver_category == "physical"
+                and not is_h17_drive(self.driver)
                 and not getattr(self.driver, "write_block_reason", None)
                 and self.filesystem
             ):
@@ -873,6 +884,8 @@ class DiskController:
             raise ValueError("No disk opened")
         if not profile or not profile.physical_format:
             raise ValueError("Invalid FormatProfile provided")
+        if is_h17_drive(self.driver):
+            raise ValueError("Cannot override a mounted H17 filesystem")
         if is_northstar_drive(self.driver):
             # Two CP/M allocation layouts share the same recording. Even a
             # geometry-compatible profile must not replace the detected DPB.
@@ -910,6 +923,8 @@ class DiskController:
         """
         if not self.disk or not self.driver:
             raise ValueError("No disk opened to set geometry")
+        if is_h17_drive(self.driver) and geometry != self.driver.physical_format:
+            raise ValueError("Cannot override the H17 recording format")
         if is_northstar_drive(self.driver) and geometry != self.driver.physical_format:
             raise ValueError("Cannot override the North Star recording format")
 
