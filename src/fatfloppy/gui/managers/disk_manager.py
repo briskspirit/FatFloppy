@@ -380,7 +380,10 @@ class DiskManager(QObject):
             double_step = dialog.double_step.isChecked()
             allow_writes = dialog.allow_writes.isChecked() and not double_step
             drive_settings = dialog.drive_settings
-            recording_options = dialog.recording_options
+            # Only 5.25-inch and 8-inch drives offer hard-sector recordings.
+            recording_options = (
+                dialog.recording_options if drive_size in ("5.25", "8") else {}
+            )
             self.logger.info(
                 f"Opening physical floppy: Drive {drive_letter}, "
                 f"Size {drive_size}, Format {format_info}"
