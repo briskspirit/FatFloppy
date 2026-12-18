@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import QMainWindow, QMessageBox
 
 from ...core.controller import DiskController
 from ...core.filesystem_registry import FilesystemRegistry
-from ..dialogs import SaveAsDialog
+from ..dialogs import NORTHSTAR_RECORDINGS, SaveAsDialog
 from ..physical_io import run_physical_io
 
 
@@ -364,16 +364,24 @@ class DiskManager(QObject):
                 )
                 dialog.double_step.setChecked(driver.double_step)
                 dialog.set_drive_settings(driver.drive_settings)
+                recording = getattr(driver, "northstar_format", None)
+                if recording:
+                    # A recording was explicitly selected, unlike the DOS
+                    # or CP/M filesystem detected inside it.
+                    dialog.format_combo.setCurrentIndex(
+                        dialog.format_combo.findData(recording)
+                    )
                 dialog.format_combo.setFocus()
             if not dialog.exec():
                 self.logger.debug("Drive Selection dialog cancelled.")
                 return
 
             drive_letter, drive_size, format_info = dialog.get_selection()
-            allow_writes = dialog.allow_writes.isChecked()
             device = dialog.device.text().strip() or None
             double_step = dialog.double_step.isChecked()
+            allow_writes = dialog.allow_writes.isChecked() and not double_step
             drive_settings = dialog.drive_settings
+            recording = dialog.northstar_format
             self.logger.info(
                 f"Opening physical floppy: Drive {drive_letter}, "
                 f"Size {drive_size}, Format {format_info}"
@@ -390,7 +398,7 @@ class DiskManager(QObject):
             ):
                 return
 
-            def open_operation(progress_callback=None):
+            def open_operation(progress_callback=None, is_cancelled=None):
                 if progress_callback:
                     progress_callback(0, 0, "Preparing drive…")
 
@@ -410,12 +418,17 @@ class DiskManager(QObject):
                     drive_size=drive_size,
                     allow_physical_writes=allow_writes,
                     format_info=format_info,
+                    **({"northstar_format": recording} if recording else {}),
                 )
 
                 if not success:
                     raise OSError(
                         controller.last_open_error or "Drive initialization failed"
                     )
+
+                if is_cancelled and is_cancelled():
+                    controller.close_disk()
+                    return None
 
                 if progress_callback:
                     progress_callback(100, 100, "Complete")
@@ -446,7 +459,9 @@ class DiskManager(QObject):
                 "Opening Physical Floppy",
                 on_success=on_success,
                 on_error=on_error,
-                cancelable=False,
+                cancelable=bool(recording),
+                # A late Cancel must not orphan an already opened connection.
+                keep_completed_result=bool(recording),
             )
 
         except Exception as e:
@@ -618,6 +633,10 @@ class DiskManager(QObject):
                 else f"Shugart {driver.drive}"
             )
             lines = [f'Greaseweazle · {selector} · {driver.drive_size}"']
+            recording = getattr(driver, "northstar_format", None)
+            if recording in NORTHSTAR_RECORDINGS:
+                density, _ = NORTHSTAR_RECORDINGS[recording]
+                lines.append(f"North Star {density} · 10 hard sectors")
             if driver.double_step:
                 lines.append("Double stepping · read-only")
             if driver.drive_settings.active:

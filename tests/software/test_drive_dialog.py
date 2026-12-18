@@ -166,3 +166,46 @@ def test_drive_overrides_never_follow_a_different_port_or_drive(drive_dialog):
     d.set_drive_settings(restored)
     d.device.clear()
     assert not d.drive_settings.active
+
+
+@pytest.mark.parametrize(
+    "recording,short_name,description",
+    [
+        ("northstar.fm.ss", "SSSD", "One side, single density, 256 bytes"),
+        ("northstar.mfm.ss", "SSDD", "One side, double density, 512 bytes"),
+        ("northstar.mfm.ds", "DSDD", "Two sides, double density, 512 bytes"),
+    ],
+)
+def test_northstar_picker_requires_explicit_525_recording_and_locks_double_step(
+    drive_dialog, recording, short_name, description
+):
+    d = drive_dialog
+    d.show()
+    assert d.format_combo.findData(recording) == -1
+    assert not d.northstar_format and d.recording_hint.isHidden()
+    d.size_combo.setCurrentIndex(d.size_combo.findData("5.25"))
+    settings = DriveSettings(step_us=25000, pin2=False)
+    d.set_drive_settings(settings)
+    assert not d.northstar_format and "soft sectors" in d.format_combo.currentText()
+    d.format_combo.setCurrentIndex(d.format_combo.findData(recording))
+    assert d.northstar_format == recording
+    assert short_name in d.format_combo.currentText()
+    assert d.get_selection() == ("A", "5.25", {})
+    assert d.recording_hint.isVisible() and "10-hole" in d.recording_hint.text()
+    assert description in d.recording_hint.text()
+    assert d.params_area.isHidden() and "35-track" in d.double_step.text()
+    assert d.allow_writes.isEnabled() and not d.allow_writes.isChecked()
+    d.allow_writes.click()
+    d.double_step.click()
+    assert d.northstar_format == recording and d.drive_settings == settings
+    assert not d.allow_writes.isEnabled() and not d.allow_writes.isChecked()
+    d.double_step.click()
+    assert d.allow_writes.isEnabled() and not d.allow_writes.isChecked()
+    d.format_combo.setCurrentIndex(d.format_combo.findData("ibm_5.25_360k"))
+    assert not d.northstar_format and d.recording_hint.isHidden()
+    assert d.get_selection()[2] == {"format_name": "ibm_5.25_360k"}
+    assert "40-track" in d.double_step.text()
+    d.format_combo.setCurrentIndex(d.format_combo.findData(recording))
+    d.size_combo.setCurrentIndex(d.size_combo.findData("8"))
+    assert d.format_combo.findData(recording) == -1
+    assert not d.northstar_format and d.recording_hint.isHidden()

@@ -26,6 +26,12 @@ from ..core.drive_settings import DriveSettings
 
 logger = logging.getLogger(__name__)
 
+NORTHSTAR_RECORDINGS = {
+    "northstar.fm.ss": ("SSSD", "One side, single density, 256 bytes per sector"),
+    "northstar.mfm.ss": ("SSDD", "One side, double density, 512 bytes per sector"),
+    "northstar.mfm.ds": ("DSDD", "Two sides, double density, 512 bytes per sector"),
+}
+
 
 def _create_format_parameters_group() -> tuple[QGroupBox, dict[str, QWidget]]:
     """
@@ -354,15 +360,20 @@ class DriveSelectionDialog(QDialog):
             self.set_drive_settings(dialog.get_settings())
         dialog.deleteLater()
 
+    @property
+    def northstar_format(self) -> Optional[str]:
+        """Select a hard-sector recording independently of the filesystem."""
+        key = self.format_combo.currentData()
+        return key if key in NORTHSTAR_RECORDINGS else None
+
     def get_selection(self) -> tuple[str, str, dict[str, Any]]:
         """
         Gets the user's drive and format selections for opening a physical drive.
 
         Returns:
-            A tuple of (drive_letter, drive_size, format_info). format_info is
-            empty for auto-detection, holds custom geometry parameters when the
-            "Custom..." option is selected, or {"format_name": <name>} for a
-            predefined profile.
+            A tuple of (drive_letter, drive_size, format_info). A North Star
+            recording still uses automatic filesystem detection. Only custom
+            geometries and named filesystem profiles populate format_info.
         """
         drive_letter = self.drive_combo.currentData()
         drive_size = self.size_combo.currentData()
@@ -388,7 +399,7 @@ class DriveSelectionDialog(QDialog):
             for key in ["gap1_bytes", "gap2_bytes", "gap3_bytes", "cskew", "hskew"]:
                 value = self.format_widgets[f"{key}_spin"].value()
                 format_info[key] = value if value != 0 else None
-        elif format_key is not None:
+        elif format_key is not None and self.northstar_format is None:
             # A predefined profile was selected (Auto-detect stores None).
             format_info = {"format_name": format_key}
 
@@ -430,9 +441,10 @@ class DriveSelectionDialog(QDialog):
         self.format_combo.setMinimumContentsLength(32)
         form.addRow("Disk format", self.format_combo)
         layout.addLayout(form)
-        self.double_step = QCheckBox(
-            "40-track disk in an 80-track drive (double step, read-only)"
-        )
+        self.recording_hint = QLabel()
+        self.recording_hint.setWordWrap(True)
+        layout.addWidget(self.recording_hint)
+        self.double_step = QCheckBox()
         self.double_step.toggled.connect(self._update_format_list)
         layout.addWidget(self.double_step)
         settings = QHBoxLayout()
@@ -490,6 +502,18 @@ class DriveSelectionDialog(QDialog):
         Enables/disables and populates the format parameters group.
         """
         format_key = self.format_combo.currentData()
+        recording = self.northstar_format
+        if recording:
+            _, layout = NORTHSTAR_RECORDINGS[recording]
+            self.recording_hint.setText(
+                f"{layout}. Use a 10-hole hard-sectored disk. "
+                "FatFloppy detects North Star DOS or CP/M."
+            )
+        self.recording_hint.setVisible(recording is not None)
+        tracks = 35 if recording else 40
+        self.double_step.setText(
+            f"{tracks}-track disk in an 80-track drive (double step, read-only)"
+        )
         is_custom = format_key == "custom"
         self.format_params_group.setEnabled(is_custom)
         self.params_area.setVisible(is_custom)
@@ -499,7 +523,7 @@ class DriveSelectionDialog(QDialog):
             _set_default_parameters_for_size(
                 self.size_combo.currentData(), self.format_widgets
             )
-        elif format_key is not None:
+        elif format_key is not None and not recording:
             try:
                 from ..core.filesystem_registry import FilesystemRegistry
 
@@ -515,9 +539,15 @@ class DriveSelectionDialog(QDialog):
         """
         current_data = self.format_combo.currentData()
         self.format_combo.clear()
-        self.format_combo.addItem("Auto-detect", None)
-        self.format_combo.addItem("Custom...", "custom")
         drive_size = self.size_combo.currentData()
+        self.format_combo.addItem(
+            "Auto-detect (soft sectors)" if drive_size == "5.25" else "Auto-detect",
+            None,
+        )
+        self.format_combo.addItem("Custom...", "custom")
+        if drive_size == "5.25":
+            for key, (name, _) in NORTHSTAR_RECORDINGS.items():
+                self.format_combo.addItem(f"North Star {name} · 10 hard sectors", key)
         self.double_step.setVisible(drive_size == "5.25")
         if drive_size != "5.25":
             with QSignalBlocker(self.double_step):
