@@ -9,6 +9,7 @@ from ..disk import Disk
 from ..format_profile import FormatProfile
 from ..northstar import is_northstar, northstar_geometry
 from ..northstar_cpm import northstar_cpm_layout, northstar_cpm_parameters
+from ..northstar_mount import is_northstar_drive
 from ..ownership import FileSpan
 from ..physical_format import PhysicalFormat
 from ..utils.logging_config import get_logger
@@ -1870,9 +1871,9 @@ class CPMFilesystem(Filesystem):
 
     def _confirmed_northstar_layout(self) -> bool:
         """Require a size, geometry and DPB independently confirmed by system tracks."""
-        if (
-            not is_northstar(self.disk.physical_format)
-            or self.disk.driver.driver_type != "IMG"
+        if not is_northstar(self.disk.physical_format) or (
+            self.disk.driver.driver_type != "IMG"
+            and not is_northstar_drive(self.disk.driver)
         ):
             return False
         image = self.disk.driver.image_data

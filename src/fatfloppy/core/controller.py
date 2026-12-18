@@ -18,6 +18,7 @@ from .filesystem_factory import create_filesystem, get_filesystem_class_by_type
 from .filesystems.fs_base import Filesystem
 from .format_profile import FormatProfile
 from .image_verification import conversion_payload, verify_conversion
+from .northstar_mount import is_northstar_drive
 from .physical_format import PhysicalFormat, TrackFormat
 from .utils.logging_config import get_logger
 
@@ -677,6 +678,7 @@ class DiskController:
         allow_physical_writes: bool = False,
         double_step: bool = False,
         drive_settings: Optional[DriveSettings] = None,
+        northstar_format: Optional[str] = None,
     ) -> bool:
         """
         Opens a disk source and prepares it for use.
@@ -691,6 +693,8 @@ class DiskController:
             allow_physical_writes: Explicit opt-in for this physical session only.
             double_step: Read 40-track media in an 80-track 5.25-inch drive.
             drive_settings: Temporary overrides for each physical drive selection.
+            northstar_format: Explicit North Star hard-sector recording, independent
+                of the operating system detected in the captured sectors.
 
         Returns:
             True if disk opened successfully, False otherwise.
@@ -700,6 +704,13 @@ class DiskController:
             self.close_disk()
 
         try:
+            if northstar_format is not None and (
+                (disk_type or "").upper() != "PHYSICAL" or format_info
+            ):
+                raise ValueError(
+                    "Choose a North Star recording only on a physical drive "
+                    "without a separate filesystem profile."
+                )
             # A driver buffers the image during construction. Never pair that
             # buffer with the version of a replacement that arrived mid-open.
             opening_version = (
@@ -714,6 +725,11 @@ class DiskController:
                 drive_size=drive_size,
                 **({"double_step": True} if double_step else {}),
                 **(
+                    {"northstar_format": northstar_format}
+                    if northstar_format is not None
+                    else {}
+                ),
+                **(
                     {"drive_settings": drive_settings}
                     if drive_settings is not None
                     else {}
@@ -722,6 +738,11 @@ class DiskController:
 
             if self.driver.driver_category == "physical":
                 self.driver.read_only = double_step or not allow_physical_writes
+                if northstar_format is not None and (
+                    not is_northstar_drive(self.driver)
+                    or self.driver.northstar_format != northstar_format
+                ):
+                    raise ValueError("Unsupported North Star recording")
 
             is_valid, error = self.driver.validate_for_opening(
                 source, drive_letter=drive_letter, drive_size=drive_size
@@ -751,7 +772,11 @@ class DiskController:
 
             if not success or not self.disk or not self.disk.physical_format:
                 requirements = self.driver.get_format_requirements()
-                if format_info or requirements["needs_format_for_io"]:
+                if (
+                    format_info
+                    or northstar_format
+                    or requirements["needs_format_for_io"]
+                ):
                     raise ValueError(
                         self.last_open_error or "Could not determine the disk geometry"
                     )

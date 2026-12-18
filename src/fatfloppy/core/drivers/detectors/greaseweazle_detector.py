@@ -4,6 +4,7 @@ from ...filesystem_factory import get_filesystem_class_by_type
 from ...filesystems.fat12_fs import FATFilesystem, FATVolumeInfo
 from ...format_detection import FormatDetector
 from ...format_profile import FormatProfile
+from ...northstar_mount import detect_capture, is_northstar_drive
 from ...physical_format import PhysicalFormat, TrackFormat
 from ..greaseweazle import ScannedLayout, _recovered, supports_physical_profile
 
@@ -46,8 +47,17 @@ class GreaseweazleFormatDetector(FormatDetector):
     def __init__(self, disk, driver, known_formats: dict[str, FormatProfile]):
         super().__init__(disk, driver, known_formats)
         self.drive_size = driver.drive_size
+        if is_northstar_drive(driver):
+            # Use only canonical profiles for the selected hard-sector recording.
+            self.known_formats = {
+                name: profile
+                for name, profile in known_formats.items()
+                if profile.physical_format == driver.physical_format
+            }
 
     def detect(self) -> tuple[Optional[str], Optional[Any], Optional[PhysicalFormat]]:
+        if is_northstar_drive(self.driver):
+            return detect_capture(self.driver, self.known_formats)
         default = self._get_default_geometry()
         self.disk.set_geometry(default)
         self.driver.write_block_reason = "No complete physical layout was detected"

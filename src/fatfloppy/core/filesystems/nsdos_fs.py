@@ -8,6 +8,7 @@ from typing import Optional
 
 from ..format_profile import FormatProfile
 from ..northstar import NSI_SIZES, has_cpm_marker, is_northstar, northstar_geometry
+from ..northstar_mount import is_northstar_drive
 from ..ownership import FileSpan
 from ._flat import Catalog, FlatFile, FlatFilesystem, catalog_name
 
@@ -60,7 +61,7 @@ class NorthStarDOSFilesystem(FlatFilesystem):
         driver = self.disk.driver
         if (
             not is_northstar(geometry)
-            or driver.driver_type != "IMG"
+            or (driver.driver_type != "IMG" and not is_northstar_drive(driver))
             or len(driver.image_data) != geometry.total_bytes
             or (self.config and self.config != self.get_specific_config())
         ):
