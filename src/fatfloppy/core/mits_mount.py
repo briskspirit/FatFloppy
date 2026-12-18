@@ -1,5 +1,6 @@
 """Filesystem identification for captured MITS Altair hard-sector disks."""
 
+from .mits_cpm import bios_mits_config
 from .mits_recording import FRAME_SIZE, MITS_FORMATS, MITSRecording, mits_profile
 
 
@@ -20,7 +21,8 @@ def detect_mits_capture(disk, driver):
     disk.set_geometry(geometry)
     profile = mits_profile(recording.format, driver.native_framing)
     fs_type = AltairFilesystem if driver.native_framing else CPMFilesystem
-    filesystem = fs_type(disk, config=profile.filesystem_config)
+    config = bios_mits_config(disk, profile) or profile.filesystem_config
+    filesystem = fs_type(disk, config=config)
     config = None
     if filesystem.get_validity_score() >= filesystem.validity_threshold:
         config = filesystem.get_specific_config()

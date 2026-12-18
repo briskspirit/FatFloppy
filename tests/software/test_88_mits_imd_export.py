@@ -155,7 +155,11 @@ def test_lifeboat_export_fresh_open_matches_bios_and_physical_payloads(tmp_path)
     try:
         assert fresh.open_disk(str(target))
         assert {name: fresh.read_file(name) for name in expected} == expected
-        assert fresh.active_filesystem_config.dsm == 147
+        # Lifeboat BIOS.ASM mitsDrv reserves tracks 0 and 1. The remaining
+        # 75 tracks hold 150 blocks, including block 0 for the directory.
+        assert fresh.active_filesystem_config.dsm == 149
+        assert fresh.active_filesystem_config.al0 == 0x80
+        assert fresh.active_filesystem_config.cks == 16
         assert fresh.active_filesystem_config.skew == 1
     finally:
         fresh.close_disk()

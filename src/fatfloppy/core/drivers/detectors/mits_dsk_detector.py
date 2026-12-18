@@ -5,6 +5,7 @@ from typing import Any, Optional
 from ...filesystem_factory import get_filesystem_class_by_type
 from ...format_detection import FormatDetector
 from ...format_profile import FormatProfile
+from ...mits_cpm import bios_mits_config
 from ...physical_format import PhysicalFormat
 from ...utils.logging_config import get_logger
 
@@ -110,7 +111,11 @@ class MITSDSKDetector(FormatDetector):
 
                     if profile.filesystem_config:
                         try:
-                            fs = fs_class(self.disk, config=profile.filesystem_config)
+                            config = (
+                                bios_mits_config(self.disk, profile)
+                                or profile.filesystem_config
+                            )
+                            fs = fs_class(self.disk, config=config)
                         except TypeError:
                             fs = fs_class(self.disk)
                     else:

@@ -3,6 +3,7 @@ from typing import Any, Optional
 from ...filesystem_factory import create_filesystem, get_filesystem_class_by_type
 from ...filesystems.cpm_fs import CPMDiskParameterBlock
 from ...format_detection import MetadataBasedDetector
+from ...mits_cpm import bios_mits_config
 from ...physical_format import PhysicalFormat
 
 
@@ -136,11 +137,17 @@ class IMDFormatDetector(MetadataBasedDetector):
                     continue
                 try:
                     self.disk.set_geometry(candidate)
-                    if hints != [name] and not self._has_boot_translation(
-                        candidate, profile.filesystem_config
+                    bios = bios_mits_config(self.disk, profile)
+                    if (
+                        not bios
+                        and hints != [name]
+                        and not self._has_boot_translation(
+                            candidate, profile.filesystem_config
+                        )
                     ):
                         continue
-                    fs = fs_class(self.disk, config=profile.filesystem_config)
+                    config = bios or profile.filesystem_config
+                    fs = fs_class(self.disk, config=config)
                     score = fs.get_validity_score()
                     if score < fs.validity_threshold:
                         continue
@@ -153,7 +160,7 @@ class IMDFormatDetector(MetadataBasedDetector):
                     rank = (score, exact_rate)
                     if rank > best_rank:
                         best_rank = rank
-                        best = (name, profile.filesystem_config, candidate)
+                        best = (name, config, candidate)
                 except Exception as exc:
                     self.logger.debug(f"Profile {name} did not validate: {exc}")
         finally:

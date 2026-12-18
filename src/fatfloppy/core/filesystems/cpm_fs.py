@@ -82,6 +82,10 @@ class CPMDiskParameterBlock:
         default=(), compare=False, repr=False
     )
 
+    # A verified BIOS may reserve additional allocation blocks via AL0.
+    # Unconfirmed profiles historically contain unreliable AL0 defaults.
+    _reserved_blocks: int = field(default=0, repr=False)
+
     @property
     def block_size(self) -> int:
         """
@@ -102,7 +106,8 @@ class CPMDiskParameterBlock:
         """
         if self.block_size == 0:
             return 0
-        return ((self.drm + 1) * 32 + self.block_size - 1) // self.block_size
+        occupied = ((self.drm + 1) * 32 + self.block_size - 1) // self.block_size
+        return max(occupied, self._reserved_blocks)
 
     @property
     def pointer_count(self) -> int:
@@ -362,6 +367,7 @@ class CPMFilesystem(Filesystem):
             and config1.bsh == config2.bsh
             and config1.dsm == config2.dsm
             and config1.drm == config2.drm
+            and config1.directory_blocks == config2.directory_blocks
             and config1.exm == config2.exm
             and config1.off == config2.off
             and config1.skew == config2.skew
