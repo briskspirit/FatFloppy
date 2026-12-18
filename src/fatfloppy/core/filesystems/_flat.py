@@ -45,8 +45,9 @@ class FlatFilesystem(Filesystem):
     """Use the same byte ranges for reads, search, extraction and the map."""
 
     @property
+    @abstractmethod
     def write_block_reason(self) -> Optional[str]:
-        return f"{self.title} is read-only"
+        """Explain why this image must remain read-only, if applicable."""
 
     @property
     def read_only(self) -> bool:
@@ -202,9 +203,9 @@ class FlatFilesystem(Filesystem):
             info["Unverified sectors"] = str(cat.sectors.count("damaged"))
         return info
 
-    def validate_new_name(self, _name: str) -> bytes:
+    @abstractmethod
+    def validate_new_name(self, name: str) -> bytes:
         """Check the native name policy and return its padded catalog field."""
-        raise PermissionError(f"{self.title} is read-only")
 
     def resolve_import_path(self, parent: str, name: str) -> str:
         # The slash in a name such as CHESS/SD is part of one catalog key.
@@ -231,7 +232,13 @@ class FlatFilesystem(Filesystem):
                 f"{self.title} has no folders. Import files instead."
             )
         existing = set(existing_names) | self.catalog.files.keys()
-        base = "".join(c if "!" <= c <= "~" and c != "," else "_" for c in host_name)
+        base = host_name[:8]
+        try:
+            self.validate_new_name(base)
+        except FileExistsError:
+            pass  # A reserved name can still take a suffix.
+        except ValueError:
+            base = "".join(c if "!" <= c <= "~" and c != "," else "_" for c in base)
         if base in ("", ".", ".."):
             base = "FILE"
         for n in range(1000):
@@ -248,15 +255,6 @@ class FlatFilesystem(Filesystem):
                 continue
             return candidate
         raise ValueError(f"Cannot generate a unique name for {host_name!r}")
-
-    def name_hint(self) -> str:
-        return "read-only volume"
-
-    def write_file(self, _path: str, _data: bytes) -> None:
-        raise OSError(f"{self.title} is read-only")
-
-    def delete(self, _path: str) -> None:
-        raise OSError(f"{self.title} is read-only")
 
     def delete_recursive(self, path: str) -> bool:
         self.delete(path)

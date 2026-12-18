@@ -439,10 +439,9 @@ class Filesystem(ABC):
         """
         Derives a valid, unique on-disk name from a host filename.
 
-        Never raises due to the content of ``host_name``. Uniqueness against
-        ``existing_names`` is case-insensitive (all shipped filesystems store
-        uppercase-canonical names). The default implements classic 8.3 rules;
-        filesystems with different conventions override this.
+        Never raises due to the content of ``host_name``. The default implements
+        classic case-insensitive 8.3 rules. Filesystems with different naming
+        and collision rules override this method.
 
         Args:
             host_name: The filename from the host filesystem.
