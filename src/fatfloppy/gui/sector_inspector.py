@@ -3,11 +3,13 @@
 from typing import Optional
 
 from PyQt6.QtCore import QSize, Qt
+from PyQt6.QtGui import QPalette, QTextCursor
 from PyQt6.QtWidgets import (
     QApplication,
     QDockWidget,
     QLabel,
     QPlainTextEdit,
+    QTextEdit,
     QToolBar,
     QVBoxLayout,
     QWidget,
@@ -16,6 +18,7 @@ from PyQt6.QtWidgets import (
 from fatfloppy.core.sectors import DecodedSector
 
 ROW_BYTES = 8
+HEX_WIDTH = ROW_BYTES * 3 - 1
 
 
 def sector_dump(data: bytes) -> str:
@@ -24,7 +27,7 @@ def sector_dump(data: bytes) -> str:
     for start in range(0, len(data), ROW_BYTES):
         row = data[start : start + ROW_BYTES]
         text = "".join(chr(value) if 32 <= value < 127 else "." for value in row)
-        lines.append(f"{start:04X}  {row.hex(' ').upper():23}  {text}")
+        lines.append(f"{start:04X}  {row.hex(' ').upper():{HEX_WIDTH}}  {text}")
     return "\n".join(lines)
 
 
@@ -58,6 +61,7 @@ class SectorInspector(QDockWidget):
         self.dump = QPlainTextEdit()
         self.dump.setAccessibleName("Sector offset, hexadecimal bytes and ASCII")
         self.dump.setReadOnly(True)
+        self.dump.selectionChanged.connect(self._clear_highlight)
         self.dump.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         layout.addWidget(self.dump, 1)
         self.setWidget(pane)
@@ -73,7 +77,49 @@ class SectorInspector(QDockWidget):
         if self.sector and self.sector.data is not None:
             QApplication.clipboard().setText(self.sector.data.hex(" ").upper())
 
+    def _clear_highlight(self) -> None:
+        self.dump.setExtraSelections([])
+
+    def highlight(self, offset: int, length: int) -> None:
+        """Reveal a search hit in both columns without altering the dump."""
+        data = self.sector.data if self.sector else None
+        if not data or not 0 <= offset < len(data) or length <= 0:
+            self._clear_highlight()
+            return
+
+        stop = min(offset + length, len(data))
+        palette = self.dump.palette()
+        selections = []
+        for row in range(offset // ROW_BYTES, (stop - 1) // ROW_BYTES + 1):
+            base = row * ROW_BYTES
+            first = max(0, offset - base)
+            end = min(ROW_BYTES, stop - base)
+            block = self.dump.document().findBlockByNumber(row)
+            hex_start = block.position() + len(f"{base:04X}  ")
+            ascii_start = hex_start + HEX_WIDTH + 2
+            for left, right in (
+                (hex_start + 3 * first, hex_start + 3 * end - 1),
+                (ascii_start + first, ascii_start + end),
+            ):
+                hit = QTextEdit.ExtraSelection()
+                hit.cursor = QTextCursor(block)
+                hit.cursor.setPosition(left)
+                hit.cursor.setPosition(right, QTextCursor.MoveMode.KeepAnchor)
+                hit.format.setBackground(palette.brush(QPalette.ColorRole.Highlight))
+                hit.format.setForeground(
+                    palette.brush(QPalette.ColorRole.HighlightedText)
+                )
+                selections.append(hit)
+
+        # Keep the ordinary cursor unselected so Copy still acts on manual selections.
+        cursor = self.dump.textCursor()
+        cursor.setPosition(selections[0].cursor.selectionStart())
+        self.dump.setTextCursor(cursor)
+        self.dump.ensureCursorVisible()
+        self.dump.setExtraSelections(selections)
+
     def clear(self):
+        self._clear_highlight()
         self.sector = None
         self.address.setText("Double-click a sector on the map to inspect it.")
         self.health.clear()
@@ -89,6 +135,7 @@ class SectorInspector(QDockWidget):
         self.next.setEnabled(False)
 
     def display(self, sector: DecodedSector, address: str, count: int):
+        self._clear_highlight()
         self.sector = sector
         info = sector.info
         self.export.setEnabled(sector.data is not None)
