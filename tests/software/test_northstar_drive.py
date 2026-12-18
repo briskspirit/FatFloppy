@@ -109,3 +109,63 @@ def test_refuse_invalid_recordings(monkeypatch, failure):
         driver.initialize()
     assert board.closed and not driver.initialized and not driver.image_data
     assert not board.writes and set(board.reads) == {(0, 0)}
+
+
+@pytest.mark.parametrize("recording", NORTHSTAR_FORMATS)
+def test_write_and_read_punched_blank(monkeypatch, recording):
+    driver, board, data = _drive(monkeypatch, recording, blank=True, rpm=297)
+    with pytest.raises(PermissionError):
+        driver.write_northstar_disk(data, confirm_overwrite=True)
+    driver.read_only = False
+    with pytest.raises(PermissionError):
+        driver.write_northstar_disk(data)
+    with pytest.raises(ValueError):
+        driver.write_northstar_disk(data[:-1], confirm_overwrite=True)
+    assert not board.motor_starts
+    driver.verify_writes = False  # optional IBM setting must not suppress verification
+    driver.write_northstar_disk(data, confirm_overwrite=True)
+    n = board.pf.cylinders
+    assert board.hard_sector_ticks == [int(board.ticks / 10)] * n
+    assert board.closed and not board.motor and not board.selected
+    assert len(board.writes) == n and set(board.writes.values()) == {1}
+    assert sum(board.reads.values()) == 1 + 2 * n
+    # Decode the retained magnetic transitions with the simulator's independent decoder.
+    order = [(i, 0) for i in range(35)]
+    if n == 70:
+        order.extend((i, 1) for i in reversed(range(35)))
+    assert b"".join(board.recorded_track(*ch) for ch in order) == data
+    driver.initialize()
+    assert driver.image_data == data
+    with pytest.raises(ValueError):
+        driver.write_northstar_disk(data, confirm_overwrite=True)
+    driver.close()
+
+
+@pytest.mark.parametrize(
+    "failure", ["soft", "rpm", "double_step", "protected", "lost_track", "overwrite"]
+)
+def test_write_failure_stops_at_first_problem(monkeypatch, failure):
+    driver, board, data = _drive(
+        monkeypatch,
+        blank=True,
+        rpm=360 if failure == "rpm" else 300,
+        step=2 if failure == "double_step" else 1,
+    )
+    driver.read_only = False
+    board.write_protected = failure == "protected"
+    if failure == "soft":
+        board.first_sector = 0
+        board.holes = (0,)
+
+    def damage(c, h):
+        if failure == "lost_track" and board.writes:
+            board.tracks[c, h] = ()
+        elif failure == "overwrite" and len(board.writes) == 35 and c == 1:
+            board.tracks[c, h] = board.tracks[2, 0]
+
+    board.before_read = damage
+    with pytest.raises(OSError):
+        driver.write_northstar_disk(data, confirm_overwrite=True)
+    expected = {"lost_track": 1, "overwrite": 35}.get(failure, 0)
+    assert len(board.writes) == expected
+    assert board.closed and not board.motor and not board.selected

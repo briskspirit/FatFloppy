@@ -111,3 +111,56 @@ class NorthStarDrive:
             tracks.append(self.read_track(logical))
         drive_activity("North Star capture complete", total, total)
         return b"".join(tracks)
+
+    def _track_data(self, data, logical):
+        start = logical * self.track_bytes
+        return data[start : start + self.track_bytes]
+
+    def _write_track(self, logical, data):
+        from .greaseweazle_transport import drive_intervals
+
+        cylinder, head = self._seek(logical)
+        track = self.definition.mk_track(cylinder, head)
+        if len(data) != self.track_bytes or track.set_img_track(data) != len(data):
+            raise ValueError("Incomplete North Star track")
+        flux = track.master_track().flux_for_writeout(cue_at_index=True)
+        # Unlike an IBM index, the firmware must recognize the *second*
+        # short interval as sector zero. The parameter is one sector period.
+        self.board.write_track(
+            flux_list=drive_intervals(flux, self.ticks),
+            cue_at_index=True,
+            terminate_at_index=True,
+            hard_sector_ticks=int(self.ticks / 10),
+        )
+
+    def _record(self, data, tracks):
+        # Verify at the head before moving on. A second pass after *all*
+        # writes also catches a missed step or two heads selecting one side.
+        total = 2 * len(tracks) + self.geometry.cylinders
+        completed = 0
+        for logical in tracks:
+            cylinder, head = northstar_ch(logical, self.geometry.logical_view_sides)
+            location = f"cylinder {cylinder}, head {head}"
+            drive_activity(f"Writing North Star {location}", completed, total)
+            payload = self._track_data(data, logical)
+            self._write_track(logical, payload)
+            completed += 1
+            drive_activity(f"Verifying {location}", completed, total)
+            if self.read_track(logical) != payload:
+                raise OSError(f"North Star write verification failed on {location}")
+            completed += 1
+        for logical in range(self.geometry.cylinders):
+            cylinder, head = northstar_ch(logical, self.geometry.logical_view_sides)
+            location = f"cylinder {cylinder}, head {head}"
+            drive_activity(f"Final check of {location}", completed, total)
+            if self.read_track(logical) != self._track_data(data, logical):
+                raise OSError(f"Final North Star verification failed on {location}")
+            completed += 1
+        drive_activity("North Star disk verified", completed, total)
+
+    def write_disk(self, data: bytes):
+        if self.double_step or len(data) != self.geometry.total_bytes:
+            raise ValueError("North Star recording does not fit the selected drive")
+        self.measure()
+        # Put the boot track on last.
+        self._record(data, range(self.geometry.cylinders - 1, -1, -1))

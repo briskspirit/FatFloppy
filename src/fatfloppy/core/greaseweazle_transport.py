@@ -47,3 +47,16 @@ def open_board(device: Optional[str]) -> usb.Unit:
     except Exception:
         port.close()
         raise
+
+
+def drive_intervals(wflux, ticks_per_rev: float) -> list[int]:
+    """Scale a GW write stream to the spindle without cumulative rounding drift."""
+    factor = ticks_per_rev / wflux.ticks_to_index
+    flux_list = []
+    rem = 0.0
+    for interval in wflux.list:
+        adjusted = interval * factor + rem
+        val = round(adjusted)
+        rem = adjusted - val
+        flux_list.append(val)
+    return flux_list

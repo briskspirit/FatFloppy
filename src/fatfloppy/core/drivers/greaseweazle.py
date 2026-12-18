@@ -22,7 +22,7 @@ try:
     from greaseweazle.tools import read, util
     from serial import SerialException
 
-    from ..greaseweazle_transport import open_board
+    from ..greaseweazle_transport import drive_intervals, open_board
 
     GREASEWEAZLE_AVAILABLE = True
 except ImportError:
@@ -781,6 +781,33 @@ class GreaseweazleDriver(DiskIODriver):
         self.initialized = True
         self.logger.info(f"Driver initialized for drive {self.drive}")
 
+    def write_northstar_disk(
+        self, data: bytes, *, confirm_overwrite: bool = False
+    ) -> None:
+        """Replace a deliberately selected disk, including unrecorded media."""
+        if not self.northstar_format or self.initialized or self.usb is not None:
+            raise ValueError("Use a separate North Star target drive")
+        if self.read_only or self.write_block_reason or confirm_overwrite is not True:
+            raise PermissionError(
+                "Confirm the North Star disk overwrite before writing"
+            )
+        if (
+            not isinstance(data, bytes)
+            or len(data) != NORTHSTAR_FORMATS[self.northstar_format]
+        ):
+            raise ValueError("Source image does not match the North Star recording")
+        try:
+            self._connect()
+            drive = NorthStarDrive(self.usb, self.northstar_format, self.double_step)
+            self._run_selected(lambda: drive.write_disk(data))
+        except Exception as error:
+            raise OSError(
+                f"North Star write did not complete. The target may be "
+                f"partially written. {error}"
+            ) from error
+        finally:
+            self.close()
+
     def prepare_for_format_application(
         self, format_info: dict
     ) -> tuple[bool, Optional[str]]:
@@ -1153,15 +1180,7 @@ class GreaseweazleDriver(DiskIODriver):
         master_track.time_per_rev = self.drive_ticks_per_rev / self.usb.sample_freq
         wflux = master_track.flux_for_writeout(cue_at_index=True)
 
-        factor = self.drive_ticks_per_rev / wflux.ticks_to_index
-        flux_list = []
-        rem = 0.0
-        for x in wflux.list:
-            y = x * factor + rem
-            val = round(y)
-            rem = y - val
-            flux_list.append(val)
-        return flux_list
+        return drive_intervals(wflux, self.drive_ticks_per_rev)
 
     def _create_and_set_custom_diskdef(self) -> None:
         """
