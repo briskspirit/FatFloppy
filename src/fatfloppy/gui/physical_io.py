@@ -1,18 +1,27 @@
 """Keep filesystem calls which may seek a floppy off the GUI thread."""
 
-from typing import Callable, TypeVar
+from typing import Callable, Optional, TypeVar
 
 from PyQt6.QtCore import QCoreApplication, QThread
 
+from ..core.h17_mount import is_h17_drive
 from ..core.northstar_mount import is_northstar_drive
 
 T = TypeVar("T")
 
 
-def lost_northstar_capture(controller) -> bool:
+def hard_sector_recording(driver) -> Optional[str]:
+    if is_h17_drive(driver):
+        return driver.h17_format
+    if is_northstar_drive(driver):
+        return driver.northstar_format
+    return None
+
+
+def lost_hard_sector_capture(controller) -> bool:
     """The port stays open after a failed write, but the old bytes are stale."""
     driver = getattr(controller, "driver", None)
-    return is_northstar_drive(driver) and not driver.image_data
+    return hard_sector_recording(driver) is not None and not driver.image_data
 
 
 def run_physical_io(window, title: str, operation: Callable[[], T]) -> T:

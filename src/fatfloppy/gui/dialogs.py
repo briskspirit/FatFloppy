@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..core.drive_settings import DriveSettings
+from ..core.h17_recording import H17_FORMATS
 from ..core.northstar import is_northstar
 
 logger = logging.getLogger(__name__)
@@ -32,6 +33,20 @@ NORTHSTAR_RECORDINGS = {
     "northstar.mfm.ss": ("SSDD", "One side, double density, 512 bytes per sector"),
     "northstar.mfm.ds": ("DSDD", "Two sides, double density, 512 bytes per sector"),
 }
+H17_RECORDINGS = {
+    key: (
+        f"{tracks} tracks · {heads} {'side' if heads == 1 else 'sides'}",
+        f"{tracks * heads * 10 * 256 // 1024} KiB, 256 bytes per sector",
+    )
+    for key, (tracks, heads) in H17_FORMATS.items()
+}
+
+
+def recording_label(key: str) -> str:
+    """Use the same name in the picker and the mounted drive details."""
+    if key in H17_RECORDINGS:
+        return f"Heathkit H17 · {H17_RECORDINGS[key][0]}"
+    return f"North Star {NORTHSTAR_RECORDINGS[key][0]} · 10 hard sectors"
 
 
 def _create_format_parameters_group() -> tuple[QGroupBox, dict[str, QWidget]]:
@@ -378,12 +393,17 @@ class DriveSelectionDialog(QDialog):
         key = self.format_combo.currentData()
         return key if key in NORTHSTAR_RECORDINGS else None
 
+    @property
+    def h17_format(self) -> Optional[str]:
+        key = self.format_combo.currentData()
+        return key if key in H17_FORMATS else None
+
     def get_selection(self) -> tuple[str, str, dict[str, Any]]:
         """
         Gets the user's drive and format selections for opening a physical drive.
 
         Returns:
-            A tuple of (drive_letter, drive_size, format_info). A North Star
+            A tuple of (drive_letter, drive_size, format_info). A hard-sector
             recording still uses automatic filesystem detection. Only custom
             geometries and named filesystem profiles populate format_info.
         """
@@ -411,7 +431,7 @@ class DriveSelectionDialog(QDialog):
             for key in ["gap1_bytes", "gap2_bytes", "gap3_bytes", "cskew", "hskew"]:
                 value = self.format_widgets[f"{key}_spin"].value()
                 format_info[key] = value if value != 0 else None
-        elif format_key is not None and self.northstar_format is None:
+        elif format_key is not None and not (self.northstar_format or self.h17_format):
             # A predefined profile was selected (Auto-detect stores None).
             format_info = {"format_name": format_key}
 
@@ -514,15 +534,26 @@ class DriveSelectionDialog(QDialog):
         Enables/disables and populates the format parameters group.
         """
         format_key = self.format_combo.currentData()
-        recording = self.northstar_format
+        recording = self.northstar_format or self.h17_format
+        tracks = 40
         if recording:
-            _, layout = NORTHSTAR_RECORDINGS[recording]
+            if recording in H17_FORMATS:
+                tracks, _ = H17_FORMATS[recording]
+                _, layout = H17_RECORDINGS[recording]
+                systems = "HDOS and Heath CP/M" if recording == "h17.40.ss" else "HDOS"
+            else:
+                tracks = 35
+                _, layout = NORTHSTAR_RECORDINGS[recording]
+                systems = "North Star DOS and CP/M"
+            pitch = " Use a 300 RPM, 96 TPI drive." if tracks == 80 else ""
             self.recording_hint.setText(
                 f"{layout}. Use a disk with 10 sector holes plus an index hole. "
-                "FatFloppy checks for North Star DOS and CP/M."
+                f"FatFloppy checks for {systems}.{pitch}"
             )
         self.recording_hint.setVisible(recording is not None)
-        tracks = 35 if recording else 40
+        self.double_step.setVisible(
+            self.size_combo.currentData() == "5.25" and tracks <= 40
+        )
         self.double_step.setText(
             f"{tracks}-track disk in an 80-track drive (double step, read-only)"
         )
@@ -557,14 +588,15 @@ class DriveSelectionDialog(QDialog):
             None,
         )
         self.format_combo.addItem("Custom...", "custom")
-        if drive_size == "5.25":
-            for key, (name, _) in NORTHSTAR_RECORDINGS.items():
-                self.format_combo.addItem(f"North Star {name} · 10 hard sectors", key)
-        self.double_step.setVisible(drive_size == "5.25")
         if drive_size != "5.25":
             with QSignalBlocker(self.double_step):
                 self.double_step.setChecked(False)
         stepping = self.double_step.isChecked()
+        if drive_size == "5.25":
+            for key in (*NORTHSTAR_RECORDINGS, *H17_RECORDINGS):
+                if stepping and key in H17_FORMATS and H17_FORMATS[key][0] > 40:
+                    continue
+                self.format_combo.addItem(recording_label(key), key)
         if stepping:
             self.allow_writes.setChecked(False)
         self.allow_writes.setEnabled(not stepping)
@@ -997,8 +1029,9 @@ class SaveAsDialog(QDialog):
             self.current_driver_type == "PHYSICAL" and is_northstar(geometry)
         )
         # A 10 × 256-byte geometry also occurs on soft-sector Heath disks.
-        self._h17_capture = self.current_driver_type == "PHYSICAL" and bool(
-            getattr(driver, "h17_format", None)
+        self._h17_capture = (
+            self.current_driver_type == "PHYSICAL"
+            and getattr(driver, "h17_format", None) in H17_FORMATS
         )
         if self._h17_capture:
             self._outputs = {"H17": ("Heathkit H17 disk", [".h17disk", ".h17"])}

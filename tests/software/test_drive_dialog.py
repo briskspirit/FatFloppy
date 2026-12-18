@@ -11,6 +11,7 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QDialogButtonBox
 
 from fatfloppy.core.drive_settings import DriveSettings
+from fatfloppy.core.h17_recording import H17_FORMATS
 from fatfloppy.core.northstar import NORTHSTAR_FORMATS, northstar_geometry
 from fatfloppy.gui.dialogs import (
     DriveSelectionDialog,
@@ -282,3 +283,40 @@ def test_h17_capture_defaults_to_headers_and_limits_raw_exports(
     drive_dialog.controller.driver.h17_format = None
     normal = SaveAsDialog(None, "physical", drive_dialog, geometry)
     assert normal.get_selection()[1] == "IMG"
+
+
+@pytest.mark.parametrize("recording", H17_FORMATS)
+def test_h17_picker_limits_track_pitch_and_preserves_drive_settings(
+    drive_dialog, recording
+):
+    d = drive_dialog
+    d.show()
+    assert d.format_combo.findData(recording) == -1
+    d.size_combo.setCurrentIndex(d.size_combo.findData("5.25"))
+    assert d.h17_format is None
+    settings = DriveSettings(select_us=50000, step_us=40000, pin2=False)
+    d.set_drive_settings(settings)
+    d.format_combo.setCurrentIndex(d.format_combo.findData(recording))
+    tracks, heads = H17_FORMATS[recording]
+    assert d.h17_format == recording and d.northstar_format is None
+    assert d.get_selection() == ("A", "5.25", {})
+    assert "Heathkit H17" in d.format_combo.currentText()
+    assert f"{tracks} tracks" in d.format_combo.currentText()
+    assert f"{heads} side" in d.format_combo.currentText()
+    assert "10 sector holes plus an index hole" in d.recording_hint.text()
+    assert d.double_step.isVisible() == (tracks == 40)
+    assert not d.allow_writes.isChecked() and d.allow_writes.isEnabled()
+    if tracks == 40:
+        d.allow_writes.click()
+        d.double_step.click()
+        assert d.h17_format == recording
+        assert not d.allow_writes.isChecked() and not d.allow_writes.isEnabled()
+        assert d.format_combo.findData("h17.80.ss") == -1
+        assert d.format_combo.findData("h17.80.ds") == -1
+        d.double_step.click()
+    assert d.drive_settings == settings
+    d.format_combo.setCurrentIndex(d.format_combo.findData("northstar.fm.ss"))
+    assert d.h17_format is None and d.northstar_format == "northstar.fm.ss"
+    assert d.double_step.isVisible()
+    d.size_combo.setCurrentIndex(d.size_combo.findData("8"))
+    assert d.format_combo.findData(recording) == -1

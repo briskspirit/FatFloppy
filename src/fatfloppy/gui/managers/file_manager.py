@@ -31,7 +31,7 @@ from ..extraction import (
 from ..extraction import (
     _unique_host_name as _unique_host_name,
 )
-from ..physical_io import lost_northstar_capture, run_physical_io
+from ..physical_io import lost_hard_sector_capture, run_physical_io
 
 
 def _active_filesystem(manager):
@@ -72,7 +72,7 @@ def _node_source_path(directory: str, node) -> str:
 def _stop_physical_writes(controller) -> bool:
     """Do not continue after an unverified change or a failed track flush."""
     driver = getattr(controller, "driver", None)
-    return lost_northstar_capture(controller) or (
+    return lost_hard_sector_capture(controller) or (
         getattr(driver, "driver_category", None) == "physical"
         and getattr(driver, "dirty", False) is True
     )
@@ -94,7 +94,7 @@ def _write_failure_message(
     error = getattr(controller.driver, "last_write_error", None)
     if isinstance(error, str) and error and error not in message:
         message += "\n" + error
-    if lost_northstar_capture(controller):
+    if lost_hard_sector_capture(controller):
         if "Reopen" not in message:
             message += "\n\nReopen the disk to check its contents."
     else:
@@ -124,7 +124,7 @@ class FileManager(QObject):
 
     def _show_write_failure(self, title: str, error) -> None:
         controller = self.parent.controller
-        if lost_northstar_capture(controller):
+        if lost_hard_sector_capture(controller):
             self.refresh_needed.emit("/")
         QMessageBox.warning(
             self.parent, title, _write_failure_message(controller, str(error))

@@ -14,7 +14,7 @@ from fatfloppy.core.filesystems.hdos_fs import HDOS_BYTES_PER_SECTOR
 
 from ..extraction import Extraction, _sanitize_local_name
 from ..hex_viewer import HexViewer, format_hex_dump
-from ..physical_io import lost_northstar_capture
+from ..physical_io import lost_hard_sector_capture
 from .file_manager import _node_source_path, _source_display_name
 
 
@@ -92,7 +92,7 @@ class EditorManager(QObject):
             )
 
             if reply == QMessageBox.StandardButton.Yes:
-                if lost_northstar_capture(self.parent.controller):
+                if lost_hard_sector_capture(self.parent.controller):
                     self.clear_text_viewer_state()
                     return
                 self.parent.text_viewer.blockSignals(True)
@@ -141,7 +141,7 @@ class EditorManager(QObject):
             if self.current_file_path
             else "this file"
         )
-        rescue = lost_northstar_capture(self.parent.controller)
+        rescue = lost_hard_sector_capture(self.parent.controller)
         reply = QMessageBox.question(
             self.parent,
             "Unsaved Changes",

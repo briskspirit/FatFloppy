@@ -14,8 +14,9 @@ from PyQt6.QtWidgets import QMainWindow, QMessageBox
 
 from ...core.controller import DiskController
 from ...core.filesystem_registry import FilesystemRegistry
-from ..dialogs import NORTHSTAR_RECORDINGS, SaveAsDialog
-from ..physical_io import run_physical_io
+from ...core.h17_recording import H17_FORMATS
+from ..dialogs import SaveAsDialog, recording_label
+from ..physical_io import hard_sector_recording, run_physical_io
 
 
 @dataclass
@@ -364,10 +365,9 @@ class DiskManager(QObject):
                 )
                 dialog.double_step.setChecked(driver.double_step)
                 dialog.set_drive_settings(driver.drive_settings)
-                recording = getattr(driver, "northstar_format", None)
+                recording = hard_sector_recording(driver)
                 if recording:
-                    # A recording was explicitly selected, unlike the DOS
-                    # or CP/M filesystem detected inside it.
+                    # Retain the explicit recording and detect the filesystem again.
                     dialog.format_combo.setCurrentIndex(
                         dialog.format_combo.findData(recording)
                     )
@@ -381,7 +381,13 @@ class DiskManager(QObject):
             double_step = dialog.double_step.isChecked()
             allow_writes = dialog.allow_writes.isChecked() and not double_step
             drive_settings = dialog.drive_settings
-            recording = dialog.northstar_format
+            recording = dialog.northstar_format or dialog.h17_format
+            recording_options = {}
+            if recording:
+                option = (
+                    "h17_format" if recording in H17_FORMATS else "northstar_format"
+                )
+                recording_options[option] = recording
             self.logger.info(
                 f"Opening physical floppy: Drive {drive_letter}, "
                 f"Size {drive_size}, Format {format_info}"
@@ -418,7 +424,7 @@ class DiskManager(QObject):
                     drive_size=drive_size,
                     allow_physical_writes=allow_writes,
                     format_info=format_info,
-                    **({"northstar_format": recording} if recording else {}),
+                    **recording_options,
                 )
 
                 if not success:
@@ -633,16 +639,15 @@ class DiskManager(QObject):
                 else f"Shugart {driver.drive}"
             )
             lines = [f'Greaseweazle · {selector} · {driver.drive_size}"']
-            recording = getattr(driver, "northstar_format", None)
-            if recording in NORTHSTAR_RECORDINGS:
-                density, _ = NORTHSTAR_RECORDINGS[recording]
-                lines.append(f"North Star {density} · 10 hard sectors")
+            recording = hard_sector_recording(driver)
+            if recording:
+                lines.append(recording_label(recording))
             if driver.double_step:
                 lines.append("Double stepping · read-only")
             if driver.drive_settings.active:
                 lines.append(driver.drive_settings.summary)
             rpm = driver.measured_rpm
-            if recording in NORTHSTAR_RECORDINGS and driver.spindle_rpm:
+            if recording and driver.spindle_rpm:
                 lines.append(f"Measured speed: {driver.spindle_rpm:.1f} RPM")
             else:
                 lines.append(

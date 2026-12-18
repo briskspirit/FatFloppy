@@ -58,7 +58,7 @@ from .managers import DiskManager, EditorManager, FileManager, SettingsManager
 from .managers.file_manager import _node_source_path
 from .models import FileSystemNode
 from .northstar_write import image_recording, write_northstar_floppy
-from .physical_io import lost_northstar_capture, run_physical_io
+from .physical_io import lost_hard_sector_capture, run_physical_io
 from .search_dialog import SearchDialog
 from .sector_browser import SectorBrowser
 from .themes import get_dark_theme, get_light_theme
@@ -233,7 +233,7 @@ class FileBrowserApp(QMainWindow):
     @pyqtSlot()
     def draw_disk_map(self, *, selection_only: bool = False) -> None:
         """Draws or redraws the disk map visualization."""
-        if not self.controller or lost_northstar_capture(self.controller):
+        if not self.controller or lost_hard_sector_capture(self.controller):
             self.disk_map.clear()
             self.disk_map._draw_no_disk_message(
                 self.app_font, self.palette().color(QPalette.ColorRole.WindowText)
@@ -306,7 +306,7 @@ class FileBrowserApp(QMainWindow):
         self.logger.info(f"Refreshing filesystem UI (preserve_path: {preserve_path}).")
         self.sectors.locations.reset()
         self.sectors.clear()
-        if lost_northstar_capture(self.controller):
+        if lost_hard_sector_capture(self.controller):
             self.editor_manager.clear_hex_viewer_state()
             if self.editor_manager.has_unsaved_changes():
                 self.text_viewer.setReadOnly(True)
@@ -1180,7 +1180,7 @@ class FileBrowserApp(QMainWindow):
         self.file_list.setAcceptDrops(not reason)
         self.sectors.update_actions()
         self.search.action.setEnabled(self.sectors.go_action.isEnabled())
-        lost_capture = lost_northstar_capture(c)
+        lost_capture = lost_hard_sector_capture(c)
         self.save_as_action.setEnabled(
             bool(driver) and c.pending_physical_writes is not True and not lost_capture
         )
