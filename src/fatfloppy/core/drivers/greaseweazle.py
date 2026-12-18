@@ -406,6 +406,7 @@ class GreaseweazleDriver(DiskIODriver):
         self.dirty_tracks: set[tuple[int, int]] = set()
         self._pending_marks: dict[tuple[int, int], dict[int, int]] = {}
         self.track_data: dict[tuple[int, int], dict[int, bytes]] = {}
+        self._track_marks: dict[tuple[int, int], dict[int, int]] = {}
         self.sector_cache: dict[tuple[int, int, int], bytes] = {}
 
         self.usb: Optional[Any] = None
@@ -415,10 +416,14 @@ class GreaseweazleDriver(DiskIODriver):
         self.measured_rpm: Optional[int] = None
         self.spindle_rpm: Optional[float] = None
         self.using_custom_diskdef: bool = False
-        self._probe_cache: Optional[dict[tuple, dict[int, bytes]]] = None
+        self._probe_cache: Optional[
+            dict[tuple, tuple[dict[int, bytes], dict[int, int]]]
+        ] = None
 
     def close(self) -> None:
         """Closes the USB connection to the Greaseweazle device."""
+        self._probe_cache = None
+        self._clear_read_cache()
         if self.usb is not None:
             try:
                 if hasattr(self.usb, "ser") and self.usb.ser:
@@ -430,6 +435,11 @@ class GreaseweazleDriver(DiskIODriver):
                 self.usb = None
                 self._recording_writable = False
                 self.initialized = False
+
+    def _clear_read_cache(self) -> None:
+        self.track_data.clear()
+        self._track_marks.clear()
+        self.sector_cache.clear()
 
     @property
     def allows_geometry_override(self) -> bool:
@@ -725,7 +735,7 @@ class GreaseweazleDriver(DiskIODriver):
             self._verify_track(cylinder, head, intended)
 
         self.dirty_sectors.pop(track_id)
-        self._pending_marks.pop(track_id)
+        self._track_marks[track_id] = self._pending_marks.pop(track_id)
         self.dirty_tracks.discard(track_id)
         for sector in range(len(intended)):
             self.sector_cache.pop((cylinder, head, sector), None)
@@ -1190,9 +1200,10 @@ class GreaseweazleDriver(DiskIODriver):
         flags = set()
         if sector_id in self.dirty_sectors.get(track, {}):
             flags.add("modified")
-            mark = self._pending_marks.get(track, {}).get(sector_id)
-            if mark is not None and mark == ibm.Mark.DDAM:
-                flags.add("deleted")
+        marks = self._pending_marks.get(track, self._track_marks.get(track, {}))
+        mark = marks.get(sector_id)
+        if mark is not None and mark == ibm.Mark.DDAM:
+            flags.add("deleted")
         return SectorMetadata(sector_id, frozenset(flags))
 
     def read_sector(self, cylinder: int, head: int, sector: int) -> bytes:
@@ -1300,8 +1311,7 @@ class GreaseweazleDriver(DiskIODriver):
                 "Discarding %d dirty track(s) on physical format change",
                 len(self.dirty_tracks),
             )
-        self.track_data.clear()
-        self.sector_cache.clear()
+        self._clear_read_cache()
         self.dirty_sectors.clear()
         self.dirty_tracks.clear()
         self._pending_marks.clear()
@@ -1489,7 +1499,6 @@ class GreaseweazleDriver(DiskIODriver):
         self.logger.debug(f"Attempting to read track C:{cylinder} H:{head}")
         self.initialize()
         track_id = (cylinder, head)
-        self.track_data[track_id] = {}
         if self.fmt_cls and self.using_custom_diskdef:
             fmt = (FORMAT_CUSTOM, None)
         else:
@@ -1518,15 +1527,15 @@ class GreaseweazleDriver(DiskIODriver):
                     tf.hskew,
                 )
             if key in cache:
-                self.track_data[track_id] = cache[key]
-                return bool(cache[key])
+                self.track_data[track_id], self._track_marks[track_id] = cache[key]
+                return bool(self.track_data[track_id])
             if len(cache) >= MAX_DETECTION_TRACK_READS:
                 raise OSError("Physical track read limit reached during detection")
-            cache[key] = {}
+            cache[key] = {}, {}
 
         result = self._read_track_with_format(cylinder, head, fmt)
         if cache is not None and result:
-            cache[key] = result
+            cache[key] = result, self._track_marks[track_id]
         return bool(result)
 
     def _decode_track(self, cylinder: int, head: int, format_name: str, fmt_cls=None):
@@ -1603,9 +1612,19 @@ class GreaseweazleDriver(DiskIODriver):
                     else codec.get_diskdef(format_name)
                 )
                 track = self._decode_track(cylinder, head, format_name, fmt_cls)
-            data = {s.idam.r: bytes(s.dam.data) for s in track.sectors if _recovered(s)}
+            # On a retry for a missing sector, retain the original evidence
+            # for any bytes already served from this track.
+            track_id = (cylinder, head)
+            data = self.track_data.setdefault(track_id, {})
+            marks = self._track_marks.setdefault(track_id, {})
+            for sector in track.sectors:
+                if _recovered(sector) and sector.idam.r not in data:
+                    sector_id = sector.idam.r
+                    data[sector_id], marks[sector_id] = (
+                        bytes(sector.dam.data),
+                        sector.dam.mark,
+                    )
             if data:
-                self.track_data[(cylinder, head)] = data
                 return data
         except Exception as e:
             self.logger.warning(f"Track read error with format {format_tuple}: {e}")

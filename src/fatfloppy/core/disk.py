@@ -69,6 +69,9 @@ class Disk:
             detail = " · ".join(filter(None, (info.detail, reason)))
             failed = replace(info, flags=info.flags | {"unreadable"}, detail=detail)
             return DecodedSector(failed, None)
+        # The first physical read can reveal a deleted data address mark.
+        if self.driver.driver_category == "physical":
+            info = self.sector_info(lba)
         return DecodedSector(info, bytes(data))
 
     def _sector_size(self, cylinder: int, head: int, sector: int) -> int:
