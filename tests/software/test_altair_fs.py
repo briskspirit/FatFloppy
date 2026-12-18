@@ -200,3 +200,48 @@ def test_save_as_preserves_frames(qapp, tmp_path):
     assert dialog.driver_combo.currentData() == "MITS_DSK"
     dialog.close()
     parent.close()
+
+
+def test_basic_preview_is_separate_from_stored_bytes(qapp, tmp_path, monkeypatch):
+    from PyQt6 import QtCore
+
+    from fatfloppy.gui.hex_viewer import format_hex_dump
+    from fatfloppy.gui.main_window import FileBrowserApp
+
+    settings = QtCore.QSettings(
+        str(tmp_path / "gui.ini"), QtCore.QSettings.Format.IniFormat
+    )
+    monkeypatch.setattr(QtCore, "QSettings", lambda *_: settings)
+    monkeypatch.setattr(
+        "fatfloppy.gui.managers.settings_manager.QSettings", lambda *_: settings
+    )
+    d = AltairDisk(True)
+    body = b'\x91 "S-100"'
+    save = (
+        b"\xff"
+        + (0x5106 + len(body)).to_bytes(2, "little")
+        + b"\x0a\x00"
+        + body
+        + b"\0\0\0"
+    )
+    d.frame(34, 0, data=entry(b"BUS", 28, 0) + b"\xff")
+    d.frame(28, 0, 1, save)
+    w = FileBrowserApp()
+    w.controller = d.mount(tmp_path)
+    try:
+        raw = w.controller.read_stored_file("/BUS")
+        w.editor_manager._display_in_viewers("/BUS", "BUS", raw)
+        assert w.text_viewer.toPlainText() == '10 PRINT "S-100"'
+        assert w.text_viewer.isReadOnly() and not w.save_button.isEnabled()
+        assert "Altair BASIC" in w.text_viewer_dock.windowTitle()
+        assert w.hex_viewer.toPlainText() == format_hex_dump(save)
+        assert w.controller.read_stored_file("/BUS") == save
+        w.editor_manager._display_in_viewers("/BAD", "BAD", raw[:-1])
+        assert "Altair BASIC" not in w.text_viewer_dock.windowTitle()
+        assert w.hex_viewer.toPlainText() == format_hex_dump(raw[:-1])
+    finally:
+        w.controller.close_disk()
+        w.controller = None
+        w.close()
+        w.deleteLater()
+        qapp.processEvents()

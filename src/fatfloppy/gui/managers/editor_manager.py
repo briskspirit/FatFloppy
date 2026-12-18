@@ -429,7 +429,15 @@ class EditorManager(QObject):
             filename: Display name of the file.
             content_bytes: File content as bytes.
         """
-        is_text = self._is_text_file(self._text_payload(content_bytes))
+        listing = None
+        fs = getattr(self.parent.controller, "filesystem", None)
+        if getattr(fs, "filesystem_type", None) == "ALTAIR":
+            from fatfloppy.core.altair_basic import basic_listing
+
+            listing = basic_listing(content_bytes)
+        is_text = listing is not None or self._is_text_file(
+            self._text_payload(content_bytes)
+        )
         self._load_hex_viewer(
             file_path, filename, content_bytes, raise_dock=not is_text
         )
@@ -440,6 +448,7 @@ class EditorManager(QObject):
             read_only=not is_text,
             protected=protected,
             raise_dock=is_text,
+            basic_preview=listing,
         )
 
     def _is_text_file(self, content: bytes, check_bytes: int = 4096) -> bool:
@@ -521,6 +530,7 @@ class EditorManager(QObject):
         read_only: bool = False,
         raise_dock: bool = True,
         protected: bool = False,
+        basic_preview: Optional[str] = None,
     ) -> None:
         """
         Loads file content into the text editor.
@@ -544,7 +554,9 @@ class EditorManager(QObject):
                 self._cpm_padding and len(content_bytes) % 128 == 0
             )
             reason = "This file appears to contain binary data." if read_only else ""
-            if is_cpm:
+            if basic_preview is not None:
+                content_text = basic_preview
+            elif is_cpm:
                 cleaned_bytes = bytes(b & 0x7F for b in text_bytes)
                 content_text = cleaned_bytes.decode("ascii", errors="replace")
                 if cleaned_bytes != text_bytes:
@@ -582,6 +594,11 @@ class EditorManager(QObject):
             block_reason = getattr(self.parent.controller, "write_block_reason", None)
             if isinstance(block_reason, str) and block_reason:
                 reason = block_reason
+            if basic_preview is not None:
+                reason = (
+                    "Decoded Altair BASIC listing. Hex, Find and extraction use "
+                    "the original tokenized bytes."
+                )
             read_only = bool(reason)
             self.parent.text_viewer.setReadOnly(read_only)
             self.parent.text_viewer.setToolTip(reason)
@@ -590,8 +607,9 @@ class EditorManager(QObject):
                 # content recorded, on_text_editor_changed() can never mark
                 # the editor modified, and save_file() refuses to write.
                 self.original_text_content = None
+                title = "Altair BASIC" if basic_preview is not None else "Text Viewer"
                 self.parent.text_viewer_dock.setWindowTitle(
-                    f"Text Viewer - {filename} (read-only)"
+                    f"{title} - {filename} (read-only)"
                 )
             else:
                 self.original_text_content = displayed_text

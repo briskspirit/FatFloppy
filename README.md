@@ -271,6 +271,10 @@ uses the file number, byte count, checksum and link in each 137-byte frame.
 A bare dump of 128-byte payloads lacks those fields. **Save As** makes an
 exact DSK copy. The existing CP/M writer remains available on CP/M media.
 
+- Double-click a tokenized program or press **F3** to see a read-only
+  Altair BASIC listing. Numeric constants are rounded for display.
+  Hex, Find and extraction use the original stored bytes. Unrecognized
+  programs retain the standard text and hex previews.
 - Sequential files follow recorded links in order. Extraction retains the
   final byte count, including any trailing zero or control characters.
 - Random files contain two index sectors. The map outlines those separately.

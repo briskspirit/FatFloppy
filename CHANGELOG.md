@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Preview tokenized Altair BASIC programs with the original bytes in Hex.
+
 - Browse and extract native Altair DOS and Disk BASIC images read-only.
   Inspect sector links, random file indexes and conflicting ownership on
   8-inch and 5.25-inch MITS disks.
