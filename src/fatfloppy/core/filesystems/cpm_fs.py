@@ -7,6 +7,8 @@ from typing import Any, ClassVar, Optional
 
 from ..disk import Disk
 from ..format_profile import FormatProfile
+from ..northstar import is_northstar, northstar_geometry
+from ..northstar_cpm import northstar_cpm_layout, northstar_cpm_parameters
 from ..ownership import FileSpan
 from ..physical_format import PhysicalFormat
 from ..utils.logging_config import get_logger
@@ -456,8 +458,7 @@ class CPMFilesystem(Filesystem):
 
         # A cached listing may contain only a recoverable directory prefix.
         # Mutations always require a fresh, complete directory scan.
-        self._cached_directory = self._read_directory_entries(require_complete=True)
-        self._validate_mutation_allocation(self._cached_directory)
+        self._cached_directory, self._cached_allocation_map = self._mutation_snapshot()
 
         indices_to_delete = []
         for i, entry in enumerate(self._cached_directory):
@@ -1564,10 +1565,7 @@ class CPMFilesystem(Filesystem):
         # blocks and directory entries the old file would release. This
         # guarantees a failed overwrite never destroys the original
         # (audit cpm_fs.py:1108).
-        self._cached_directory = self._read_directory_entries(require_complete=True)
-        self._cached_allocation_map = self._validate_mutation_allocation(
-            self._cached_directory
-        )
+        self._cached_directory, self._cached_allocation_map = self._mutation_snapshot()
 
         old_entries = [
             e
@@ -1874,14 +1872,74 @@ class CPMFilesystem(Filesystem):
             raise ValueError("DPB not set for initialization.")
         self.dpb.validate(self.disk.physical_format)
 
+    def _confirmed_northstar_layout(self) -> bool:
+        """Require a size, geometry and DPB independently confirmed by system tracks."""
+        if (
+            not is_northstar(self.disk.physical_format)
+            or self.disk.driver.driver_type != "IMG"
+        ):
+            return False
+        image = self.disk.driver.image_data
+        layout = northstar_cpm_layout(image)
+        if not layout or layout[1] != len(image):
+            return False
+        _, size, bsh = layout
+        geometry = northstar_geometry(size)
+        return (
+            geometry == self.disk.physical_format
+            and self.dpb is not None
+            and self.dpb
+            == self.create_config_from_params(
+                northstar_cpm_parameters(size, bsh), geometry
+            )
+        )
+
+    @property
+    def write_block_reason(self) -> Optional[str]:
+        """Do not let a manual profile turn an uncertain North Star disk writable."""
+        if is_northstar(self.disk.physical_format):
+            try:
+                self._mutation_snapshot()
+            except (OSError, ValueError) as exc:
+                return str(exc)
+        return None
+
+    @property
+    def read_only(self) -> bool:
+        return self.write_block_reason is not None
+
+    def _mutation_snapshot(self) -> tuple[list[CPMDirectoryEntry], set[int]]:
+        """Recheck the layout and allocation map immediately before an edit."""
+        northstar = is_northstar(self.disk.physical_format)
+        if northstar:
+            if not self._confirmed_northstar_layout():
+                # Erased-track data disks depend on live extents for detection.
+                # Removing one can change how the next open interprets the others.
+                raise PermissionError(
+                    "North Star CP/M writes require a matching disk format marker or BIOS."
+                )
+            if self.get_validity_score() < self.validity_threshold:
+                raise PermissionError("Invalid North Star CP/M directory.")
+
+        entries = self._read_directory_entries(require_complete=True)
+        if northstar and any(not entry.blks for entry in entries):
+            # Only the all-zero placeholder lacks a full allocation vector.
+            # A mix of zero and E5 slots can stop matching after the last delete.
+            raise PermissionError(
+                "North Star CP/M directory contains zero-filled slots."
+            )
+        return entries, self._validate_mutation_allocation(entries)
+
     def has_consistent_file_allocations(self) -> bool:
-        """Check that this layout accounts for at least one data block."""
+        """Require live data unless a known system layout survives the last delete."""
         try:
             entries = self._read_directory_entries(require_complete=True)
             used = self._validate_mutation_allocation(entries)
         except (OSError, ValueError):
             return False
-        return len(used) > self.dpb.directory_blocks
+        return (
+            len(used) > self.dpb.directory_blocks or self._confirmed_northstar_layout()
+        )
 
     def _validate_mutation_allocation(
         self, entries: list[CPMDirectoryEntry]

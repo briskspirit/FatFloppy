@@ -15,6 +15,17 @@ NORTHSTAR_CPM_LAYOUTS = {
 }
 
 
+def northstar_cpm_parameters(size: int, bsh: int) -> dict[str, int]:
+    """Canonical DPB inputs for the Lifeboat and single-density BIOS layouts."""
+    single_density = size == NSI_SIZES[0]
+    return {
+        "bsh": bsh,
+        "off": 3 if single_density else 2,
+        "skew": 1 if single_density else 5,
+        "cks": 16,
+    }
+
+
 def northstar_cpm_layout(image: bytes) -> Optional[tuple[str, int, int]]:
     """Return a candidate. Both the image size and CP/M extents must agree."""
     if len(image) <= 0x5C:

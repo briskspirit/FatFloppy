@@ -2,7 +2,7 @@ from dataclasses import replace
 
 from ...format_profile import FormatProfile
 from ...northstar import northstar_geometry
-from ...northstar_cpm import NORTHSTAR_CPM_LAYOUTS
+from ...northstar_cpm import NORTHSTAR_CPM_LAYOUTS, northstar_cpm_parameters
 from ...physical_format import PhysicalFormat, TrackFormat
 from ...physical_formats_library import (
     create_8inch_sssd_base,
@@ -383,7 +383,6 @@ CPM_FORMATS["cpm_5.25_100k"] = FormatProfile(
 # in the DPB so raw sector inspection and native NS-DOS remain unskewed.
 for name, size, bsh in NORTHSTAR_CPM_LAYOUTS.values():
     geometry = northstar_geometry(size)
-    single_density = geometry.bytes_per_sector == 256
     CPM_FORMATS[name] = FormatProfile(
         name=name,
         media_sizes=("5.25",),
@@ -392,12 +391,6 @@ for name, size, bsh in NORTHSTAR_CPM_LAYOUTS.values():
         ),
         physical_format=geometry,
         filesystem_config=CPMFilesystem.create_config_from_params(
-            {
-                "bsh": bsh,
-                "off": 3 if single_density else 2,
-                "skew": 1 if single_density else 5,
-                "cks": 16,
-            },
-            geometry,
+            northstar_cpm_parameters(size, bsh), geometry
         ),
     )

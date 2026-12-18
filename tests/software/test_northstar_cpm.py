@@ -7,6 +7,8 @@ https://deramp.com/downloads/north_star/software/manuals/Lifeboat%20CPM%2022.pdf
 https://deramp.com/downloads/north_star/horizon/single_density_controller/disk_images/cpm/BIOS.ASM
 """
 
+from dataclasses import replace
+
 import pytest
 
 from fatfloppy.core.controller import DiskController
@@ -76,6 +78,7 @@ def test_northstar_cpm_file_bytes_and_map(controller, tmp_path, marker, variant,
     assert controller.open_disk(str(path))
     fs = controller.filesystem
     assert isinstance(fs, CPMFilesystem)
+    assert controller.write_block_reason is None
     assert controller.detect_format()[0] == "cpm_5.25_northstar_" + variant
     assert fs.dpb.dsm == dsm
     target = "/U3:SAMPLE.BIN"
@@ -107,11 +110,16 @@ def test_unlabelled_single_density_bios_dpb(controller, tmp_path, truncated):
         assert "truncated" in controller.disk.sector_info(349).flags
     else:
         assert controller.read_file("/U3:SAMPLE.BIN") == data
+        assert controller.import_file("/", "HELLO.TXT", b"h" * 128)
+        controller.close_disk()
+        assert path.read_bytes()[: 30 * 256] == image[: 30 * 256]
+        assert controller.open_disk(str(path))
+        assert controller.read_file("/HELLO.TXT") == b"h" * 128
 
 
 @pytest.mark.parametrize(
     "error",
-    ["no_marker", "wrong_size", "wrong_block_size", "out_of_range", "shared", "blank"],
+    ["no_marker", "wrong_size", "wrong_block_size", "out_of_range", "shared", "zeros"],
 )
 def test_nsi_requires_matching_format_and_complete_allocations(
     controller, tmp_path, error
@@ -131,7 +139,8 @@ def test_nsi_requires_matching_format_and_complete_allocations(
         image[end - 64 : end - 32] = image[end - 32 : end]
         image[end - 64] = 1
     else:
-        image[end - 32 : end] = b"\xe5" * 32
+        for lba in LAYOUTS[0x90][1]:
+            image[lba * 512 : (lba + 1) * 512] = bytes(512)
     path = tmp_path / "damaged.nsi"
     path.write_bytes(image)
     assert controller.open_disk(str(path))
@@ -140,22 +149,138 @@ def test_nsi_requires_matching_format_and_complete_allocations(
     assert controller.driver.read_only
 
 
-def test_cpm_nsi_copy_only(controller, tmp_path):
+def test_cpm_nsi_preserves_image_container(controller, tmp_path):
     image, _ = _image(0xF0)
     path = tmp_path / "capture.nsi"
     path.write_bytes(image)
     assert controller.open_disk(str(path))
-    assert controller.write_block_reason
-    with pytest.raises(PermissionError):
-        controller.write_file("/NEW.TXT", b"change")
+    assert controller.write_block_reason is None
     with pytest.raises(PermissionError):
         controller.driver.write_sector(2, 0, 0, bytes(512))
     with pytest.raises(OSError):
         controller.export_disk(str(tmp_path / "new.imd"), "IMD")
     copy = tmp_path / "copy.nsi"
     assert controller.export_disk(str(copy), "IMG")
-    assert controller.write_block_reason
+    assert controller.write_block_reason is None
     assert path.read_bytes() == copy.read_bytes() == image
+
+
+@pytest.mark.parametrize(
+    "marker,capacity",
+    [(0x10, 78 * 1024), (0x90, 163 * 1024), (0xB0, 81 * 2048), (0xF0, 169 * 2048)],
+)
+def test_full_disk_sector_order_and_last_delete(controller, tmp_path, marker, capacity):
+    image, _ = _image(marker)
+    single = marker == 0x10
+    bps = 256 if single else 512
+    start = 30 if single else 20
+    order = range(10) if single else [0, 5, 1, 6, 2, 7, 3, 8, 4, 9]
+    if marker == 0xB0:
+        # The last half-block of a 35-track D48 disk cannot be allocated.
+        for lba in [344, 349]:
+            image[lba * bps : (lba + 1) * bps] = b"!" * bps
+    path = tmp_path / "disk.NSI"
+    path.write_bytes(image)
+    assert controller.open_disk(str(path))
+    assert controller.delete_item("/U3:SAMPLE.BIN")
+    controller.close_disk()
+    deleted = bytearray(image)
+    deleted[(LAYOUTS[marker][1][-1] + 1) * bps - 32] = 0xE5
+    assert path.read_bytes() == deleted
+    assert controller.open_disk(str(path))
+    assert controller.filesystem.list_directory("/") == []
+    assert controller.write_file("/EMPTY.BIN", b"")
+    controller.close_disk()
+    assert controller.open_disk(str(path))
+    assert controller.read_stored_file("/EMPTY.BIN") == b""
+    assert controller.delete_item("/EMPTY.BIN")
+
+    # Distinct records expose skew or head-order mistakes even if the reader
+    # and writer agree. A full quad disk crosses the track 34/35 boundary.
+    payload = b"".join(i.to_bytes(2, "little") * 64 for i in range(capacity // 128))
+    assert controller.import_file("/", "ALL.BIN", payload)
+    raw = path.read_bytes()
+    assert len(raw) == len(image)
+    assert raw[: start * bps] == image[: start * bps]
+    logical = b"".join(
+        raw[(track + s) * bps : (track + s + 1) * bps]
+        for track in range(start, len(raw) // bps, 10)
+        for s in order
+    )
+    assert logical[2048:] == payload + (b"!" * 1024 if marker == 0xB0 else b"")
+    assert logical[:12] == b"\x00ALL     BIN"
+    assert logical[12] == (0 if marker in (0x10, 0x90) else 1)
+    assert logical[15] == 128
+    with pytest.raises(OSError, match="free space"):
+        controller.save_file_to_image("/ALL.BIN", payload + b"x")
+    controller.close_disk()
+    assert path.read_bytes() == raw
+    assert controller.open_disk(str(path))
+    assert controller.read_stored_file("/ALL.BIN") == payload
+
+
+@pytest.mark.parametrize("protected", [True, False])
+def test_replace_preserves_user_and_attributes(controller, tmp_path, protected):
+    image, data = _image(0x90)
+    entry = 27 * 512 - 32
+    for flag in (1, 10, 11):
+        image[entry + flag] |= 0x80
+    if protected:
+        image[entry + 9] |= 0x80
+    path = tmp_path / "attr.dsk"
+    path.write_bytes(image)
+    assert controller.open_disk(str(path))
+    target = "/U3:SAMPLE.BIN"
+    assert controller.read_stored_file(target) == data
+    if protected:
+        with pytest.raises(PermissionError, match="read-only"):
+            controller.save_file_to_image(target, b"replacement")
+        with pytest.raises(PermissionError, match="read-only"):
+            controller.delete_item(target)
+        assert path.read_bytes() == image
+        return
+
+    assert controller.write_file("/SAMPLE.BIN", b"a" * 128)
+    content = b"b" * 16_385
+    assert controller.save_file_to_image(target, content)
+    controller.close_disk()
+    raw = path.read_bytes()
+    for slot in [1, 2]:
+        offset = 20 * 512 + 32 * slot
+        assert raw[offset : offset + 12] == image[entry : entry + 12]
+    assert controller.open_disk(str(path))
+    assert controller.read_stored_file(target) == content + b"\x1a" * 127
+    assert controller.read_stored_file("/SAMPLE.BIN") == b"a" * 128
+
+
+def test_conflicting_manual_profile_cannot_write(controller, tmp_path):
+    image, _ = _image(0x90)
+    path = tmp_path / "disk.nsi"
+    path.write_bytes(image)
+    assert controller.open_disk(str(path))
+    # Seven records and block 2 are plausible in either allocation size.
+    # The 2 KiB interpretation would overwrite different physical sectors.
+    dpb = replace(controller.filesystem.dpb, bsh=4, blm=15, dsm=81, al0=128, exm=1)
+    wrong = CPMFilesystem(controller.disk, config=dpb)
+    assert wrong.has_consistent_file_allocations()
+    assert wrong.read_only
+    with pytest.raises(PermissionError, match="marker"):
+        wrong.delete("/U3:SAMPLE.BIN")
+    with pytest.raises(PermissionError, match="marker"):
+        wrong.write_file("/NEW.BIN", b"x")
+    assert path.read_bytes() == image
+
+
+def test_mixed_directory_fill_stays_read_only(controller, tmp_path):
+    image, data = _image(0x90)
+    image[20 * 512 : 20 * 512 + 32] = bytes(32)
+    path = tmp_path / "mixed.nsi"
+    path.write_bytes(image)
+    assert controller.open_disk(str(path))
+    assert controller.read_stored_file("/U3:SAMPLE.BIN") == data
+    with pytest.raises(PermissionError, match="zero-filled"):
+        controller.delete_item("/U3:SAMPLE.BIN")
+    assert path.read_bytes() == image
 
 
 def _erased_disk(variant):
@@ -199,6 +324,12 @@ def test_erased_tracks_keep_file_bytes_on_fresh_reopen(controller, tmp_path, ext
     assert controller.read_stored_file(doc.path) == data
     assert controller.filesystem.suggest_host_name(doc.name) == "_.DOC"
     assert controller.driver.read_only and controller.write_block_reason
+    assert "marker" in controller.filesystem.write_block_reason
+    with pytest.raises(PermissionError, match="marker"):
+        controller.delete_item(doc.path)
+    with pytest.raises(PermissionError, match="marker"):
+        controller.filesystem.write_file("/NEW.TXT", b"new")
+    assert copy.read_bytes() == image
 
 
 @pytest.mark.parametrize("variant", ["ambiguous", "other_skew", "no_data"])
