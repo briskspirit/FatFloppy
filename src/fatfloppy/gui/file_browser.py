@@ -9,13 +9,14 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
-from PyQt6.QtCore import QMimeData, QPoint, Qt, QUrl
+from PyQt6.QtCore import QMimeData, QPoint, Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import (
     QAction,
     QDrag,
     QDragEnterEvent,
     QDragMoveEvent,
     QDropEvent,
+    QKeyEvent,
 )
 from PyQt6.QtWidgets import QMenu, QMessageBox, QTreeWidget, QWidget
 
@@ -41,6 +42,8 @@ class DragDropTreeWidget(QTreeWidget):
     - Context menu for file operations
     """
 
+    selection_ready = pyqtSignal()
+
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         """
         Initializes the DragDropTreeWidget.
@@ -60,6 +63,26 @@ class DragDropTreeWidget(QTreeWidget):
 
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._show_context_menu)
+        self._handling_key = False
+        self._selection_pending = False
+        self.selectionModel().selectionChanged.connect(self._selection_changed)
+
+    def _selection_changed(self) -> None:
+        if self._handling_key:
+            self._selection_pending = True
+        else:
+            self.selection_ready.emit()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+        """Let Qt finish moving the selection before a prompt can restore it."""
+        self._handling_key = True
+        try:
+            super().keyPressEvent(event)
+        finally:
+            self._handling_key = False
+        if self._selection_pending:
+            self._selection_pending = False
+            self.selection_ready.emit()
 
     def _cleanup_temp_dir(self) -> None:
         """Keep earlier URLs alive until the OS has finished all transfers."""

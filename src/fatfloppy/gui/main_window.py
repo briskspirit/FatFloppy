@@ -441,19 +441,22 @@ class FileBrowserApp(QMainWindow):
         self._selection_directory = self.current_path
         self.logger.debug(f"File list updated for path: {self.current_path}")
 
-    def _restore_file_selection(self, paths: set[str]) -> None:
+    def _restore_file_selection(
+        self, paths: set[str], *, keep_current: bool = False
+    ) -> None:
         """Restore accepted selection after Cancel or a browser model refresh."""
         with QSignalBlocker(self.file_list.selectionModel()):
+            current = self.file_list.currentItem() if keep_current else None
             self.file_list.clearSelection()
-            first = None
+            focus = None
             for index in range(self.file_list.topLevelItemCount()):
                 item = self.file_list.topLevelItem(index)
                 if _node_source_path(self.current_path, item.node) in paths:
                     item.setSelected(True)
-                    if first is None:
-                        first = item
+                    if focus is None or item is current:
+                        focus = item
             self.file_list.setCurrentItem(
-                first, 0, QItemSelectionModel.SelectionFlag.NoUpdate
+                focus, 0, QItemSelectionModel.SelectionFlag.NoUpdate
             )
         self._selected_file_paths = {
             _node_source_path(self.current_path, item.node)
@@ -710,9 +713,7 @@ class FileBrowserApp(QMainWindow):
 
     def _connect_signals_slots(self) -> None:
         """Connects UI signals to slots."""
-        self.file_list.selectionModel().selectionChanged.connect(
-            self._on_file_list_selection_changed
-        )
+        self.file_list.selection_ready.connect(self._on_file_list_selection_changed)
         self.statusBar().showMessage("Ready")
 
     def _create_disk_info_dock(self) -> None:
@@ -1307,9 +1308,9 @@ class FileBrowserApp(QMainWindow):
         if not accepted:
             self._restore_file_selection(self._selected_file_paths)
             return
-        # Saving may rebuild the rows. Restore the requested operation paths,
-        # rather than keeping pointers to deleted QTreeWidgetItems.
-        self._restore_file_selection(selected_paths)
+        # Keep extraction order stable even after Save rebuilds the rows,
+        # and preserve the moving end of a Shift+arrow selection.
+        self._restore_file_selection(selected_paths, keep_current=True)
         self._selection_directory = self.current_path
 
         self.editor_manager.clear_text_viewer_state()

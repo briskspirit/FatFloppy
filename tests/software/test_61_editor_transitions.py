@@ -108,6 +108,7 @@ def snapshot(window):
         "view",
         "reset",
         "selection",
+        "selection-key",
         "directory",
         "navigate",
         "create",
@@ -183,6 +184,8 @@ def test_cancel_preserves_disk_editor_and_selection(
         w.reset_ui()
     elif action == "selection":
         select_file(w, "TWO.TXT")
+    elif action == "selection-key":
+        QTest.keyClick(w.file_list, Qt.Key.Key_Down)
     elif action == "directory":
         for key in (Qt.Key.Key_Down, Qt.Key.Key_Up, Qt.Key.Key_Down):
             QTest.keyClick(w.tree_widget, key)
@@ -289,6 +292,21 @@ def test_directory_navigation_runs_once_per_change(window, monkeypatch):
     QApplication.processEvents()
     assert tree.currentItem().node is w.current_node
     navigate.assert_called_once_with("/SUB")
+
+
+def test_shift_arrows_extend_and_shrink_from_the_moving_end(window):
+    w = window
+    w.text_viewer.setPlainText("original")
+    files = w.file_list
+    rows = [files.topLevelItem(i) for i in range(3)]
+    files.setCurrentItem(rows[0])
+    for key, end in [(Qt.Key.Key_Down, 1), (Qt.Key.Key_Down, 2), (Qt.Key.Key_Up, 1)]:
+        QTest.keyClick(files, key, Qt.KeyboardModifier.ShiftModifier)
+        assert files.currentItem() is rows[end]
+        assert files.selectedItems() == rows[: end + 1]
+        assert w._selected_file_paths == {
+            "/" + item.node.name for item in rows[: end + 1]
+        }
 
 
 def test_refresh_retains_unsaved_editor_and_selected_row(window):
