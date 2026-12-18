@@ -81,7 +81,8 @@ A sector image may omit timing, comments and other capture metadata.
 **Physical drives open read-only by default.** FatFloppy supports selected
 IBM-style soft-sectored FM/MFM layouts for FAT12, 8-inch
 CP/M (including IMSAI), and Heathkit HDOS H37/H47. The development
-build also supports hard-sectored [Heathkit H17](#heathkit-h17-hard-sectored-disks)
+build also supports hard-sectored [MITS Altair](#mits-altair-hard-sectored-disks),
+[Heathkit H17](#heathkit-h17-hard-sectored-disks)
 and [North Star](#north-star-hard-sectored-disks) disks.
 You can enable experimental writes for the current session. Keep the
 same disk inserted throughout.
@@ -89,8 +90,7 @@ Comparing previously read sectors can miss a swap between similar disks.
 Use expendable media only. A failed write can leave some tracks changed
 even when verification reports an error. Keep the original disk write-protected and work on an image.
 
-Use image files for MITS Altair disks,
-Commodore media, DEC Rainbow, Apollo floppies and RT-11 volumes.
+Use image files for Commodore media, DEC Rainbow, Apollo floppies and RT-11 volumes.
 The drive picker lists only compatible recording profiles. A file that opens
 as an image may need a different recording codec on the physical drive.
 
@@ -186,9 +186,14 @@ After a successful export FatFloppy opens the new image.
 
 **Try it without hardware.** From a source checkout with FatFloppy and
 pytest installed, run `python -m tests.simulation.demo`. The normal browser
-opens a simulated 360 KiB floppy on Shugart select 2. Two more demos use
+opens a simulated 360 KiB floppy on Shugart select 2. Four more demos use
 the same select line.
 
+- `python -m tests.simulation.demo --altair` opens Lifeboat CP/M 2.2 on a
+  virtual 8-inch Pertec FD400. Use **Save As…** to make a `.dsk`, then
+  **File > Write MITS Altair Floppy…** to restore it to the virtual drive.
+- `python -m tests.simulation.demo --altair-mini` opens a synthetic
+  5.25-inch Mini Disk. Try editing `HELLO` with session writes enabled.
 - `python -m tests.simulation.demo --h17` loads HDOS 2.0 Software Tools on a
   virtual Siemens FDD100-5. Choose **Open**, then **File > Save As…** to
   save an `.h17disk` copy. The copy opens automatically. Choose **File >
@@ -205,8 +210,8 @@ images, are real.
    the cable and drive-select jumper. The numbers identify the hardware
    select lines. Check the jumpers to identify each drive in a cabinet.
 2. Choose **3.5"**, **5.25"** or **8"** and start with **Auto-detect** for soft sectors.
-   For Heathkit H17 or North Star, select the recording explicitly.
-   For 40-track media in an 80-track 5.25" mechanism, enable **double step**.
+   For MITS Altair, Heathkit H17 or North Star, select the recording explicitly.
+   For 35- or 40-track media in an 80-track 5.25" drive, enable **double step**.
    This reads every other cylinder and accounts for a 360 RPM spindle when
    reading a 300 RPM layout. Writes are disabled in this mode.
 3. Open **Drive settings…** if the mechanism needs different timing or a
@@ -225,12 +230,14 @@ images, are real.
 #### Older drives and density selection
 
 Check the manual for the drive connected to the Greaseweazle. Each timing
-can be adjusted separately. Both presets leave the pin 2 choice alone.
+can be adjusted separately. The presets leave the pin 2 choice alone.
 
 | Preset | Drive select | Step interval | Head settle | Motor spin-up |
 | --- | ---: | ---: | ---: | ---: |
 | Belt drive | 50,000 µs | 25,000 µs | 15 ms | 1,000 ms |
 | Shugart SA400 | 50,000 µs | 40,000 µs | 15 ms | 1,000 ms |
+| Pertec FD400 (Altair 8-inch) | 50,000 µs | 10,000 µs | 20 ms | 5,000 ms |
+| Altair 88-MDS (Mini Disk) | 50,000 µs | 45,000 µs | 5 ms | 1,000 ms |
 
 The **Belt drive** values match the timing of the
 [Siemens FDD100-5](https://deramp.com/downloads/floppy_drives/siemens/Siemens%20FDD100-5%20Operation%20Maintenance.pdf#page=16)
@@ -262,7 +269,57 @@ For soft-sector writes, keep the original disk inserted after a failure.
 **Close Disk** offers **Retry**, **Discard** and **Cancel** when tracks
 are pending. Discard
 releases the drive without further writes. It cannot undo tracks already
-written. Whole-image writing is available for Heathkit H17 and North Star.
+written. Whole-image writing is available for MITS Altair, Heathkit H17
+and North Star.
+
+#### MITS Altair hard-sectored disks
+
+In **Open Physical Floppy**, choose the drive size and matching **MITS
+Altair** recording. Both layouts use one head. They require punched media
+with an extra index hole halfway between the last and first sector holes.
+
+| Disk | Tracks | Sector holes | Speed | FM rate | Saved DSK |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 88-DCDD, 8-inch | 77 | 32 | 360 RPM | 250 kbps | 337,568 bytes |
+| 88-MDS, 5.25-inch Mini Disk | 35 | 16 | 300 RPM | 125 kbps | 76,720 bytes |
+
+- Check that the Greaseweazle sees **33 or 17 pulses per turn**. Keep
+  the index mask short. Some [8-inch drives](https://nfggames.com/X68000/Documentation/Floppy%20Drives/Shugart/SA800%20SA801%20OEM%20Manual.pdf#page=21)
+  separate the sector and index signals. Use a compatible adapter that
+  delivers both to the board's index input.
+- Use the **Pertec FD400** or **Altair 88-MDS** timing preset only for a
+  matching mechanism. For 8-inch writes, check how the adapter handles
+  write current. Choose **TG43** only when the adapter expects this
+  [active-low signal on pin 2](https://github.com/keirf/greaseweazle/blob/623f6d369904c60b3ba61ca9a90934d77723bfa4/src/greaseweazle/tools/write.py#L65-L69).
+  FatFloppy drives the line high on tracks 0–42 and low on 43–76 during
+  writing. Leave it unchanged if the adapter generates TG43 itself.
+- A double-stepping 5.25-inch drive can read Mini Disks at 300 or 360 RPM.
+  Use a single-stepping 48 TPI drive at 300 RPM to write them.
+
+**Capture an original.** Start write-protected. FatFloppy checks two
+complete revolutions and keeps all 137 bytes per sector in physical slot
+order. **Save As…** saves a `.dsk`, including boot records, links, checksums
+and unused bytes. The disk map shows the 128-byte filesystem payloads.
+If the image reader cannot identify the capture, keep the saved frames
+for analysis. The physical disk stays open. An incomplete or conflicting
+flux read stops the capture.
+
+**Make a boot disk.** Open a bootable Altair `.dsk` for the right controller
+and memory configuration. Choose **File > Write MITS Altair Floppy…**,
+review the destination, then confirm the overwrite of an expendable disk.
+Use [Greaseweazle firmware 1.6 or newer](https://github.com/keirf/greaseweazle-firmware/blob/master/RELEASE_NOTES#L6-L10).
+The writer accepts a punched blank. It checks frame addresses and checksums,
+ignores trailing emulator padding and reports recognized native fill slots
+before copying them literally. A dump of 128-byte payloads lacks the required
+frame data. Every track gets immediate readback followed by a full-disk check.
+
+**Edit files on a floppy.** Enable experimental session writes only on a
+working copy. FatFloppy checks the Altair DOS or Disk BASIC catalog and
+allocation map. CP/M edits require a recognized Lifeboat or Altair CP/M 2.2
+BIOS layout and consistent allocation. FatFloppy tests each edit on a
+temporary DSK, rechecks the whole original and writes only changed tracks.
+After a failed write, close and recapture the disk before using it again.
+These paths have been tested in simulation. Physical qualification is pending.
 
 #### Heathkit H17 hard-sectored disks
 
@@ -503,7 +560,9 @@ disallows spaces and commas.
 
 ### MITS Altair DOS and Disk BASIC
 
-Open an 8-inch or Mini-Disk `.dsk` with **Open Image**. The native reader
+Open an 8-inch or Mini-Disk `.dsk` with **Open Image**. For physical media,
+see [MITS Altair hard-sectored disks](#mits-altair-hard-sectored-disks).
+The native reader
 uses the file number, byte count, checksum and link in each 137-byte frame.
 A bare dump of 128-byte payloads lacks those fields. **Save As** makes an
 exact DSK copy. The existing CP/M writer remains available on CP/M media.
@@ -700,6 +759,17 @@ directory, set `FATFLOPPY_H17_SCP` to that directory and run
 `python -m pytest -o addopts= tests/simulation/test_h17_flux.py`.
 The test compares both decoded disks with the HDOS fixture and replays
 the raw pulses through the virtual board, image export and restore.
+
+The Altair simulator generates FM transitions independently and checks
+recordings against the hole positions. It models cold starts and seeks
+using the [Pertec FD400 specifications](https://deramp.com/downloads/floppy_drives/pertec/FD400,%20FD5xx%20Drive%20Manual.pdf#page=17)
+and the [Mini Disk service manual](https://deramp.com/downloads/altair/hardware/foley_8800b_computer/8800bdm-sm.pdf#page=146).
+The first high data bit is D7 of the first byte. Tests exercise early
+[88-DCDD recordings](https://deramp.com/downloads/mfe_archive/010-S100%20Computers%20and%20Boards/00-MITS/30-Disk%20Storage%20Devices/20-88-DCDD%208%20inch%20Floppy%20System/Other%20Manual%20Scans/Altair%2088-DCDD%20Disk%20Drive%20System.pdf#page=13)
+and the [revised write delay](https://deramp.com/downloads/altair/hardware/8_inch_floppy/New%20Controller%20Timing%20%281978%29/Notice%20from%20MITS.pdf#page=2).
+New writes target D7 at 448 µs on 8-inch disks and 1,152 µs on Mini Disks,
+relative to each sector hole at nominal speed. Tests compare every frame
+after changing spindle speed and repeat filesystem edits on a DSK copy.
 
 The opt-in corpus test reads images from `FATFLOPPY_TEST_IMAGES`.
 After a PyInstaller build, run `python packaging/check_bundle.py <path-to-frozen-executable>`

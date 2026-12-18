@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Capture and write MITS Altair 8-inch 32-sector and 5.25-inch 16-sector
+  Mini Disks through Greaseweazle. Save complete 137-byte DSK frames,
+  compare two revolutions and verify every track after writing.
+- Edit files on verified Altair DOS, Disk BASIC and supported Lifeboat
+  and Altair CP/M 2.2 floppies. Check the original before writing changed
+  tracks and preserve reserved boot data.
+- Select Pertec FD400 and Altair 88-MDS timing presets. Enable optional
+  track-dependent TG43 write current on pin 2 for compatible 8-inch adapters.
+- Try the 8-inch and Mini Disk simulators with
+  `python -m tests.simulation.demo --altair` and `--altair-mini`.
 - Read and write 40- or 80-track, one- or two-sided Heathkit H17 disks
   with a Greaseweazle. Save recordings as H17Disk with the original
   sector order and volume numbers. Restore complete images to punched
