@@ -15,7 +15,7 @@ from fatfloppy.core.filesystems.formats.cpm_formats import CPM_FORMATS
 from fatfloppy.core.physical_format import PhysicalFormat, TrackFormat
 
 
-@pytest.mark.parametrize("code", [None, 0x01, 0x05, 0xFF])
+@pytest.mark.parametrize("code", [None, 0x00, 0x01, 0x05, 0xFF])
 def test_cbm_error_byte_preserves_captured_data_across_zone_boundary(code):
     # D64 track 18 starts after 17 tracks of 21 sectors, then has 19.
     lba = 17 * 21 + 18
@@ -30,7 +30,7 @@ def test_cbm_error_byte_preserves_captured_data_across_zone_boundary(code):
     result = disk.inspect_sector(lba)
     assert (result.info.cylinder, result.info.sector_id) == (17, 18)
     assert result.data == b"\xad" + bytes(255)
-    assert result.info.flags == ({"damaged"} if code not in (None, 1) else set())
+    assert result.info.flags == ({"damaged"} if code not in (None, 0, 1) else set())
     if code is not None:
         assert f"0x{code:02X}" in result.info.detail
     assert not disk.sector_info(lba + 1).flags

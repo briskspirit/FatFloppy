@@ -119,7 +119,7 @@ class CBMImageDriver(DiskIODriver):
             return SectorMetadata(sector, detail=detail)
         code = self.error_codes[offset // CBM_BYTES_PER_SECTOR]
         # Even error-marked sectors contain a complete 256-byte capture.
-        flags = frozenset() if code == 0x01 else frozenset({"damaged"})
+        flags = frozenset() if code in (0x00, 0x01) else frozenset({"damaged"})
         return SectorMetadata(sector, flags, f"{detail} · error byte 0x{code:02X}")
 
     def read_sector(self, cylinder: int, head: int, sector: int) -> bytes:
