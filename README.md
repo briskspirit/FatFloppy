@@ -49,14 +49,20 @@ add them. Drag files out or use **Extract** to copy them to the host.
 |---|:-:|:-:|---|---|
 | **FAT12** (DOS 1.x–3.x) | ✓ | ✓ | IMG, IMD, TD0 | incl. no-BPB DOS 1.x, DEC Rainbow RX50, 86-DOS |
 | **CP/M 2.2** | ✓ | ✓ | IMG, IMD, H17, MITS DSK, TD0 | many OEM layouts; unknown DPBs inferred from the disk |
-| **Altair DOS / Disk BASIC** | ✓ | — | MITS DSK | 8" and 5.25" Mini-Disk, including data-only media |
-| **North Star CP/M** | ✓ | — | NSI, raw IMG/DSK | single density, double density with 1 or 2 KiB blocks, double-sided |
-| **North Star DOS** | ✓ | — | NSI, raw IMG/DSK | Horizon single and double density, one or two sides |
+| **Altair DOS / Disk BASIC** | ✓ | ✓ | MITS DSK | 8" and 5.25" Mini-Disk, including data-only media |
+| **North Star CP/M** | ✓ | ✓ | NSI, raw IMG/DSK | single density, double density with 1 or 2 KiB blocks, double-sided |
+| **North Star DOS** | ✓ | ✓ | NSI, raw IMG/DSK | Horizon single and double density, one or two sides |
 | **HDOS** (Heath/Zenith) | ✓ | ✓ | IMG (H8D), H17 | H17/H37/H47 controller geometries |
 | **CBM DOS** (Commodore 1541/1571/1581) | ✓ | ✓ | D64, D71, D81 | REL files, 1581 partitions; error-byte variants preserved; 42-track D64 read-only |
 | **RT-11** (DEC RX01/RX02/RX50) | ✓ | ✓ | IMG, IMD, TD0 | physical & logical sector-order conventions auto-resolved |
 | **Apollo DOMAIN wbak** backups | ✓ | — | Apollo IMG | split backup sets reassembled across volumes ("insert next floppy") |
 | **Apollo AEGIS** native (SR9) | ✓ | — | Apollo IMG | boot/utility floppies; SR10 recognized but not claimed |
+
+**Altair and North Star writes work on verified images.** Start with
+**Save As** to make a working copy. Hover over **Read-only** above the
+browser for the reason a particular image is protected. See
+[Editing Altair and North Star images](#editing-altair-and-north-star-images)
+for file types, naming rules and layout checks.
 
 **The container can limit writes.** Teledisk TD0 archives, including those
 with advanced compression, open read-only. An H17 image marked
@@ -226,7 +232,7 @@ confirmation. FatFloppy refuses to replace the open image or its aliases.
 When a read yields partial or damaged data, choose a new filename and check
 the transfer summary. Keep the source until you have verified the recovery.
 
-For HDOS, extraction and the hex viewer include the complete stored sectors.
+For HDOS and North Star DOS, extraction and the hex viewer include whole sectors.
 The text editor hides trailing zero padding and rebuilds it on save. Files
 that cannot round-trip through the editor and write-protected files open as
 read-only previews.
@@ -273,17 +279,46 @@ read-only previews.
   chain and flags overlapping file runs, runs past the end of the device,
   broken or cyclic segment links, and missing end-of-segment markers.
 
-### MITS Altair DOS and Disk BASIC
+### Editing Altair and North Star images
+
+1. Open an existing image and use **Save As** to switch to a copy. Keep the
+   original capture. Each successful change updates the open image immediately.
+2. Choose **Add File** or drop files into the browser to create new entries.
+   Open text with **F3** and choose **Save File Changes** after editing.
+3. To update a binary, select one file, right-click and choose **Replace
+   from Computer…**. Supply the original machine's file bytes, including
+   any required program encoding. Check the name and sizes before confirming.
+   Replacement keeps the existing file type. **Delete** removes the entry.
+
+FatFloppy stages each change in a temporary image. Before replacing the open
+image it reopens the copy automatically, compares the full image bytes and
+checks that the same filesystem and layout are still writable. An edit that
+fails these checks leaves the open image unchanged. These layouts support
+file operations on existing images only. The sector inspector remains
+read-only, and blank formatting and physical writes are unavailable.
 
 On both native Altair and North Star DOS disks, the browser shows bytes
 outside printable ASCII as hex in angle quotes, such as `‹A4›`. An Altair
 name made of spaces appears as `‹20›`. Case-distinct names remain separate.
+Both catalogs have one directory. New names use one to eight printable
+ASCII characters. Altair disallows trailing spaces. North Star DOS
+disallows spaces and commas.
+
+### MITS Altair DOS and Disk BASIC
 
 Open an 8-inch or Mini-Disk `.dsk` with **Open Image**. The native reader
 uses the file number, byte count, checksum and link in each 137-byte frame.
 A bare dump of 128-byte payloads lacks those fields. **Save As** makes an
 exact DSK copy. The existing CP/M writer remains available on CP/M media.
 
+- **Add File** creates a sequential file. Sequential replacements can
+  grow or shrink. Same-size replacements preserve the sector links, record
+  lengths and unused bytes. The writer updates checksums in changed frames.
+- Existing random files can be deleted or replaced with exactly the same
+  number of data bytes. Use the size shown in the file list. The writer
+  preserves both index sectors.
+- Broken chains, unaccounted allocation groups or unverifiable frames
+  keep the disk read-only.
 - Double-click a tokenized program or press **F3** to see a read-only
   Altair BASIC listing. Numeric constants are rounded for display.
   Hex, Find and extraction use the original stored bytes. Unrecognized
@@ -305,7 +340,7 @@ and the [Mini-Disk addendum](https://deramp.com/downloads/mfe_archive/010-S100%2
 ### North Star Horizon
 
 Use **Open Image** for a controller-order `.nsi`, `.img` or `.dsk` dump.
-These images open read-only. **Save As** copies the original bytes. The
+**Save As** copies the original bytes in controller order. The
 physical drive and blank-image dialogs omit the hard-sector layouts.
 
 | Layout | Image bytes | Logical tracks | Bytes per sector |
@@ -325,12 +360,27 @@ sectors, including any unused bytes at the end of a BASIC program. A slash
 in a name such as `CHESS/SD` belongs to that file. FatFloppy substitutes a
 safe character when saving it to the host.
 
-For CP/M, FatFloppy checks the format marker or a known single-density
-BIOS parameter block against the file allocations. This distinguishes the
+On **North Star DOS**, new files use type 0 (`FILE`) and need at least
+one byte. Files occupy contiguous whole sectors, so free space in several
+gaps may be insufficient. The writer fills the end of the last sector
+with zeros. The text editor supports reversible `FILE`, `EDIT` and `XEK`
+text. Replacing a `GO` program keeps its load address. A `BASIC` replacement
+must match the allocated size, including unused bytes.
+
+The writer protects recognized bootstrap files and keeps at least one
+file so the image can still be identified. When the first file marks the
+end of an unlisted boot area, it must stay at its original start sector.
+Shared extents, ambiguous names and compatibility directories with unknown
+allocations keep the disk read-only.
+
+For **North Star CP/M**, FatFloppy checks the format marker or a known
+single-density BIOS parameter block against the file allocations. This distinguishes the
 two 175 KiB layouts. For 175 KiB data disks with two erased system
 tracks, the Lifeboat default must be the only consistent match across
-the two block sizes and nine sector steps. Ambiguous images stay in sector
-view. Keep the `.nsi` extension on unidentified or manually selected images
+the two block sizes and nine sector steps. These unmarked data disks stay
+read-only. Writes require matching system information and a consistent
+directory and allocation map. A manual profile cannot bypass those checks.
+Ambiguous images stay in sector view. Keep the `.nsi` extension on unidentified or manually selected images
 so a fresh open retains the read-only layout. **Save As** restricts the
 suffix when the layout depends on it. Use **Reopen with profile** to
 select a layout you can confirm from the original system.

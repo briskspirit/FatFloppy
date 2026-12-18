@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Add, edit, replace and delete files on verified Altair DOS, Disk BASIC,
+  North Star DOS and North Star CP/M images. FatFloppy reopens each staged
+  image and verifies the bytes and disk layout before committing a change.
+- Use **Replace from Computer…** in the file list to update a binary while
+  retaining its native file type. Existing Altair random files and North
+  Star BASIC programs require same-size replacements.
+- Edit North Star DOS text with automatic 256-byte or 512-byte sector
+  padding. The hex viewer and extraction retain all stored bytes.
+
+### Fixed
+
+- CP/M operations resolve complete catalog names in the selected user
+  area. An overlong or multi-dot name can no longer delete a shorter file.
+
 ## [0.3.0] - 2026-12-18
 
 ### Added
