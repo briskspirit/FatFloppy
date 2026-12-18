@@ -31,7 +31,7 @@ def h17_geometry(recording: str) -> PhysicalFormat:
                 heads - 1,
                 10,
                 "FM",
-                250,
+                128,
                 bytes_per_sector=256,
                 id_start=0,
                 iam_present=False,

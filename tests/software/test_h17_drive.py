@@ -65,6 +65,7 @@ def test_capture_snapshot(monkeypatch, fmt, rpm, step, mame):
         d.initialize()
     assert H17Recording.from_driver(d) == image
     pf = b.pf
+    assert d.physical_format.track_formats[0].rate == 128
     assert (
         d.read_only
         and not d.allows_geometry_override
