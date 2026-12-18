@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Any, ClassVar, Optional
 
 from ..physical_format import PhysicalFormat
+from ..sectors import SectorMetadata
 from ..utils.atomic_io import atomic_write
 from ..utils.logging_config import get_logger
 from .base_driver import DiskIODriver
@@ -245,6 +246,28 @@ class IMGImageDriver(DiskIODriver):
                 return True, message
 
         return True, None
+
+    def describe_sector(self, cylinder: int, head: int, sector: int) -> SectorMetadata:
+        """Check the mapped byte range, including interleave and mixed tracks."""
+        try:
+            offset = self._calculate_sector_offset(cylinder, head, sector)
+        except ValueError as exc:
+            # Map geometry can skip tracks whose raw byte lengths are unknown.
+            return SectorMetadata(flags=frozenset({"unreadable"}), detail=str(exc))
+        track = self.physical_format.get_track_format(cylinder, head)
+        sector_id = track.logical_to_physical_sector(sector)
+        available = len(self.image_data) - offset
+        if offset < 0 or available <= 0:
+            return SectorMetadata(
+                sector_id, frozenset({"missing"}), "Outside the raw image"
+            )
+        if available < track.bytes_per_sector:
+            return SectorMetadata(
+                sector_id,
+                frozenset({"truncated"}),
+                f"Only {available} bytes in the raw image",
+            )
+        return SectorMetadata(sector_id)
 
     def read_sector(self, cylinder: int, head: int, sector: int) -> bytes:
         """

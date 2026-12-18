@@ -7,6 +7,7 @@ from typing import Any, ClassVar, Optional
 
 from ..drivers.base_driver import DiskIODriver
 from ..physical_format import PhysicalFormat, TrackFormat
+from ..sectors import SectorMetadata
 from ..utils.logging_config import get_logger
 
 try:
@@ -702,6 +703,18 @@ class GreaseweazleDriver(DiskIODriver):
                     cylinder, head
                 ).id_start
         return id_start + logical_sector
+
+    def describe_sector(self, cylinder: int, head: int, sector: int) -> SectorMetadata:
+        """Resolve the ID without starting the drive or assuming cache misses are holes."""
+        sector_id = self._physical_sector_id(cylinder, head, sector)
+        track = (cylinder, head)
+        flags = set()
+        if sector_id in self.dirty_sectors.get(track, {}):
+            flags.add("modified")
+            mark = self._pending_marks.get(track, {}).get(sector_id)
+            if mark is not None and mark == ibm.Mark.DDAM:
+                flags.add("deleted")
+        return SectorMetadata(sector_id, frozenset(flags))
 
     def read_sector(self, cylinder: int, head: int, sector: int) -> bytes:
         """

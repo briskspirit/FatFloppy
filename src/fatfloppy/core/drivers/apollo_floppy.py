@@ -37,6 +37,7 @@ from ..apollo_wbak import (
     SECTORS_PER_TRACK as _SPT,
 )
 from ..physical_format import PhysicalFormat
+from ..sectors import SectorMetadata
 from ..utils.logging_config import get_logger
 from .base_driver import DiskIODriver
 
@@ -83,6 +84,14 @@ class ApolloFloppyDriver(DiskIODriver):
     # ------------------------------------------------------------------
     # Read / write
     # ------------------------------------------------------------------
+
+    def describe_sector(self, cylinder: int, head: int, sector: int) -> SectorMetadata:
+        """Apollo uses fixed zero-based positions even with an override."""
+        try:
+            self._check_bounds(cylinder, head, sector)
+        except OSError as exc:
+            return SectorMetadata(sector, frozenset({"missing"}), str(exc))
+        return SectorMetadata(sector)
 
     def read_sector(self, cylinder: int, head: int, sector: int) -> bytes:
         """Read one 1024-byte sector.

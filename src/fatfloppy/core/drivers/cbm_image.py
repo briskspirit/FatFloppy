@@ -13,6 +13,7 @@ from ..cbm_layout import (
     layout_for_variant,
 )
 from ..physical_format import PhysicalFormat
+from ..sectors import SectorMetadata
 from ..utils.atomic_io import atomic_write
 from ..utils.logging_config import get_logger
 from .base_driver import DiskIODriver
@@ -106,6 +107,20 @@ class CBMImageDriver(DiskIODriver):
                 f"(0-{self._layout.spt(track) - 1})"
             )
         return self._layout.linear_index(track, sector) * CBM_BYTES_PER_SECTOR
+
+    def describe_sector(self, cylinder: int, head: int, sector: int) -> SectorMetadata:
+        """Match the optional CBM error byte to this zone's absolute sector."""
+        try:
+            offset = self._sector_offset(cylinder, head, sector)
+        except OSError as exc:
+            return SectorMetadata(sector, frozenset({"missing"}), str(exc))
+        detail = f"CBM track {cylinder + 1}"
+        if self.error_codes is None:
+            return SectorMetadata(sector, detail=detail)
+        code = self.error_codes[offset // CBM_BYTES_PER_SECTOR]
+        # Even error-marked sectors contain a complete 256-byte capture.
+        flags = frozenset() if code == 0x01 else frozenset({"damaged"})
+        return SectorMetadata(sector, flags, f"{detail} · error byte 0x{code:02X}")
 
     def read_sector(self, cylinder: int, head: int, sector: int) -> bytes:
         """Read one 256-byte CBM sector.

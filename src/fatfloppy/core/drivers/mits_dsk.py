@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Any, ClassVar, Optional
 
 from ..physical_format import PhysicalFormat, TrackFormat
+from ..sectors import SectorMetadata
 from ..utils.atomic_io import atomic_write
 from ..utils.logging_config import get_logger
 from .base_driver import DiskIODriver
@@ -347,6 +348,39 @@ class MITSDSKDriver(DiskIODriver):
             Tuple of (is_ready, error_message).
         """
         return True, None
+
+    def describe_sector(self, cylinder: int, head: int, sector: int) -> SectorMetadata:
+        """Check the same hard-sector frame that supplies the logical payload."""
+        if not self.physical_format:
+            raise ValueError("Physical format not set")
+        if head != 0 or not (
+            0 <= cylinder < self._tracks and 0 <= sector < self._sectors_per_track
+        ):
+            return SectorMetadata(
+                flags=frozenset({"missing"}), detail="Outside the MITS geometry"
+            )
+        slot = self._physical_sector(cylinder, head, sector)
+        sector_id = (
+            slot + self.physical_format.get_track_format(cylinder, head).id_start
+        )
+        if (cylinder, head, slot) in self.modified_sectors:
+            return SectorMetadata(sector_id, frozenset({"modified"}))
+
+        offset = (cylinder * self._sectors_per_track + slot) * MITS_PHYSICAL_SECTOR_SIZE
+        frame = self.image_data[offset : offset + MITS_PHYSICAL_SECTOR_SIZE]
+        if len(frame) < MITS_PHYSICAL_SECTOR_SIZE:
+            return SectorMetadata(
+                sector_id,
+                frozenset({"truncated" if frame else "missing"}),
+                "Incomplete MITS frame",
+            )
+        if not self._validate_sector_checksum(
+            frame, cylinder, system_tracks=self._system_tracks
+        ):
+            return SectorMetadata(
+                sector_id, frozenset({"damaged"}), "MITS framing or checksum mismatch"
+            )
+        return SectorMetadata(sector_id)
 
     def read_sector(self, cylinder: int, head: int, sector: int) -> bytes:
         """
@@ -816,13 +850,20 @@ class MITSDSKDriver(DiskIODriver):
             )
             self.image_data = self.image_data[:expected_size]
 
-    def _validate_sector_checksum(self, sector_bytes: bytes, track: int) -> bool:
+    def _validate_sector_checksum(
+        self,
+        sector_bytes: bytes,
+        track: int,
+        *,
+        system_tracks: int = MITS_SYSTEM_TRACK_COUNT,
+    ) -> bool:
         """
         Validates a sector using MITS Altair checksum algorithm.
 
         Args:
             sector_bytes: The 137-byte sector.
             track: The track number.
+            system_tracks: Number of system-framed tracks in the image.
 
         Returns:
             True if sector is valid.
@@ -831,7 +872,7 @@ class MITSDSKDriver(DiskIODriver):
             return False
 
         try:
-            if track < MITS_SYSTEM_TRACK_COUNT:
+            if track < system_tracks:
                 expected_track = track | MITS_TRACK_FLAG_MASK
                 if sector_bytes[0] != expected_track:
                     return False
