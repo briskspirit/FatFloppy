@@ -50,3 +50,53 @@ def test_demo_opens_virtual_floppy(monkeypatch, tmp_path, northstar):
     finally:
         window.close()
         app.processEvents()
+
+
+def test_demo_target_is_the_same_virtual_drive(monkeypatch, tmp_path):
+    from PyQt6.QtWidgets import QMessageBox
+
+    app = QApplication.instance() or QApplication(["demo", "-platform", "offscreen"])
+    monkeypatch.setattr(demo, "sleep", lambda _seconds: None)
+    window = demo.create_demo(monkeypatch, tmp_path, True)
+    window.show()
+    reviewed = []
+
+    def select(dialog):
+        assert (
+            dialog.device.text() == "Simulated Greaseweazle"
+            and not dialog.device.isEnabled()
+        )
+        assert (
+            dialog.drive_combo.currentData() == "2"
+            and not dialog.drive_combo.isEnabled()
+        )
+        dialog.allow_writes.click()
+        return 1
+
+    def review(_parent, _title, message, *_args):
+        reviewed.append(message)
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(demo.DemoTarget, "exec", select)
+    monkeypatch.setattr(QMessageBox, "warning", review)
+    try:
+        path = tmp_path / "test.nsi"
+        path.write_bytes(b"X" * 89600)
+        window.disk_manager.open_disk_image_by_path(str(path))
+        assert window.write_northstar_action.isEnabled()
+        window.write_northstar_action.trigger()
+        assert len(reviewed) == 1 and "Simulated Greaseweazle" in reviewed[0]
+        assert "verified" in window.statusBar().currentMessage()
+        window.close_disk_action.trigger()
+
+        def choose(dialog):
+            QTimer.singleShot(0, dialog.ok_button.click)
+            return demo.DemoPicker.exec(dialog)
+
+        monkeypatch.setattr(demo.NorthStarPicker, "exec", choose)
+        window.open_physical_floppy()
+        assert window.controller.driver.image_data == path.read_bytes()
+        window.close_disk_action.trigger()
+    finally:
+        window.close()
+        app.processEvents()

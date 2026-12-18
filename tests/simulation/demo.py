@@ -20,7 +20,7 @@ from pytest import MonkeyPatch
 
 from fatfloppy.core.filesystem_registry import FilesystemRegistry
 from fatfloppy.core.northstar import northstar_geometry
-from fatfloppy.gui import dialogs
+from fatfloppy.gui import dialogs, main_window, northstar_write
 from fatfloppy.gui.main_window import FileBrowserApp
 from fatfloppy.gui.managers import settings_manager
 from tests.software.greaseweazle_board import SimulatedBoard
@@ -53,6 +53,17 @@ class NorthStarPicker(DemoPicker):
         self.format_combo.setEnabled(False)
 
 
+class DemoTarget(northstar_write.NorthStarWriteDialog):
+    """Keep write confirmations pointed at the same simulated endpoint."""
+
+    def __init__(self, recording, parent):
+        super().__init__(recording, parent)
+        self.device.setText("Simulated Greaseweazle")
+        self.drive_combo.setCurrentIndex(self.drive_combo.findData("2"))
+        self.device.setEnabled(False)
+        self.drive_combo.setEnabled(False)
+
+
 def create_demo(patch, directory: Path, northstar=False):
     prefs = QtCore.QSettings(
         str(directory / "demo.ini"), QtCore.QSettings.Format.IniFormat
@@ -75,6 +86,14 @@ def create_demo(patch, directory: Path, northstar=False):
     # Slow the ideal board down enough to see the UI. This delay is not
     # intended to model spindle speed or mechanical movement.
     board.before_read = board.before_write = lambda *_: sleep(0.1)
+    patch.setattr(northstar_write, "NorthStarWriteDialog", DemoTarget)
+
+    def matching_recording(controller):
+        # The demo has a single disk and no way to exchange the medium.
+        recording = northstar_write.image_recording(controller)
+        return recording if northstar and recording == "northstar.fm.ss" else None
+
+    patch.setattr(main_window, "image_recording", matching_recording)
     window = FileBrowserApp()
     window.statusBar().addPermanentWidget(
         QLabel("Simulated floppy · Host files are real")
