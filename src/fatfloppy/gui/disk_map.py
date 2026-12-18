@@ -826,6 +826,17 @@ class DiskMapView:
         lines = [head]
         metrics = QFontMetricsF(font)
         available = self.view.width() - 2 * LEGEND_X
+
+        def wrap(*phrases: str) -> list[str]:
+            rows = [phrases[0]]
+            for phrase in phrases[1:]:
+                candidate = f"{rows[-1]} · {phrase}"
+                if metrics.horizontalAdvance(candidate) <= available:
+                    rows[-1] = candidate
+                else:
+                    rows.append(phrase)
+            return rows
+
         if total_space:
             used = total_space - free_space
             stats = f"{used:,} of {total_space:,} units used · {free_space:,} free"
@@ -833,15 +844,9 @@ class DiskMapView:
             if metrics.horizontalAdvance(combined) <= available:
                 lines = [combined]
             else:
-                lines = [
-                    f"{head} · {total_space:,} units",
-                    f"{used:,} used · {free_space:,} free",
-                ]
-        hint = "Logical order · Hover for IDs · Double-click to inspect"
-        if metrics.horizontalAdvance(hint) <= available:
-            lines.append(hint)
-        else:
-            lines.extend(["Logical order · Hover for IDs", "Double-click to inspect"])
+                lines = wrap(head, f"{total_space:,} units")
+                lines.extend(wrap(f"{used:,} used", f"{free_space:,} free"))
+        lines.extend(wrap("Logical order", "Hover for IDs", "Double-click to inspect"))
         y = self.view.height() - 8
         for line in reversed(lines):
             item = self.scene.addSimpleText(line, font)

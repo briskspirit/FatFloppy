@@ -9,11 +9,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pytest
 from PyQt6 import QtCore
 from PyQt6.QtCore import QItemSelectionModel
+from PyQt6.QtGui import QColor, QFontMetricsF
 from PyQt6.QtWidgets import QApplication, QGraphicsSimpleTextItem, QMessageBox, QWidget
 
 from fatfloppy.core.controller import DiskController
 from fatfloppy.core.physical_format import PhysicalFormat, TrackFormat
-from fatfloppy.gui.disk_map import DiskMapView
+from fatfloppy.gui.disk_map import LEGEND_X, DiskMapView
 from fatfloppy.gui.main_window import FileBrowserApp
 
 from .disk_map_fixtures import fat_oracle, rendered_sectors
@@ -454,3 +455,17 @@ def test_legend_and_stats_stay_clear_of_disk(window, app, tmp_path, compact):
         assert view.view.sceneRect().contains(rect)
         assert rect.bottom() < top or rect.top() > bottom
     assert all(not a.intersects(b) for a, b in combinations(labels.values(), 2))
+
+
+def test_map_footer_wraps_each_hint_at_the_current_font_width(window):
+    view = window.disk_map
+    view.scene.clear()
+    font = view.view.font()
+    metrics = QFontMetricsF(font)
+    hints = ["Logical order", "Hover for IDs", "Double-click to inspect"]
+    width = max(metrics.horizontalAdvance(hint) for hint in hints)
+    view.view.setFixedWidth(int(width) + 2 * LEGEND_X + 2)
+    view._draw_stats(0, 0, 0, font, QColor("white"))
+    labels = {item.text(): item.sceneBoundingRect() for item in view.scene.items()}
+    for hint in hints:
+        assert labels[hint].left() >= LEGEND_X
