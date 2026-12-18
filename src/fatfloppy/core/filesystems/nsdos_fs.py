@@ -15,6 +15,7 @@ _ENTRY = Struct("<8sHHB3s")
 _TYPES = {0: "FILE", 1: "GO", 2: "BASIC", 3: "DATA", 5: "EDIT", 8: "XEK"}
 _DIRECTORY = 4
 _CPM_BOOT = b"CPM     " + bytes.fromhex("04 00 10 00 81 00 40")
+_KEEP_ADDRESS = "Keep {name} at its current address to preserve the reserved boot area"
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,7 @@ class _NorthStarCatalog(Catalog):
     vacant: Optional[int]
     labels: list[str]
     blocked: Optional[str]
+    fixed_name: Optional[str]
 
 
 class NorthStarDOSFilesystem(FlatFilesystem):
@@ -150,17 +152,31 @@ class NorthStarDOSFilesystem(FlatFilesystem):
             blocked = "North Star files share sectors"
         # Some disks retain a loader at address 4 without a DOS entry.
         # Avoid mistaking the remnants of an ordinary deleted file for DOS.
-        first = sectors.index("file")
-        if first > _DIRECTORY and (
-            self._has_loader()
-            or (boot_alias and len(set(driver.image_data[4 * bps : 5 * bps])) > 1)
+        fixed_name = None
+        if self._has_loader() or (
+            boot_alias and len(set(driver.image_data[4 * bps : 5 * bps])) > 1
         ):
-            sectors[_DIRECTORY:first] = ["system"] * (first - _DIRECTORY)
-            details["Reserved data"] = f"Sectors 4–{first - 1}"
+            # Only the first file's start tells us where the boot area ends.
+            # Moving it would silently expand the reservation on reopen, even
+            # when a label points to data currently covered by a file at 4.
+            first = min(files.values(), key=lambda f: f.spans[0].lba)
+            fixed_name = first.name
+            start = first.spans[0].lba
+            if start > _DIRECTORY:
+                sectors[_DIRECTORY:start] = ["system"] * (start - _DIRECTORY)
+                details["Reserved data"] = f"Sectors 4–{start - 1}"
         if geometry.cylinders == 70:
             details["Side 2"] = "Tracks 35–69, cylinders 34–0"
         return _NorthStarCatalog(
-            files, sectors, details, directory, offsets, vacant, labels, blocked
+            files,
+            sectors,
+            details,
+            directory,
+            offsets,
+            vacant,
+            labels,
+            blocked,
+            fixed_name,
         )
 
     @property
@@ -192,6 +208,27 @@ class NorthStarDOSFilesystem(FlatFilesystem):
                 )
             ) or (start == 5 and name == "DOSAB"):
                 return "North Star bootstrap files are protected"
+        return None
+
+    def delete_block_reason(self, paths: list[str]) -> Optional[str]:
+        """Check a whole selection before the first individual deletion."""
+        if self.write_block_reason:
+            return self.write_block_reason
+        names = set()
+        for path in paths:
+            reason = self.file_write_block_reason(path)
+            if reason:
+                return reason
+            name = self.display_name(path)
+            if name not in self.catalog.files:
+                return f"North Star file {name} was not found"
+            if name == self.catalog.fixed_name:
+                return _KEEP_ADDRESS.format(name=name)
+            names.add(name)
+        if names == self.catalog.files.keys():
+            return (
+                "Keep at least one file so the disk can be identified as North Star DOS"
+            )
         return None
 
     def name_hint(self) -> str:
@@ -227,6 +264,8 @@ class NorthStarDOSFilesystem(FlatFilesystem):
                 sectors[span.lba] = "free"
             if sectors[start : start + count].count("free") == count:
                 return start
+            if name == self.catalog.fixed_name:
+                raise PermissionError(_KEEP_ADDRESS.format(name=name))
         if append + count <= len(sectors):
             return append
         run = 0
@@ -297,8 +336,7 @@ class NorthStarDOSFilesystem(FlatFilesystem):
         name = self._editable(path)
         if name not in self.catalog.files:
             raise FileNotFoundError(path)
-        if len(self.catalog.files) == 1:
-            raise PermissionError(
-                "Keep at least one file so the disk can be identified as North Star DOS"
-            )
+        reason = self.delete_block_reason([path])
+        if reason:
+            raise PermissionError(reason)
         self._store(self.catalog.offsets[name], b" " * _ENTRY.size)

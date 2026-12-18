@@ -248,6 +248,9 @@ def test_names_and_deleting_last_entry(ctrl, tmp_path):
     path.write_bytes(raw)
     assert ctrl.open_disk(str(path))
     fs = ctrl.filesystem
+    assert fs.delete_block_reason(["/GO", "/GO"]) is None
+    assert "at least one file" in fs.delete_block_reason(["/CHESS/SD", "/GO"])
+    assert "not found" in fs.delete_block_reason(["/GO", "/go"])
     assert fs.suggest_import_name("5.2", set()) == "5.2~1"
     assert fs.suggest_import_name("Two words.txt", set()) == "Two_word"
     for name in ("", " ", "Two keys", "A,B", "\0", "AB\x7f", "é", "ABCDEFGHI"):
@@ -299,6 +302,7 @@ def test_bootstrap_protection(ctrl, tmp_path, boot, start, length):
     assert ctrl.open_disk(str(path))
     target = "/" + boot.decode("ascii")
     assert ctrl.filesystem.file_write_block_reason(target)
+    assert "bootstrap" in ctrl.filesystem.delete_block_reason(["/CHESS/SD", target])
     with pytest.raises(PermissionError, match="bootstrap"):
         ctrl.write_file(target, b"change")
     with pytest.raises(PermissionError, match="bootstrap"):
@@ -319,7 +323,39 @@ def test_uncataloged_leading_data_never_used_as_gap(ctrl, tmp_path):
     assert ctrl.filesystem.get_disk_map_layout()["get_sector_type"](4) == "system"
     with pytest.raises(OSError, match="contiguous"):
         ctrl.import_file("/", "DANGER", b"x")
+    with pytest.raises(PermissionError, match="reserved boot area"):
+        ctrl.delete_item("/WIDE")
     assert path.read_bytes() == raw
+    assert ctrl.write_file("/WIDE", b"shorter")
+    assert ctrl.get_file_allocation_units("/WIDE") == [14]
+    assert ctrl.filesystem.get_free_space()[0] == 333 * 512
+
+
+@pytest.mark.parametrize("start", [4, 14])
+def test_boot_alias_keeps_the_first_file_at_its_address(ctrl, tmp_path, start):
+    path = tmp_path / "boot-alias.nsi"
+    raw = image()
+    raw[16:32] = slot(b"LABEL", 4, 0, 128)
+    raw[48:64] = slot(b"FIRST", start, 1, 128)
+    raw[64:80] = slot(b"NEXT", start + 2, 1, 128)
+    raw[4 * 512 : 5 * 512] = b"Boot data".ljust(512, b"\0")
+    path.write_bytes(raw)
+    assert ctrl.open_disk(str(path))
+    fs = ctrl.filesystem
+    assert fs.file_write_block_reason("/FIRST") is None
+    assert fs.delete_block_reason(["/NEXT", "/CHESS/SD"]) is None
+    assert "reserved boot area" in fs.delete_block_reason(["/NEXT", "/FIRST"])
+    with pytest.raises(PermissionError, match="reserved boot area"):
+        ctrl.delete_item("/FIRST")
+    with pytest.raises(PermissionError, match="reserved boot area"):
+        ctrl.write_file("/FIRST", b"x" * 1025)
+    assert path.read_bytes() == raw
+    assert ctrl.write_file("/FIRST", b"fits".ljust(513))
+    assert ctrl.get_file_allocation_units("/FIRST") == [start, start + 1]
+    ctrl.close_disk()
+    assert ctrl.open_disk(str(path))
+    assert ctrl.filesystem.get_free_space()[0] == (350 - start - 5) * 512
+    assert ctrl.filesystem.delete_block_reason(["/FIRST"])
 
 
 def test_deleted_first_file_releases_space(ctrl, tmp_path):
