@@ -5,7 +5,7 @@ Progress dialog for long-running operations.
 
 from typing import Optional
 
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QDialog,
     QLabel,
@@ -22,6 +22,8 @@ DETAIL_LABEL_FONT_SIZE = "9pt"
 
 class ProgressDialog(QDialog):
     """Modal progress dialog with optional cancellation."""
+
+    cancellation_requested = pyqtSignal()
 
     def __init__(
         self,
@@ -139,9 +141,12 @@ class ProgressDialog(QDialog):
         return self._cancelled
 
     def _on_cancel(self) -> None:
-        """Handle cancel button click."""
+        """Handle Cancel, Escape or close while waiting for the worker to finish."""
+        if self._cancelled:
+            return
         self._cancelled = True
         if self.cancel_button:
             self.cancel_button.setEnabled(False)
             self.cancel_button.setText("Cancelling...")
         self.set_message("Cancelling operation...")
+        self.cancellation_requested.emit()

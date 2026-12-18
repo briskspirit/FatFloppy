@@ -4,6 +4,7 @@ Worker thread for long-running disk operations.
 """
 
 import inspect
+from threading import Event
 from typing import Callable
 
 from PyQt6.QtCore import QThread, pyqtSignal
@@ -33,30 +34,34 @@ class DiskOperationWorker(QThread):
         self.operation = operation
         self.args = args
         self.kwargs = kwargs
-        self._is_cancelled = False
+        self._cancelled = Event()
         self.result = None
         self.error = None
 
     def cancel(self) -> None:
         """Request cancellation of the operation."""
-        self._is_cancelled = True
+        self._cancelled.set()
 
     def run(self) -> None:
-        """Execute the operation in the thread."""
+        """Supply progress and cancellation callbacks to operations that request them."""
         try:
 
             def progress_callback(current: int, total: int, message: str = ""):
-                if not self._is_cancelled:
+                if not self._cancelled.is_set():
                     self.progress.emit(current, total, message)
 
             sig = inspect.signature(self.operation)
-            if "progress_callback" in sig.parameters:
-                result = self.operation(
-                    *self.args, progress_callback=progress_callback, **self.kwargs
-                )
-            else:
-                result = self.operation(*self.args, **self.kwargs)
-
-            self.result = result
+            call = sig.bind_partial(*self.args, **self.kwargs)
+            for name, callback in (
+                ("progress_callback", progress_callback),
+                ("is_cancelled", self._cancelled.is_set),
+            ):
+                parameter = sig.parameters.get(name)
+                if parameter and parameter.kind not in (
+                    inspect.Parameter.VAR_POSITIONAL,
+                    inspect.Parameter.VAR_KEYWORD,
+                ):
+                    call.arguments.setdefault(name, callback)
+            self.result = self.operation(*call.args, **call.kwargs)
         except Exception as exc:
             self.error = exc

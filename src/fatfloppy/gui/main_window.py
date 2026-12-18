@@ -1375,7 +1375,7 @@ class FileBrowserApp(QMainWindow):
         # once, on the GUI thread, after closing the progress window.
         worker.finished.connect(progress.accept)
         if cancelable:
-            progress.cancel_button.clicked.connect(worker.cancel)
+            progress.cancellation_requested.connect(worker.cancel)
         worker.start()
         progress.exec()
         worker.wait()
