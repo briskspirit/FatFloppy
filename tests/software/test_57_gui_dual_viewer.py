@@ -69,6 +69,30 @@ def test_view_file_reopens_only_the_requested_dock(sector_window, row, viewer):
     assert [key for key, dock in docks.items() if dock.isVisible()] == [viewer]
 
 
+def test_text_input_requires_opening_a_file_even_when_the_file_is_empty(sector_window):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+
+    w = sector_window
+    assert w.controller.write_file("/EMPTY.TXT", b"")
+    w.refresh_filesystem_ui()
+    empty = w.file_list.findItems("EMPTY.TXT", Qt.MatchFlag.MatchExactly)[0]
+    w.file_list.setCurrentItem(empty)
+    w.text_viewer_dock.raise_()
+    QTest.keyClicks(w.text_viewer, "no file open")
+    assert w.text_viewer.toPlainText() == ""
+    assert not w.save_button.isEnabled()
+
+    w.view_file_content()
+    QTest.keyClicks(w.text_viewer, "new contents")
+    assert w.save_button.isEnabled()
+    assert w.editor_manager.save_file()
+    assert w.controller.read_file("/EMPTY.TXT") == b"new contents"
+
+    w.file_list.clearSelection()
+    assert w.text_viewer.isReadOnly()
+
+
 def _make_env(content, *, fs_type="FAT12", physical=False):
     """Builds a minimal main-window stand-in around a real EditorManager.
 

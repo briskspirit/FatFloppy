@@ -60,9 +60,11 @@ class EditorManager(QObject):
         self.parent.text_viewer.blockSignals(True)
         self.parent.text_viewer.clear()
         self.parent.text_viewer.blockSignals(False)
-        # Restore the default editable state (a binary preview may have
-        # switched the widget to read-only).
-        self.parent.text_viewer.setReadOnly(False)
+        # No open file means there is nowhere to save typed text.
+        self.parent.text_viewer.setReadOnly(True)
+        self.parent.text_viewer.setPlaceholderText(
+            "Double-click a file or choose View File to open it."
+        )
         self.parent.text_viewer.setToolTip("")
         self.original_text_content = None
         self._original_bytes = None
@@ -601,6 +603,7 @@ class EditorManager(QObject):
                     "the original tokenized bytes."
                 )
             read_only = bool(reason)
+            self.parent.text_viewer.setPlaceholderText("")
             self.parent.text_viewer.setReadOnly(read_only)
             self.parent.text_viewer.setToolTip(reason)
             if read_only:
