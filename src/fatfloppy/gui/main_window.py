@@ -1541,36 +1541,9 @@ class FileBrowserApp(QMainWindow):
             self.logger.warning(f"Custom font file not found at {font_path}")
 
         if not custom_font_loaded:
-            monospace_fonts: list[str] = [
-                "JetBrainsMono",
-                "Courier New",
-                "DejaVu Sans Mono",
-                "Consolas",
-                "Menlo",
-                "Liberation Mono",
-                "Monaco",
-                "SF Mono",
-            ]
-            self.app_font = QFont()
-            found_font = False
-
-            for font_name in monospace_fonts:
-                if QFontDatabase.hasFamily(font_name):
-                    self.app_font.setFamily(font_name)
-                    self.app_font.setPointSize(DEFAULT_FONT_SIZE)
-                    found_font = True
-                    self.logger.info(f"Using fallback monospace font: {font_name}")
-                    break
-
-            if not found_font:
-                default_monospace = QFontDatabase.systemFont(
-                    QFontDatabase.SystemFont.FixedFont
-                )
-                self.app_font = default_monospace
-                self.app_font.setPointSize(DEFAULT_FONT_SIZE)
-                self.logger.info(
-                    f"Using system default monospace font: {default_monospace.family()}"
-                )
+            self.app_font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+            self.app_font.setPointSize(DEFAULT_FONT_SIZE)
+            self.logger.info(f"Using system monospace font: {self.app_font.family()}")
 
         # Keep system-sized labels and controls, and align bytes and filenames
         # with a fixed-width face without changing other application windows.
