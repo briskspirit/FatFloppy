@@ -8,7 +8,7 @@ from struct import Struct
 from ..format_profile import FormatProfile
 from ..northstar import NSI_SIZES, has_cpm_marker, is_northstar, northstar_geometry
 from ..ownership import FileSpan
-from ._flat import Catalog, FlatFile, ReadOnlyFlatFilesystem, catalog_name
+from ._flat import Catalog, FlatFile, FlatFilesystem, catalog_name
 
 _ENTRY = Struct("<8sHHB3s")
 _TYPES = {0: "FILE", 1: "GO", 2: "BASIC", 3: "DATA", 5: "EDIT", 8: "XEK"}
@@ -20,7 +20,7 @@ class NSDOSConfig:
     size: int
 
 
-class NorthStarDOSFilesystem(ReadOnlyFlatFilesystem):
+class NorthStarDOSFilesystem(FlatFilesystem):
     filesystem_type = "NSDOS"
     title = "North Star DOS"
     config_class = NSDOSConfig

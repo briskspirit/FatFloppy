@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from ..format_profile import FormatProfile
 from ..ownership import FileSpan
 from ..physical_format import PhysicalFormat, TrackFormat
-from ._flat import Catalog, FlatFile, ReadOnlyFlatFilesystem, catalog_name
+from ._flat import Catalog, FlatFile, FlatFilesystem, catalog_name
 
 
 @dataclass(frozen=True)
@@ -18,7 +18,7 @@ class AltairConfig:
     tracks: int
 
 
-class AltairFilesystem(ReadOnlyFlatFilesystem):
+class AltairFilesystem(FlatFilesystem):
     filesystem_type = "ALTAIR"
     config_class = AltairConfig
     title = "Altair DOS / Disk BASIC"

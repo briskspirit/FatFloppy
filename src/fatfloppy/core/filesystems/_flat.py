@@ -1,4 +1,4 @@
-"""Shared read-only operations for single-directory, sector-addressed volumes."""
+"""Shared catalog operations for single-directory, sector-addressed volumes."""
 
 from abc import abstractmethod
 from collections.abc import Iterator
@@ -41,7 +41,7 @@ class Catalog:
     details: dict[str, str]
 
 
-class ReadOnlyFlatFilesystem(Filesystem):
+class FlatFilesystem(Filesystem):
     """Use the same byte ranges for reads, search, extraction and the map."""
 
     read_only = True
