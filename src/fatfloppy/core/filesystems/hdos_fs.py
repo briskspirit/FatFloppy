@@ -3,6 +3,7 @@ import re
 import struct
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, ClassVar, Optional
 
 from ..disk import Disk
@@ -1609,8 +1610,43 @@ class HDOSFilesystem(Filesystem):
             else 0
         )
 
-        title_bytes = label.title.encode("ascii", "ignore")
+        # LAB.LAB occupies bytes 17–76. A long title must never overwrite
+        # reserved fields, the sector count at 79 or the end of this sector.
+        title_bytes = label.title.encode("ascii", "ignore")[:60]
         sector[17 : 17 + len(title_bytes)] = title_bytes
+
+        driver = self.disk.driver
+        pf = self.disk.physical_format
+        if (
+            pf.cylinders in (40, 80)
+            and pf.heads in (1, 2)
+            and pf.get_sectors_per_track(0, 0) == HDOS_SECTORS_PER_TRACK
+            and (
+                driver.driver_type == "H17"
+                or (
+                    driver.driver_type == "IMG"
+                    and (
+                        pf.heads == 1 or Path(driver.file_path).suffix.lower() == ".h8d"
+                    )
+                )
+            )
+        ):
+            # H17 disk label and capacity table:
+            # https://sebhc.github.io/sebhc/project8080/design_h17.html
+            # This formatter creates a data volume, with no boot files.
+            flags = (pf.heads - 1) | (2 if pf.cylinders == 80 else 0)
+            struct.pack_into(
+                "<BBHHHB",
+                sector,
+                8,
+                0,
+                0x20,
+                HDOS_RGT_SECTOR_LBA,
+                pf.total_sectors,
+                HDOS_BYTES_PER_SECTOR,
+                flags,
+            )
+            sector[79] = HDOS_SECTORS_PER_TRACK
         return bytes(sector)
 
     def _data_base_lba(self) -> int:

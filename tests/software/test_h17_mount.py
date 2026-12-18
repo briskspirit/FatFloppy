@@ -15,7 +15,12 @@ from fatfloppy.core.h17_mount import (
     confirmed_cpm,
     confirmed_hdos,
 )
-from fatfloppy.core.h17_recording import H17Recording, h17_geometry
+from fatfloppy.core.h17_recording import (
+    H17Recording,
+    h17_geometry,
+    h17_image_format,
+    h17_image_recording,
+)
 from fatfloppy.core.image_verification import inventory
 
 from .h17_board import H17Board
@@ -454,3 +459,48 @@ def test_stock_cpm_edit_survives_usb_flux_and_preserves_shuffled_slots(monkeypat
             assert bytes(h[2] for h in headers) == order[track * 10 : (track + 1) * 10]
     finally:
         c.close_disk()
+
+
+@pytest.mark.parametrize(
+    "profile,recording,suffix,flags",
+    [
+        ("hdos_5.25_100k", "h17.40.ss", ".h17disk", 0),
+        ("hdos_5.25_100k", "h17.40.ss", ".h8d", 0),
+        ("hdos_5.25_100k", "h17.40.ss", ".img", 0),
+        ("hdos_5.25_100k", "h17.40.ss", ".dsk", 0),
+        ("hdos_5.25_200k_dssd", "h17.40.ds", ".h17disk", 1),
+        ("hdos_5.25_400k_dssd", "h17.80.ds", ".h8d", 3),
+    ],
+)
+def test_new_hdos_data_image_is_a_confirmed_h17_source(
+    mount, tmp_path, profile, recording, suffix, flags
+):
+    image = tmp_path / ("new" + suffix)
+    c = DiskController()
+    try:
+        assert c.format_disk_media(
+            profile,
+            file_path=str(image),
+            disk_type="H17" if suffix == ".h17disk" else "IMG",
+        )
+        assert c.import_file("/", "DEMO.TXT", b"loaded")
+        assert c.open_disk(str(image))
+        assert h17_image_format(c) == recording
+        capture = h17_image_recording(c)
+        label = capture.data[9 * 256 : 10 * 256]
+        assert label[8:10] == bytes([0, 0x20])  # HDOS 2 data disk
+        assert struct.unpack_from("<HHHB", label, 10) == (
+            10,
+            len(capture.data) // 256,
+            256,
+            flags,
+        )
+        assert label[79] == 10
+        assert capture.volumes == bytes(10) + bytes([label[0]]) * (
+            len(capture.volumes) - 10
+        )
+    finally:
+        c.close_disk()
+    physical = mount(capture, writable=True)
+    assert physical.read_file("/DEMO.TXT").startswith(b"loaded")
+    assert not physical.write_block_reason
