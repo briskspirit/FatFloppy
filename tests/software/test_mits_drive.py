@@ -1,0 +1,136 @@
+"""Altair disk operations using the real Greaseweazle protocol on simulated drives."""
+
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from fatfloppy.core.drive_activity import report_drive_activity
+from fatfloppy.core.drive_settings import DriveSettings
+from fatfloppy.core.driver_factory import DriverFactory
+from fatfloppy.core.drivers.greaseweazle import GreaseweazleDriver
+from fatfloppy.core.mits_recording import MITSRecording, mits_geometry
+
+from .mits_board import MITSBoard
+
+_RESOURCES = Path(__file__).parents[1] / "resources/mits"
+
+
+def _drive(
+    monkeypatch, fmt="mits.mini", *, blank=False, native=False, step=1, **options
+):
+    mini = fmt == "mits.mini"
+    pf = mits_geometry(fmt)
+    name = (
+        "lifeboat_cpm22_8inch.dsk"
+        if not mini
+        else "synthetic_altair_mini.dsk"
+        if native
+        else "cpm22at11_mini_5inch.dsk"
+    )
+    data = (_RESOURCES / name).read_bytes()[: pf.total_sectors * 137]
+    recording = MITSRecording(fmt, data)
+    board = MITSBoard(
+        monkeypatch, pf, None if blank else data, drive="1", step=step, **options
+    )
+    driver = DriverFactory.create(
+        "physical",
+        "simulated",
+        drive_size="5.25" if mini else "8",
+        drive_letter="1",
+        mits_format=fmt,
+        double_step=step == 2,
+        drive_settings=DriveSettings(50000, 45000, 5, 1000)
+        if mini
+        else DriveSettings(50000, 10000, 20, 5000),
+    )
+    return driver, board, recording
+
+
+@pytest.mark.parametrize(
+    "fmt,rpm,step,native",
+    [
+        ("mits.mini", 297, 1, True),
+        ("mits.mini", 360, 2, False),
+        ("mits.8", 357, 1, False),
+    ],
+)
+def test_legacy_capture_preserves_physical_slots_and_logical_payloads(
+    monkeypatch, fmt, rpm, step, native
+):
+    d, b, recording = _drive(
+        monkeypatch, fmt, step=step, rpm=rpm, native=native, legacy=True, first_sector=0
+    )
+    events = []
+    initial = b.delays
+    with report_drive_activity(lambda *event: events.append(event)):
+        d.initialize()
+    count = b.pf.cylinders
+    assert events[-1][1:] == (count, count)
+    assert abs(d.spindle_rpm - rpm) < 0.1
+    assert (
+        d.read_only
+        and not d.allows_geometry_override
+        and not d.supports_in_place_formatting
+    )
+    assert MITSRecording.from_driver(d) == recording
+    assert d.native_framing == native
+    assert set(b.reads) == {(c * step, 0) for c in range(count)}
+    reads = b.reads.copy()
+    view = recording.view()
+    for lba in range(b.pf.total_sectors):
+        cyl, head, sector = b.pf.sector_chs(lba)
+        assert d.read_frame(cyl, sector) == recording.data[lba * 137 : (lba + 1) * 137]
+        assert d.describe_sector(cyl, head, sector) == view.describe_sector(
+            cyl, head, sector
+        )
+        assert d.read_sector(cyl, head, sector) == view.read_sector(cyl, head, sector)
+    assert b.reads == reads and b.delays == initial and not b.motor
+    d.read_only = False
+    with pytest.raises(PermissionError):
+        d.write_sector(0, 0, 0, bytes(128))
+    with pytest.raises(PermissionError), d.formatting():
+        pass
+    with pytest.raises(ValueError):
+        d.set_physical_format(replace(d.physical_format, heads=2))
+    d.close()
+
+
+@pytest.mark.parametrize(
+    "opts",
+    [
+        {"mits_format": "mits.8", "drive_size": "5.25"},
+        {"mits_format": "mits.mini", "drive_size": "8"},
+        {"mits_format": "mits.mini", "drive_size": "5.25", "h17_format": "h17.40.ss"},
+        {"mits_format": "mits.8", "drive_size": "8", "double_step": True},
+        {
+            "mits_format": "mits.mini",
+            "drive_size": "5.25",
+            "drive_settings": DriveSettings(tg43=True),
+        },
+        {"drive_size": "8", "drive_settings": DriveSettings(tg43=True)},
+    ],
+)
+def test_no_ambiguous_target(opts):
+    with pytest.raises(ValueError):
+        GreaseweazleDriver(**opts)
+
+
+@pytest.mark.parametrize("failure", ["rpm", "index", "sector", "blank", "cancel"])
+def test_reject_invalid_capture(monkeypatch, failure):
+    d, b, _ = _drive(
+        monkeypatch, rpm=360 if failure == "rpm" else 300, blank=failure == "blank"
+    )
+    if failure == "index":
+        b.holes = b.holes[:-1]
+    elif failure == "sector":
+        b.holes = b.holes[:4] + b.holes[5:]
+    with (
+        report_drive_activity(
+            lambda *_: None, lambda: failure == "cancel" and len(b.reads) > 1
+        ),
+        pytest.raises(InterruptedError if failure == "cancel" else OSError),
+    ):
+        d.initialize()
+    assert not d.image_data and not d.initialized and not d.mits_view
+    assert b.closed and not b.writes and not b.motor

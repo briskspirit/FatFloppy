@@ -475,6 +475,8 @@ class DriverFactory:
                     options["northstar_format"] = kwargs["northstar_format"]
                 if kwargs.get("h17_format") is not None:
                     options["h17_format"] = kwargs["h17_format"]
+                if kwargs.get("mits_format") is not None:
+                    options["mits_format"] = kwargs["mits_format"]
                 if kwargs.get("drive_settings") is not None:
                     options["drive_settings"] = kwargs["drive_settings"]
                 return driver_class(

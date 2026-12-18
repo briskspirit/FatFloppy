@@ -12,6 +12,8 @@ from ..format_profile import FormatProfile
 from ..h17_drive import H17Drive
 from ..h17_mount import can_write_h17
 from ..h17_recording import H17_FORMATS, H17Recording, h17_geometry
+from ..mits_drive import MITSDrive
+from ..mits_recording import MITS_FORMATS, MITSRecording
 from ..northstar import (
     NORTHSTAR_FORMATS,
     is_northstar,
@@ -316,6 +318,7 @@ class GreaseweazleDriver(DiskIODriver):
         drive_settings: Optional[DriveSettings] = None,
         northstar_format: Optional[str] = None,
         h17_format: Optional[str] = None,
+        mits_format: Optional[str] = None,
     ):
         """
         Initializes the GreaseweazleDriver.
@@ -346,8 +349,27 @@ class GreaseweazleDriver(DiskIODriver):
         self.physical_format: Optional[PhysicalFormat] = None
         self.h17_format = h17_format
         self.northstar_format = northstar_format
-        self._hard_sectored = northstar_format is not None or h17_format is not None
+        self.mits_format = mits_format
+        self.mits_view = None
+        self._hard_sectored = any(
+            value is not None for value in (northstar_format, h17_format, mits_format)
+        )
+        if self.drive_settings.tg43 and mits_format != "mits.8":
+            raise ValueError("Select an 8-inch MITS recording to use TG43")
         self._family = "Heathkit H17" if h17_format else "North Star"
+        if mits_format is not None:
+            size = DRIVE_SIZE_8 if mits_format == "mits.8" else DRIVE_SIZE_5_25
+            if (
+                northstar_format is not None
+                or h17_format is not None
+                or mits_format not in MITS_FORMATS
+                or drive_size != size
+            ):
+                raise ValueError(
+                    "Select one MITS Altair recording and its matching drive size"
+                )
+            self._family = "MITS Altair"
+            self.image_data = b""
         if h17_format is not None:
             if (
                 northstar_format is not None
@@ -753,7 +775,9 @@ class GreaseweazleDriver(DiskIODriver):
             try:
                 drive = self._recording_drive()
                 capture = self._run_selected(drive.capture)
-                if self.h17_format:
+                if self.mits_format:
+                    self.install_mits_capture(capture)
+                elif self.h17_format:
                     self.image_data = capture.data
                     self.h17_volumes = capture.volumes
                     self.h17_order = capture.order
@@ -763,7 +787,8 @@ class GreaseweazleDriver(DiskIODriver):
                 self.measured_rpm = drive.rpm
                 self.drive_ticks_per_rev = drive.ticks
                 self.spindle_rpm = 60 * self.usb.sample_freq / drive.ticks
-                self.physical_format = drive.geometry
+                if not self.mits_format:
+                    self.physical_format = drive.geometry
                 self.initialized = True
             except Exception:
                 self.close()
@@ -813,7 +838,37 @@ class GreaseweazleDriver(DiskIODriver):
         self.initialized = True
         self.logger.info(f"Driver initialized for drive {self.drive}")
 
+    def install_mits_capture(self, recording: MITSRecording):
+        """Expose 128-byte payloads through the same translation as a DSK."""
+        if recording.format != self.mits_format:
+            raise ValueError("MITS capture geometry changed")
+        view = recording.view()
+        self.mits_view = view
+        self.image_data = recording.data
+        self.physical_format = copy.deepcopy(view.physical_format)
+
+    def _mits_snapshot(self):
+        if not self.mits_view or not self.image_data:
+            raise OSError("Reopen the MITS Altair disk to refresh its contents")
+        return self.mits_view
+
+    @property
+    def native_framing(self):
+        return bool(self.mits_view and self.mits_view.native_framing)
+
+    @property
+    def system_tracks(self):
+        return self._mits_snapshot().system_tracks
+
+    def read_frame(self, cylinder, sector):
+        return self._mits_snapshot().read_frame(cylinder, sector)
+
+    def native_frame_error(self):
+        return self._mits_snapshot().native_frame_error()
+
     def _recording_drive(self):
+        if self.mits_format:
+            return MITSDrive(self.usb, self.mits_format, self.double_step)
         if self.h17_format:
             return H17Drive(self.usb, self.h17_format, self.double_step)
         return NorthStarDrive(self.usb, self.northstar_format, self.double_step)
@@ -827,7 +882,7 @@ class GreaseweazleDriver(DiskIODriver):
         return None
 
     def enable_filesystem_writes(self, filesystem) -> None:
-        if self._hard_sectored and self.initialized:
+        if self._hard_sectored and self.initialized and not self.mits_format:
             confirmed = can_write_h17 if self.h17_format else can_write_northstar
             self._recording_writable = False
             self.write_block_reason = f"Unverified {self._family} filesystem"
@@ -1052,6 +1107,12 @@ class GreaseweazleDriver(DiskIODriver):
 
     def describe_sector(self, cylinder: int, head: int, sector: int) -> SectorMetadata:
         """Resolve the ID without starting the drive or assuming cache misses are holes."""
+        if self.mits_format:
+            if not self.image_data:
+                return SectorMetadata(
+                    None, frozenset({"unreadable"}), "Reopen the MITS Altair disk"
+                )
+            return self._mits_snapshot().describe_sector(cylinder, head, sector)
         sector_id = self._physical_sector_id(cylinder, head, sector)
         if self.h17_format and self.physical_format:
             if not self.image_data:
@@ -1102,6 +1163,8 @@ class GreaseweazleDriver(DiskIODriver):
         """
         self.logger.debug(f"Reading sector C:{cylinder} H:{head} LS:{sector}")
         self.initialize()
+        if self.mits_format:
+            return self._mits_snapshot().read_sector(cylinder, head, sector)
         if self._hard_sectored:
             pf = self.physical_format
             pf.validate_chs(cylinder, head, sector)
@@ -1151,6 +1214,11 @@ class GreaseweazleDriver(DiskIODriver):
         self.logger.debug("Setting physical format for Greaseweazle driver")
         if not isinstance(physical_format, PhysicalFormat):
             raise TypeError("physical_format must be a PhysicalFormat object")
+        if self.mits_format:
+            if self._mits_snapshot().physical_format != physical_format:
+                raise ValueError("Cannot override the MITS Altair recording format")
+            self.physical_format = copy.deepcopy(physical_format)
+            return
         if self.h17_format:
             if physical_format != h17_geometry(self.h17_format):
                 raise ValueError("Cannot override the H17 recording format")
