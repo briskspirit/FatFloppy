@@ -334,3 +334,24 @@ def test_gui_partition_navigation_import_and_child_save_keep_root_identity(
     assert w.controller.read_file(entry_path(w.controller, "/", "A/B")) == ROOT_DATA
     assert w._navigate_to_path("/")
     assert w.controller.filesystem.check()
+
+
+def test_find_distinguishes_literal_slashes_from_partition_paths(window):
+    w = window
+    w.show()
+    w.search.open_find()
+    w.search.query.setText("B")
+    w.search.find.click()
+    results = w.search.results
+    assert results.topLevelItemCount() == 2
+    rows = {results.topLevelItem(i).text(0): results.topLevelItem(i) for i in range(2)}
+    assert set(rows) == {"A/B  (in /)", "/A/B"}
+    for label, data in (("A/B  (in /)", ROOT_DATA), ("/A/B", INNER_DATA)):
+        w.search.open_find()
+        row = rows[label]
+        assert row.toolTip(0) == label
+        results.setCurrentItem(row)
+        w.search.reveal.click()
+        assert w.controller.read_file(w._selected_map_path()) == data
+        w.sectors.locations.show_on_disk(w._selected_map_path())
+        assert label in w.sectors.inspector.location.text()

@@ -49,6 +49,10 @@ class Entry:
             and filename == self.name
         ):
             return f"{prefix}/{self.name}"
+        # Commodore permits '/' as a literal filename character. Keep it
+        # intact and show the parent separately from an ambiguous path.
+        if not self.is_dir and "/" in self.name:
+            return f"{self.name}  (in {self.directory})"
         return self.directory.rstrip("/") + "/" + self.name
 
 
