@@ -40,6 +40,7 @@ directory hierarchy (spec section 4):
   read-only")``.
 """
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, ClassVar, Optional
@@ -55,12 +56,14 @@ from ..apollo_wbak import (
     WbakCatalog,
     WbakEntry,
     WbakTree,
+    _content_length,
     build_catalog,
     decode_wbak_name,
     expected_continuation,
     stitch_tree,
 )
 from ..format_profile import FormatProfile
+from ..ownership import FileSpan
 from .fs_base import FileInfo, Filesystem
 
 _READ_ONLY_MSG = "Apollo wbak volumes are read-only"
@@ -516,6 +519,49 @@ class ApolloWbakFilesystem(Filesystem):
         for image_off, length in hit[2].extents:
             sectors.update(self._span_sectors(image_off, length))
         return sorted(sectors)
+
+    def iter_file_spans(self, path: str) -> Iterator[FileSpan]:
+        """Map recovered object bytes to the primary volume's DATA extents."""
+        self._initialize()
+        hit = self._lookup(self._normalize(path))
+        if hit is None or hit[2].is_dir:
+            return
+        entry = hit[2]
+        hidden = len(entry.raw_data) - _content_length(entry.raw_data)
+        eof = min(len(entry.raw_data), hidden + entry.size)
+        # Damage offsets include the storage header. Only explicit losses
+        # advance the assembled stream without consuming any medium bytes.
+        holes = iter(
+            sorted(
+                (note[2], note[2] + note[3])
+                for note in entry.damage_notes
+                if note[0] in ("hole", "zerofill")
+            )
+        )
+        hole = next(holes, None)
+        raw = 0
+        # Stitching appends content from other volumes without adding their
+        # extents. Stop at the last primary extent even for a complete file.
+        for image_offset, remaining in entry.extents:
+            while remaining:
+                while hole and hole[0] <= raw:
+                    raw = max(raw, hole[1])
+                    hole = next(holes, None)
+                lba, offset = divmod(image_offset, SECTOR)
+                length = min(remaining, SECTOR - offset)
+                if hole:
+                    length = min(length, hole[0] - raw)
+                if raw < hidden:
+                    length = min(length, hidden - raw)
+                    yield FileSpan(lba, offset, length, None, "header")
+                elif raw < eof:
+                    length = min(length, eof - raw)
+                    yield FileSpan(lba, offset, length, raw - hidden)
+                else:
+                    yield FileSpan(lba, offset, length, None, "slack")
+                raw += length
+                image_offset += length
+                remaining -= length
 
     @staticmethod
     def _span_sectors(image_off: int, length: int) -> range:
