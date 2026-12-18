@@ -16,6 +16,7 @@ from fatfloppy.gui.h17_write import H17WriteDialog
 
 from .h17_board import H17Board
 from .sector_fixtures import make_sector_window  # noqa: F401
+from .test_61_editor_transitions import select_file
 
 RESOURCES = Path(__file__).parents[1] / "resources"
 
@@ -233,3 +234,66 @@ def test_h17_double_step_reopen_and_lossless_capture(
     assert w.write_h17_action.isEnabled() and w.controller.driver.driver_type == "H17"
     assert w.controller.driver.file_path == str(tmp_path / "disk.h17disk")
     assert H17Recording.from_driver(w.controller.driver) == hdos
+
+
+def test_h17_physical_delete_import_and_text_edit_survive_fresh_capture(
+    browser, hdos, monkeypatch, tmp_path
+):
+    w, errors = browser
+    board, picks = _drive(monkeypatch, hdos)
+    w.open_physical_floppy()
+    assert not errors and not w.controller.write_block_reason
+    assert w.file_list.acceptDrops() and not w.write_h17_action.isEnabled()
+    threads = []
+    main = get_ident()
+    board.before_write = board.before_read = lambda *_: threads.append(get_ident())
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+
+    # The original distribution is full. Delete an unprotected file first.
+    select_file(w, "H47LIB.ACM")
+    w.delete_selected_items()
+    assert not errors and board.writes
+    source = tmp_path / "NOTE.TXT"
+    source.write_bytes(b"initial")
+    w.import_multiple_paths([str(source)], "/")
+    assert not errors and w.controller.read_file("/NOTE.TXT").startswith(b"initial")
+    select_file(w, "NOTE.TXT")
+    w.view_file_content()
+    assert not w.text_viewer.isReadOnly()
+    w.text_viewer.setPlainText("edited on the floppy")
+    assert w.save_file()
+    assert not errors and threads and main not in threads
+
+    w.choose_profile_action.trigger()
+    assert len(picks) == 2 and not errors
+    assert w.controller.driver.read_only
+    actual = H17Recording.from_driver(w.controller.driver)
+    assert actual.order == hdos.order and actual.volumes == hdos.volumes
+    assert actual.data[:2560] == hdos.data[:2560]
+    assert w.controller.read_file("/NOTE.TXT").startswith(b"edited on the floppy")
+    assert "H47LIB.ACM" not in [row["name"] for row in w.controller.list_directory("/")]
+
+
+def test_h17_failed_apply_clears_stale_files_and_prevents_export(
+    browser, hdos, monkeypatch
+):
+    w, errors = browser
+    board, _ = _drive(monkeypatch, hdos)
+    w.open_physical_floppy()
+    assert not errors and w.file_list.acceptDrops()
+    board.write_protected = True
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *_: QMessageBox.StandardButton.Yes
+    )
+    select_file(w, "H47LIB.ACM")
+    w.delete_selected_items()
+    assert not board.writes and not board.motor and not board.selected
+    [(_title, text)] = errors
+    assert "Write Protected" in text and "Reopen" in text
+    assert not w.controller.filesystem and not w.controller.driver.image_data
+    assert not w.file_list.topLevelItemCount() and not w.file_list.acceptDrops()
+    assert w.close_disk_action.isEnabled() and w.choose_profile_action.isEnabled()
+    assert not w.search.action.isEnabled() and not w.sectors.go_action.isEnabled()
+    assert not w.save_as_action.isEnabled() and not w.write_h17_action.isEnabled()
